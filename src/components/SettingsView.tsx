@@ -1,0 +1,1153 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Bot,
+  Check,
+  Database,
+  Download,
+  Info,
+  Keyboard,
+  Mic,
+  Plus,
+  Search,
+  Settings as SettingsIcon,
+  Sparkles,
+  Sun,
+  Trash2,
+  Upload,
+  Volume2,
+  X,
+} from 'lucide-react';
+import type {
+  AppSettings,
+  AssistantId,
+  DensityMode,
+  MemoryItem,
+  ResponseStyle,
+  ThemeMode,
+} from '../types.ts';
+import { countChangedSettingsFields } from '../utils/settings.ts';
+import { filterSettingsCategories, type SettingsCategoryConfig } from '../utils/navigation.ts';
+import { ConfirmModal } from './ConfirmModal.tsx';
+
+interface SettingsViewProps {
+  settings: AppSettings;
+  memories: MemoryItem[];
+  onSaveSettings: (next: AppSettings) => void;
+  onAddMemory: (content: string, category: MemoryItem['category']) => void;
+  onDeleteMemory: (id: string) => void;
+  onClearMemories: () => void;
+  onClearAllHistory: () => void;
+  onExportAllData: () => void;
+  onImportAllData: (jsonText: string) => boolean;
+  onResetAllData: () => void;
+  onOpenBrand: () => void;
+  onClose: () => void;
+}
+
+type SettingsTab = SettingsCategoryConfig['id'];
+
+const MALE_VOICES = ['Charon', 'Puck', 'Fenrir', 'Orus', 'Enceladus'];
+const FEMALE_VOICES = ['Kore', 'Zephyr', 'Aoede', 'Leda', 'Fola'];
+
+const TAB_ICONS: Record<SettingsTab, React.ComponentType<{ size?: number; strokeWidth?: number }>> = {
+  general: SettingsIcon,
+  appearance: Sun,
+  assistant: Bot,
+  voice: Mic,
+  memory: Database,
+  shortcuts: Keyboard,
+  about: Info,
+};
+
+const ToggleRow: React.FC<{
+  label: string;
+  desc: string;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+}> = ({ label, desc, checked, onChange }) => (
+  <div
+    className="flex items-center justify-between gap-5 border-b py-4 last:border-b-0"
+    style={{ borderColor: 'var(--border-soft)' }}
+  >
+    <div className="min-w-0">
+      <div className="text-[14px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+        {label}
+      </div>
+      <div className="mt-0.5 text-[12.5px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+        {desc}
+      </div>
+    </div>
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={() => onChange(!checked)}
+      className="jv-focus flex h-6 w-11 shrink-0 items-center rounded-full border-0 p-0.5 transition-colors"
+      style={{ backgroundColor: checked ? 'var(--accent)' : 'var(--border-input)' }}
+    >
+      <span
+        className="h-5 w-5 rounded-full bg-white shadow transition-transform"
+        style={{ transform: checked ? 'translateX(20px)' : 'translateX(0)' }}
+      />
+    </button>
+  </div>
+);
+
+const FieldRow: React.FC<{
+  label: string;
+  desc: string;
+  children: React.ReactNode;
+}> = ({ label, desc, children }) => (
+  <div
+    className="flex flex-col gap-2.5 border-b py-4 last:border-b-0 sm:flex-row sm:items-center sm:justify-between sm:gap-6"
+    style={{ borderColor: 'var(--border-soft)' }}
+  >
+    <div className="min-w-0">
+      <div className="text-[14px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+        {label}
+      </div>
+      <div className="mt-0.5 text-[12.5px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+        {desc}
+      </div>
+    </div>
+    <div className="shrink-0">{children}</div>
+  </div>
+);
+
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  settings,
+  memories,
+  onSaveSettings,
+  onAddMemory,
+  onDeleteMemory,
+  onClearMemories,
+  onClearAllHistory,
+  onExportAllData,
+  onImportAllData,
+  onResetAllData,
+  onOpenBrand,
+  onClose,
+}) => {
+  const [tab, setTab] = useState<SettingsTab>('general');
+  const [query, setQuery] = useState('');
+  const [draft, setDraft] = useState<AppSettings>(settings);
+  const [savedNotice, setSavedNotice] = useState(false);
+  const [newMemText, setNewMemText] = useState('');
+  const [newMemCat, setNewMemCat] = useState<MemoryItem['category']>('preference');
+  const [importStatus, setImportStatus] = useState<string | null>(null);
+  const [testingVoice, setTestingVoice] = useState<AssistantId | null>(null);
+  const [confirmKind, setConfirmKind] = useState<'memories' | 'history' | 'reset' | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setDraft(settings);
+  }, [settings]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && confirmKind === null) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmKind, onClose]);
+
+  const dirtyCount = useMemo(
+    () => countChangedSettingsFields(settings, draft),
+    [settings, draft],
+  );
+
+  const filteredCategories = useMemo(() => filterSettingsCategories(query), [query]);
+
+  const handleSave = () => {
+    onSaveSettings(draft);
+    setSavedNotice(true);
+    setTimeout(() => setSavedNotice(false), 2400);
+  };
+
+  const handleDiscard = () => {
+    setDraft(settings);
+    setSavedNotice(false);
+  };
+
+  const testVoiceSample = async (id: AssistantId) => {
+    setTestingVoice(id);
+    const voice = id === 'jarvis' ? draft.voice.jarvisVoice : draft.voice.haniaVoice;
+    const text =
+      id === 'jarvis'
+        ? `Hello ${draft.general.addressMeAs || 'there'}. I am JARVIS, ready to assist you.`
+        : `Hi ${draft.general.addressMeAs || 'there'}! I am HANIA, sharing your workspace and memory.`;
+    try {
+      const resp = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, assistantId: id, voice }),
+      });
+      const data = (await resp.json()) as { audioBase64?: string };
+      if (!resp.ok || !data.audioBase64) throw new Error('unavailable');
+      const audio = new Audio(`data:audio/wav;base64,${data.audioBase64}`);
+      audio.volume = draft.voice.volume;
+      audio.playbackRate = draft.voice.speechSpeed;
+      audio.onended = () => setTestingVoice(null);
+      audio.onerror = () => setTestingVoice(null);
+      await audio.play();
+    } catch {
+      if ('speechSynthesis' in window) {
+        const u = new SpeechSynthesisUtterance(text);
+        u.rate = draft.voice.speechSpeed;
+        u.volume = draft.voice.volume;
+        u.onend = () => setTestingVoice(null);
+        u.onerror = () => setTestingVoice(null);
+        window.speechSynthesis.speak(u);
+      } else {
+        setTestingVoice(null);
+      }
+    }
+  };
+
+  const inputStyle: React.CSSProperties = {
+    backgroundColor: 'var(--bg-input)',
+    borderColor: 'var(--border-input)',
+    color: 'var(--text-primary)',
+  };
+
+  const activeCategoryMeta = filteredCategories.find((c) => c.id === tab);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 md:items-center md:p-6"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Settings"
+      onClick={onClose}
+    >
+      {/* Centered Claude AI-style Settings Panel */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="fade-up flex h-full w-full flex-col overflow-hidden border md:h-[min(680px,86vh)] md:max-w-[900px] md:flex-row md:rounded-[20px]"
+        style={{
+          backgroundColor: 'var(--bg-editor)',
+          borderColor: 'var(--border-card)',
+          boxShadow: 'var(--shadow-menu)',
+          color: 'var(--text-primary)',
+        }}
+      >
+        {/* Left Category Rail (horizontal tabs on mobile, vertical sidebar on desktop) */}
+        <aside
+          aria-label="Settings categories"
+          className="flex shrink-0 flex-col border-b md:w-[224px] md:border-r md:border-b-0"
+          style={{
+            backgroundColor: 'var(--bg-sidebar)',
+            borderColor: 'var(--border-main)',
+          }}
+        >
+          <div className="flex items-center justify-between px-4 pt-3.5 pb-2 md:px-5 md:pt-5 md:pb-3">
+            <h2 className="m-0 text-[18px] font-bold tracking-[-0.02em]">Settings</h2>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close settings"
+              className="jv-hover jv-focus flex h-9 w-9 items-center justify-center rounded-lg border-0 bg-transparent md:hidden"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              <X size={19} />
+            </button>
+          </div>
+
+          <div className="px-4 pb-2.5 md:px-3.5">
+            <label
+              className="flex h-9 items-center gap-2 rounded-lg border px-2.5"
+              style={{
+                backgroundColor: 'var(--bg-input)',
+                borderColor: 'var(--border-main)',
+                color: 'var(--text-faint)',
+              }}
+            >
+              <Search size={14} />
+              <input
+                aria-label="Search settings"
+                placeholder="Search settings"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                className="min-w-0 flex-1 border-0 bg-transparent text-[13px] outline-none"
+                style={{ color: 'var(--text-primary)' }}
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  aria-label="Clear search"
+                  className="border-0 bg-transparent p-0"
+                  style={{ color: 'var(--text-faint)' }}
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </label>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Settings sections"
+            className="flex gap-1 overflow-x-auto px-3 pb-2.5 md:flex-1 md:flex-col md:overflow-y-auto md:px-2.5 md:pb-4"
+          >
+            {filteredCategories.map((item) => {
+              const Icon = TAB_ICONS[item.id];
+              const on = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={on}
+                  onClick={() => setTab(item.id)}
+                  className={`jv-hover jv-focus flex h-10 shrink-0 items-center gap-2.5 rounded-lg border-0 px-3 text-left text-[13.5px] whitespace-nowrap transition-colors md:h-9 md:w-full ${
+                    on ? 'font-semibold' : 'font-medium'
+                  }`}
+                  style={{
+                    backgroundColor: on ? 'var(--bg-active)' : 'transparent',
+                    color: on ? 'var(--text-primary)' : 'var(--text-muted)',
+                  }}
+                >
+                  <Icon size={16} strokeWidth={on ? 2.2 : 1.8} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+            {filteredCategories.length === 0 && (
+              <div className="px-3 py-4 text-[12.5px]" style={{ color: 'var(--text-faint)' }}>
+                No matching sections
+              </div>
+            )}
+          </div>
+        </aside>
+
+        {/* Right Content Area */}
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {/* Desktop Close Header inside content pane */}
+          <div className="hidden shrink-0 items-center justify-end px-5 pt-4 pb-0 md:flex">
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close settings"
+              title="Close (Esc)"
+              className="jv-hover jv-focus flex h-8 w-8 items-center justify-center rounded-lg border-0 bg-transparent"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              <X size={18} />
+            </button>
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5 md:px-9 md:pt-1 md:pb-8">
+            <div className="mx-auto max-w-[580px]">
+              {!activeCategoryMeta && query && (
+                <div className="py-12 text-center text-[13.5px]" style={{ color: 'var(--text-muted)' }}>
+                  Try searching for theme, voice, memory, or backup.
+                </div>
+              )}
+
+              {tab === 'general' && (
+                <div>
+                  <h1 className="m-0 text-[22px] font-bold tracking-[-0.02em]">General</h1>
+                  <p className="mt-1 mb-5 text-[13.5px]" style={{ color: 'var(--text-muted)' }}>
+                    Your profile, language, and daily workflow preferences.
+                  </p>
+
+                  <FieldRow
+                    label="Display name"
+                    desc="The name Jarvis and Hania use to greet you."
+                  >
+                    <input
+                      aria-label="Address me as"
+                      value={draft.general.addressMeAs}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          general: { ...draft.general, addressMeAs: e.target.value },
+                        })
+                      }
+                      className="jv-focus h-10 w-full rounded-lg border px-3 text-[13.5px] font-medium outline-none sm:h-9 sm:w-[210px]"
+                      style={inputStyle}
+                    />
+                  </FieldRow>
+
+                  <FieldRow label="Application language" desc="Interface language preference.">
+                    <select
+                      aria-label="Application language"
+                      value={draft.general.language}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          general: { ...draft.general, language: e.target.value },
+                        })
+                      }
+                      className="jv-focus h-10 w-full rounded-lg border px-3 text-[13.5px] font-medium outline-none sm:h-9 sm:w-[210px]"
+                      style={inputStyle}
+                    >
+                      <option>English</option>
+                      <option>Urdu</option>
+                      <option>Roman Urdu</option>
+                    </select>
+                  </FieldRow>
+
+                  <FieldRow
+                    label="Startup screen"
+                    desc="Which workspace opens first when the app loads."
+                  >
+                    <select
+                      aria-label="Startup screen"
+                      value={draft.general.startupScreen}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          general: {
+                            ...draft.general,
+                            startupScreen: e.target.value as AppSettings['general']['startupScreen'],
+                          },
+                        })
+                      }
+                      className="jv-focus h-10 w-full rounded-lg border px-3 text-[13.5px] font-medium outline-none sm:h-9 sm:w-[210px]"
+                      style={inputStyle}
+                    >
+                      <option value="home">Chats</option>
+                      <option value="projects">Projects</option>
+                      <option value="live-voice">Live Voice</option>
+                    </select>
+                  </FieldRow>
+
+                  <ToggleRow
+                    label="Notifications"
+                    desc="Show unobtrusive reminders inside the workspace."
+                    checked={draft.general.notifications}
+                    onChange={(v) =>
+                      setDraft({ ...draft, general: { ...draft.general, notifications: v } })
+                    }
+                  />
+                  <ToggleRow
+                    label="Daily briefing"
+                    desc="Prepare a concise start-of-day summary with your tasks."
+                    checked={draft.general.dailyBriefing}
+                    onChange={(v) =>
+                      setDraft({ ...draft, general: { ...draft.general, dailyBriefing: v } })
+                    }
+                  />
+                </div>
+              )}
+
+              {tab === 'appearance' && (
+                <div>
+                  <h1 className="m-0 text-[22px] font-bold tracking-[-0.02em]">Appearance</h1>
+                  <p className="mt-1 mb-5 text-[13.5px]" style={{ color: 'var(--text-muted)' }}>
+                    Color theme, layout density, and animation comfort.
+                  </p>
+
+                  <div className="border-b pb-5" style={{ borderColor: 'var(--border-soft)' }}>
+                    <div className="text-[14px] font-semibold">Color mode</div>
+                    <div className="mt-0.5 mb-3 text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
+                      Choose how Jarvis and Hania look on this device.
+                    </div>
+                    <div className="grid grid-cols-3 gap-2.5">
+                      {(
+                        [
+                          { id: 'light', label: 'Warm cream', previewBg: '#F7ECDF', previewCard: '#FFFFFF', previewDot: '#C2511F' },
+                          { id: 'dark', label: 'Dark', previewBg: '#17100B', previewCard: '#241810', previewDot: '#E8742E' },
+                          { id: 'system', label: 'System', previewBg: 'linear-gradient(135deg,#F7ECDF 50%,#17100B 50%)', previewCard: '#EBD3BC', previewDot: '#B84267' },
+                        ] as Array<{ id: ThemeMode; label: string; previewBg: string; previewCard: string; previewDot: string }>
+                      ).map((opt) => {
+                        const on = draft.appearance.theme === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() =>
+                              setDraft({
+                                ...draft,
+                                appearance: { ...draft.appearance, theme: opt.id },
+                              })
+                            }
+                            aria-pressed={on}
+                            className="jv-focus flex flex-col items-start rounded-xl border p-2 text-left transition-colors"
+                            style={{
+                              borderColor: on ? 'var(--accent)' : 'var(--border-main)',
+                              backgroundColor: on ? 'var(--bg-active-soft)' : 'var(--bg-input)',
+                            }}
+                          >
+                            <div
+                              className="flex h-12 w-full items-end gap-1.5 rounded-lg p-2"
+                              style={{ background: opt.previewBg }}
+                            >
+                              <span
+                                className="h-2.5 w-2.5 rounded-full"
+                                style={{ backgroundColor: opt.previewDot }}
+                              />
+                              <span
+                                className="h-2 flex-1 rounded-sm"
+                                style={{ backgroundColor: opt.previewCard }}
+                              />
+                            </div>
+                            <span
+                              className="mt-2 text-[12.5px] font-semibold"
+                              style={{ color: 'var(--text-primary)' }}
+                            >
+                              {opt.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <FieldRow label="Layout density" desc="Adjust spacing across chat lists and panels.">
+                    <select
+                      aria-label="Density"
+                      value={draft.appearance.density}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          appearance: {
+                            ...draft.appearance,
+                            density: e.target.value as DensityMode,
+                          },
+                        })
+                      }
+                      className="jv-focus h-10 w-full rounded-lg border px-3 text-[13.5px] font-medium outline-none sm:h-9 sm:w-[200px]"
+                      style={inputStyle}
+                    >
+                      <option value="compact">Compact</option>
+                      <option value="comfortable">Comfortable</option>
+                    </select>
+                  </FieldRow>
+
+                  <ToggleRow
+                    label="Reduce motion"
+                    desc="Calm orb animations, ripples, and page transitions."
+                    checked={draft.appearance.reduceMotion}
+                    onChange={(v) =>
+                      setDraft({
+                        ...draft,
+                        appearance: { ...draft.appearance, reduceMotion: v },
+                      })
+                    }
+                  />
+                </div>
+              )}
+
+              {tab === 'assistant' && (
+                <div>
+                  <h1 className="m-0 text-[22px] font-bold tracking-[-0.02em]">AI Preferences</h1>
+                  <p className="mt-1 mb-5 text-[13.5px]" style={{ color: 'var(--text-muted)' }}>
+                    Jarvis and Hania share the same history, project context, and memory.
+                  </p>
+
+                  <FieldRow
+                    label="Default assistant"
+                    desc="Who greets you when starting a new session."
+                  >
+                    <div
+                      className="inline-flex w-full rounded-lg border p-0.5 sm:w-auto"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        borderColor: 'var(--border-main)',
+                      }}
+                    >
+                      {(['jarvis', 'hania'] as AssistantId[]).map((id) => {
+                        const on = draft.ai.defaultAssistant === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() =>
+                              setDraft({
+                                ...draft,
+                                ai: { ...draft.ai, defaultAssistant: id },
+                              })
+                            }
+                            className="jv-focus h-8 flex-1 rounded-md border-0 px-3.5 text-[12.5px] font-semibold transition-colors sm:flex-initial"
+                            style={{
+                              backgroundColor: on
+                                ? id === 'hania'
+                                  ? 'var(--hania-accent)'
+                                  : 'var(--accent)'
+                                : 'transparent',
+                              color: on ? '#FFFFFF' : 'var(--text-secondary)',
+                            }}
+                          >
+                            {id === 'jarvis' ? 'Jarvis' : 'Hania'}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </FieldRow>
+
+                  <FieldRow label="Response style" desc="How concise or detailed replies should be.">
+                    <select
+                      aria-label="Response style"
+                      value={draft.ai.responseStyle}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          ai: {
+                            ...draft.ai,
+                            responseStyle: e.target.value as ResponseStyle,
+                          },
+                        })
+                      }
+                      className="jv-focus h-10 w-full rounded-lg border px-3 text-[13.5px] font-medium outline-none sm:h-9 sm:w-[210px]"
+                      style={inputStyle}
+                    >
+                      <option value="direct">Direct and practical</option>
+                      <option value="detailed">Detailed</option>
+                      <option value="friendly">Friendly</option>
+                    </select>
+                  </FieldRow>
+
+                  <FieldRow
+                    label="Reply language"
+                    desc="English, Urdu, and Roman Urdu are supported."
+                  >
+                    <select
+                      aria-label="Reply language"
+                      value={draft.ai.replyLanguage}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          ai: { ...draft.ai, replyLanguage: e.target.value },
+                        })
+                      }
+                      className="jv-focus h-10 w-full rounded-lg border px-3 text-[13.5px] font-medium outline-none sm:h-9 sm:w-[210px]"
+                      style={inputStyle}
+                    >
+                      <option>Match my language</option>
+                      <option>English</option>
+                      <option>Urdu</option>
+                      <option>Roman Urdu</option>
+                    </select>
+                  </FieldRow>
+
+                  <ToggleRow
+                    label="Confirm destructive actions"
+                    desc="Ask before clearing conversations, memory, or deleting projects."
+                    checked={draft.ai.askBeforeRiskyActions}
+                    onChange={(v) =>
+                      setDraft({
+                        ...draft,
+                        ai: { ...draft.ai, askBeforeRiskyActions: v },
+                      })
+                    }
+                  />
+                  <ToggleRow
+                    label="Show IDE agent steps"
+                    desc="Display step-by-step context notes during coding requests."
+                    checked={draft.ai.showAgentActivity}
+                    onChange={(v) =>
+                      setDraft({ ...draft, ai: { ...draft.ai, showAgentActivity: v } })
+                    }
+                  />
+                </div>
+              )}
+
+              {tab === 'voice' && (
+                <div>
+                  <h1 className="m-0 text-[22px] font-bold tracking-[-0.02em]">Voice & Audio</h1>
+                  <p className="mt-1 mb-5 text-[13.5px]" style={{ color: 'var(--text-muted)' }}>
+                    Distinct voices, speech pacing, volume, and dictation language.
+                  </p>
+
+                  <FieldRow label="Jarvis voice" desc="Voice profile for spoken replies and calls.">
+                    <div className="flex items-center gap-2">
+                      <select
+                        aria-label="Jarvis voice"
+                        value={draft.voice.jarvisVoice}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            voice: { ...draft.voice, jarvisVoice: e.target.value },
+                          })
+                        }
+                        className="jv-focus h-10 min-w-0 flex-1 rounded-lg border px-3 text-[13px] font-medium outline-none sm:h-9 sm:w-[140px]"
+                        style={inputStyle}
+                      >
+                        {MALE_VOICES.map((v) => (
+                          <option key={v} value={v}>
+                            {v}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={testingVoice !== null}
+                        onClick={() => testVoiceSample('jarvis')}
+                        className="jv-hover jv-focus flex h-10 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-semibold sm:h-9"
+                        style={inputStyle}
+                      >
+                        <Volume2 size={14} /> {testingVoice === 'jarvis' ? 'Playing' : 'Preview'}
+                      </button>
+                    </div>
+                  </FieldRow>
+
+                  <FieldRow label="Hania voice" desc="Warm voice profile for Hania.">
+                    <div className="flex items-center gap-2">
+                      <select
+                        aria-label="Hania voice"
+                        value={draft.voice.haniaVoice}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            voice: { ...draft.voice, haniaVoice: e.target.value },
+                          })
+                        }
+                        className="jv-focus h-10 min-w-0 flex-1 rounded-lg border px-3 text-[13px] font-medium outline-none sm:h-9 sm:w-[140px]"
+                        style={inputStyle}
+                      >
+                        {FEMALE_VOICES.map((v) => (
+                          <option key={v} value={v}>
+                            {v}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={testingVoice !== null}
+                        onClick={() => testVoiceSample('hania')}
+                        className="jv-hover jv-focus flex h-10 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-semibold sm:h-9"
+                        style={inputStyle}
+                      >
+                        <Volume2 size={14} /> {testingVoice === 'hania' ? 'Playing' : 'Preview'}
+                      </button>
+                    </div>
+                  </FieldRow>
+
+                  <FieldRow
+                    label="Speech speed"
+                    desc={`${draft.voice.speechSpeed.toFixed(2)}× playback rate`}
+                  >
+                    <input
+                      type="range"
+                      min={0.75}
+                      max={1.5}
+                      step={0.05}
+                      aria-label="Speech speed"
+                      value={draft.voice.speechSpeed}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          voice: { ...draft.voice, speechSpeed: Number(e.target.value) },
+                        })
+                      }
+                      className="w-full accent-[#C2511F] sm:w-[200px]"
+                    />
+                  </FieldRow>
+
+                  <FieldRow
+                    label="Voice volume"
+                    desc={`${Math.round(draft.voice.volume * 100)}% output volume`}
+                  >
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      aria-label="Voice volume"
+                      value={draft.voice.volume}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          voice: { ...draft.voice, volume: Number(e.target.value) },
+                        })
+                      }
+                      className="w-full accent-[#C2511F] sm:w-[200px]"
+                    />
+                  </FieldRow>
+
+                  <ToggleRow
+                    label="Auto-read replies"
+                    desc="Play spoken audio automatically after each chat reply."
+                    checked={draft.voice.voiceOutputEnabled}
+                    onChange={(v) =>
+                      setDraft({ ...draft, voice: { ...draft.voice, voiceOutputEnabled: v } })
+                    }
+                  />
+
+                  <FieldRow
+                    label="Listening language"
+                    desc="Default recognition language for dictation."
+                  >
+                    <select
+                      aria-label="Listening language"
+                      value={draft.voice.listeningLanguage}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          voice: { ...draft.voice, listeningLanguage: e.target.value },
+                        })
+                      }
+                      className="jv-focus h-10 w-full rounded-lg border px-3 text-[13.5px] font-medium outline-none sm:h-9 sm:w-[200px]"
+                      style={inputStyle}
+                    >
+                      <option>Auto-detect</option>
+                      <option>English</option>
+                      <option>Urdu</option>
+                      <option>Roman Urdu</option>
+                    </select>
+                  </FieldRow>
+                </div>
+              )}
+
+              {tab === 'memory' && (
+                <div>
+                  <h1 className="m-0 text-[22px] font-bold tracking-[-0.02em]">Memory</h1>
+                  <p className="mt-1 mb-5 text-[13.5px]" style={{ color: 'var(--text-muted)' }}>
+                    Shared long-term memory across both Jarvis and Hania.
+                  </p>
+
+                  <ToggleRow
+                    label="Remember across chats"
+                    desc="Save helpful facts so you never have to repeat yourself."
+                    checked={draft.ai.memoryEnabled}
+                    onChange={(v) =>
+                      setDraft({ ...draft, ai: { ...draft.ai, memoryEnabled: v } })
+                    }
+                  />
+                  <ToggleRow
+                    label="Use memory in replies"
+                    desc="Include saved memories when generating responses."
+                    checked={draft.ai.useMemoryInReplies}
+                    onChange={(v) =>
+                      setDraft({ ...draft, ai: { ...draft.ai, useMemoryInReplies: v } })
+                    }
+                  />
+
+                  <div className="mt-6">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[14px] font-semibold tabular-nums">
+                        Saved memories ({memories.length})
+                      </span>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmKind('history')}
+                          className="jv-hover jv-focus h-8 rounded-lg border px-2.5 text-[12px] font-semibold"
+                          style={{
+                            borderColor: 'var(--status-danger-border)',
+                            backgroundColor: 'transparent',
+                            color: 'var(--status-danger)',
+                          }}
+                        >
+                          Clear chats
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmKind('memories')}
+                          className="jv-hover jv-focus h-8 rounded-lg border px-2.5 text-[12px] font-semibold"
+                          style={{
+                            borderColor: 'var(--status-danger-border)',
+                            backgroundColor: 'transparent',
+                            color: 'var(--status-danger)',
+                          }}
+                        >
+                          Clear memory
+                        </button>
+                      </div>
+                    </div>
+
+                    <form
+                      className="mb-4 flex flex-col gap-2 sm:flex-row"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!newMemText.trim()) return;
+                        onAddMemory(newMemText.trim(), newMemCat);
+                        setNewMemText('');
+                      }}
+                    >
+                      <input
+                        aria-label="New memory"
+                        value={newMemText}
+                        onChange={(e) => setNewMemText(e.target.value)}
+                        placeholder="Add a shared fact or preference"
+                        className="jv-focus h-10 flex-1 rounded-lg border px-3 text-[13px] outline-none sm:h-9"
+                        style={inputStyle}
+                      />
+                      <div className="flex gap-2">
+                        <select
+                          aria-label="Memory category"
+                          value={newMemCat}
+                          onChange={(e) => setNewMemCat(e.target.value as MemoryItem['category'])}
+                          className="jv-focus h-10 flex-1 rounded-lg border px-2.5 text-[12.5px] font-medium outline-none sm:h-9 sm:flex-initial"
+                          style={inputStyle}
+                        >
+                          <option value="preference">Preference</option>
+                          <option value="project">Project</option>
+                          <option value="workflow">Workflow</option>
+                          <option value="fact">Fact</option>
+                        </select>
+                        <button
+                          type="submit"
+                          className="jv-focus flex h-10 shrink-0 items-center gap-1 rounded-lg border-0 px-3.5 text-[12.5px] font-semibold text-white sm:h-9"
+                          style={{ backgroundColor: 'var(--accent)' }}
+                        >
+                          <Plus size={14} /> Add
+                        </button>
+                      </div>
+                    </form>
+
+                    <div className="divide-y" style={{ borderColor: 'var(--border-soft)' }}>
+                      {memories.map((m) => (
+                        <div
+                          key={m.id}
+                          className="flex items-start justify-between gap-3 py-3"
+                          style={{ borderColor: 'var(--border-soft)' }}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[13.5px] font-medium">{m.content}</div>
+                            <div className="mt-0.5 text-[12px]" style={{ color: 'var(--text-faint)' }}>
+                              {m.category.charAt(0).toUpperCase() + m.category.slice(1)} · via{' '}
+                              {m.sourceAssistant === 'hania' ? 'Hania' : 'Jarvis'}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            aria-label={`Delete memory ${m.content}`}
+                            onClick={() => onDeleteMemory(m.id)}
+                            className="jv-hover jv-focus flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border-0 bg-transparent"
+                            style={{ color: 'var(--status-danger)' }}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      ))}
+                      {memories.length === 0 && (
+                        <div className="py-8 text-center text-[13px]" style={{ color: 'var(--text-faint)' }}>
+                          No shared memories stored yet.
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {tab === 'shortcuts' && (
+                <div>
+                  <h1 className="m-0 text-[22px] font-bold tracking-[-0.02em]">Shortcuts</h1>
+                  <p className="mt-1 mb-5 text-[13.5px]" style={{ color: 'var(--text-muted)' }}>
+                    Keyboard controls for navigating desktop and laptop workspaces.
+                  </p>
+
+                  <div>
+                    {[
+                      ['Toggle sidebar', 'Ctrl + B'],
+                      ['Toggle right panel', 'Ctrl + Alt + B'],
+                      ['New conversation', 'Ctrl + N'],
+                      ['Save active file in IDE', 'Ctrl + S'],
+                      ['Send message', 'Enter'],
+                      ['New line in composer', 'Shift + Enter'],
+                      ['Close Settings', 'Esc'],
+                    ].map(([label, keys]) => (
+                      <div
+                        key={label}
+                        className="flex items-center justify-between border-b py-3.5 last:border-b-0"
+                        style={{ borderColor: 'var(--border-soft)' }}
+                      >
+                        <span className="text-[13.5px] font-medium">{label}</span>
+                        <kbd
+                          className="rounded-md border px-2 py-0.5 font-mono text-[11.5px] font-semibold"
+                          style={{
+                            backgroundColor: 'var(--bg-subtle)',
+                            borderColor: 'var(--border-main)',
+                            color: 'var(--text-secondary)',
+                          }}
+                        >
+                          {keys}
+                        </kbd>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {tab === 'about' && (
+                <div>
+                  <h1 className="m-0 text-[22px] font-bold tracking-[-0.02em]">Data & Brand</h1>
+                  <p className="mt-1 mb-5 text-[13.5px]" style={{ color: 'var(--text-muted)' }}>
+                    Manage workspace backups, local storage, and visual identity assets.
+                  </p>
+
+                  <FieldRow
+                    label="Brand identity"
+                    desc="View app icon, light and dark logomarks, and color palette."
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenBrand();
+                      }}
+                      className="jv-hover jv-focus flex h-9 items-center gap-2 rounded-lg border px-3.5 text-[13px] font-semibold"
+                      style={inputStyle}
+                    >
+                      <Sparkles size={14} /> Open brand kit
+                    </button>
+                  </FieldRow>
+
+                  <FieldRow
+                    label="Export backup"
+                    desc="Download conversations, projects, memory, and settings as JSON."
+                  >
+                    <button
+                      type="button"
+                      onClick={onExportAllData}
+                      className="jv-hover jv-focus flex h-9 items-center gap-2 rounded-lg border px-3.5 text-[13px] font-semibold"
+                      style={inputStyle}
+                    >
+                      <Download size={14} /> Export
+                    </button>
+                  </FieldRow>
+
+                  <FieldRow
+                    label="Restore backup"
+                    desc="Import a previously exported workspace JSON file."
+                  >
+                    <div>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="application/json"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const reader = new FileReader();
+                          reader.onload = () => {
+                            if (typeof reader.result === 'string') {
+                              const ok = onImportAllData(reader.result);
+                              setImportStatus(
+                                ok ? 'Workspace restored from backup.' : 'Invalid backup file.',
+                              );
+                            }
+                          };
+                          reader.readAsText(file);
+                          e.target.value = '';
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="jv-hover jv-focus flex h-9 items-center gap-2 rounded-lg border px-3.5 text-[13px] font-semibold"
+                        style={inputStyle}
+                      >
+                        <Upload size={14} /> Import
+                      </button>
+                    </div>
+                  </FieldRow>
+
+                  {importStatus && (
+                    <div
+                      className="border-b py-2.5 text-[12.5px] font-semibold"
+                      style={{ borderColor: 'var(--border-soft)', color: 'var(--accent-strong)' }}
+                    >
+                      {importStatus}
+                    </div>
+                  )}
+
+                  <FieldRow
+                    label="Reset workspace"
+                    desc="Restore starter conversations, projects, and default preferences."
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setConfirmKind('reset')}
+                      className="jv-hover jv-focus flex h-9 items-center gap-2 rounded-lg border px-3.5 text-[13px] font-semibold"
+                      style={{
+                        backgroundColor: 'transparent',
+                        borderColor: 'var(--status-danger-border)',
+                        color: 'var(--status-danger)',
+                      }}
+                    >
+                      <Trash2 size={14} /> Reset all data
+                    </button>
+                  </FieldRow>
+
+                  <div className="mt-6 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px]" style={{ color: 'var(--text-faint)' }}>
+                    <span>Jarvis & Hania</span>
+                    <span aria-hidden="true">·</span>
+                    <span>Stored locally in this browser</span>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Integrated Footer Save Bar */}
+          {(dirtyCount > 0 || savedNotice) && (
+            <div
+              className="flex shrink-0 items-center justify-between gap-3 border-t px-5 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] md:px-9"
+              style={{
+                backgroundColor: 'var(--bg-sidebar)',
+                borderColor: 'var(--border-main)',
+              }}
+            >
+              {dirtyCount > 0 ? (
+                <>
+                  <span className="text-[13px] font-semibold tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                    {dirtyCount === 1 ? '1 unsaved change' : `${dirtyCount} unsaved changes`}
+                  </span>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={handleDiscard}
+                      className="jv-hover jv-focus h-9 rounded-lg border px-3.5 text-[13px] font-semibold"
+                      style={inputStyle}
+                    >
+                      Discard
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSave}
+                      className="jv-focus h-9 rounded-lg border-0 px-4 text-[13px] font-semibold text-white"
+                      style={{ backgroundColor: 'var(--accent)' }}
+                    >
+                      Save changes
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="flex items-center gap-2 text-[13px] font-semibold" style={{ color: 'var(--status-ok-text)' }}>
+                  <Check size={15} strokeWidth={2.5} />
+                  <span>Changes saved</span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <ConfirmModal
+        open={confirmKind !== null}
+        title={
+          confirmKind === 'memories'
+            ? 'Clear shared memory?'
+            : confirmKind === 'history'
+              ? 'Clear all conversation history?'
+              : 'Reset entire workspace?'
+        }
+        description={
+          confirmKind === 'memories'
+            ? 'All saved memories used by Jarvis and Hania will be permanently deleted.'
+            : confirmKind === 'history'
+              ? 'Every conversation thread will be cleared. Your projects and settings remain intact.'
+              : 'All projects, conversations, memories, and custom settings will be reset to starter defaults.'
+        }
+        confirmLabel="Confirm"
+        onCancel={() => setConfirmKind(null)}
+        onConfirm={() => {
+          if (confirmKind === 'memories') onClearMemories();
+          else if (confirmKind === 'history') onClearAllHistory();
+          else if (confirmKind === 'reset') onResetAllData();
+          setConfirmKind(null);
+        }}
+      />
+    </div>
+  );
+};

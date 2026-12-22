@@ -1,0 +1,989 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowUp,
+  AudioLines,
+  Keyboard,
+  MessageSquare,
+  Mic,
+  MicOff,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import type { AppSettings, AssistantId, ChatMessage, MemoryItem } from '../types.ts';
+import { ASSISTANT_PROFILES, getVoiceForAssistant } from '../utils/assistant.ts';
+import { MiniOrbDot } from './JarvisLogo.tsx';
+import { HologramCanvas } from './HologramCanvas.tsx';
+
+interface LiveVoiceViewProps {
+  activeAssistant: AssistantId;
+  memories: MemoryItem[];
+  sharedMessages: ChatMessage[];
+  settings: AppSettings;
+  chatOpen?: boolean;
+  onChatOpenChange?: (open: boolean) => void;
+  onInputActiveChange?: (active: boolean) => void;
+  onSwitchAssistant: (id: AssistantId) => void;
+  onAppendSharedMessage: (role: 'user' | 'assistant', text: string, via: 'voice' | 'typed') => void;
+}
+
+type ConnState = 'idle' | 'connecting' | 'live' | 'error';
+type OrbMode = 'listening' | 'thinking' | 'speaking';
+
+interface LiveTranscriptItem {
+  id: string;
+  role: 'sys' | 'user' | 'assistant';
+  assistantId?: AssistantId;
+  via: 'voice' | 'typed';
+  text: string;
+}
+
+function floatTo16BitPcmBase64(input: Float32Array): string {
+  const pcm = new Int16Array(input.length);
+  for (let i = 0; i < input.length; i++) {
+    const s = Math.max(-1, Math.min(1, input[i]));
+    pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  const bytes = new Uint8Array(pcm.buffer);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function base64PcmToFloat32(base64: string): Float32Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const view = new DataView(bytes.buffer);
+  const samples = Math.floor(bytes.byteLength / 2);
+  const float32 = new Float32Array(samples);
+  for (let i = 0; i < samples; i++) {
+    float32[i] = view.getInt16(i * 2, true) / 32768;
+  }
+  return float32;
+}
+
+function base64ToArrayBuffer(base64: string): ArrayBuffer {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
+  activeAssistant,
+  memories,
+  sharedMessages,
+  settings,
+  chatOpen: controlledChatOpen,
+  onChatOpenChange,
+  onInputActiveChange,
+  onSwitchAssistant: _onSwitchAssistant,
+  onAppendSharedMessage,
+}) => {
+  const [conn, setConn] = useState<ConnState>('idle');
+  const [mode, setMode] = useState<OrbMode>('listening');
+  const [previewPlaying, setPreviewPlaying] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [speakerOn, setSpeakerOn] = useState(true);
+  const [internalChatOpen, setInternalChatOpen] = useState(false);
+  const chatOpen = controlledChatOpen ?? internalChatOpen;
+  const setChatOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+    const value = typeof next === 'function' ? next(chatOpen) : next;
+    if (onChatOpenChange) onChatOpenChange(value);
+    else setInternalChatOpen(value);
+  };
+  const [draft, setDraft] = useState('');
+  const [transcriptFocused, setTranscriptFocused] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [micLevel, setMicLevel] = useState(0);
+  const [holoPulseNonce, setHoloPulseNonce] = useState(0);
+  const [items, setItems] = useState<LiveTranscriptItem[]>([
+    {
+      id: 'sys_start',
+      role: 'sys',
+      via: 'voice',
+      text: `Live voice · ${ASSISTANT_PROFILES[activeAssistant].name}`,
+    },
+  ]);
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const wsReadyForAudioRef = useRef(false);
+  const inputCtxRef = useRef<AudioContext | null>(null);
+  const outputCtxRef = useRef<AudioContext | null>(null);
+  const inputAnalyserRef = useRef<AnalyserNode | null>(null);
+  const outputAnalyserRef = useRef<AnalyserNode | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const activeSourcesRef = useRef<Set<AudioScheduledSourceNode>>(new Set());
+  const nextStartTimeRef = useRef<number>(0);
+  const mutedRef = useRef(muted);
+  const speakerRef = useRef(speakerOn);
+  const volumeRef = useRef(settings.voice.volume);
+  const assistantRef = useRef(activeAssistant);
+  const connRef = useRef(conn);
+  const previewTimerRef = useRef<number | null>(null);
+  const transcriptEndRef = useRef<HTMLDivElement>(null);
+
+  mutedRef.current = muted;
+  speakerRef.current = speakerOn;
+  volumeRef.current = settings.voice.volume;
+  assistantRef.current = activeAssistant;
+  connRef.current = conn;
+
+  const isHania = activeAssistant === 'hania';
+  const profile = ASSISTANT_PROFILES[activeAssistant];
+
+  useEffect(() => {
+    transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [items.length]);
+
+  useEffect(() => {
+    onInputActiveChange?.(transcriptFocused || draft.trim().length > 0);
+  }, [transcriptFocused, draft, onInputActiveChange]);
+
+  const ensureOutputAudioReady = () => {
+    let outCtx = outputCtxRef.current;
+    if (!outCtx || outCtx.state === 'closed') {
+      outCtx = new AudioContext({ sampleRate: 24000 });
+      outputCtxRef.current = outCtx;
+      nextStartTimeRef.current = outCtx.currentTime;
+      outputAnalyserRef.current = null;
+    }
+    if (outCtx.state === 'suspended') {
+      outCtx.resume().catch(() => {});
+    }
+    if (!outputAnalyserRef.current) {
+      const outAnalyser = outCtx.createAnalyser();
+      outAnalyser.fftSize = 512;
+      outAnalyser.smoothingTimeConstant = 0.72;
+      outAnalyser.connect(outCtx.destination);
+      outputAnalyserRef.current = outAnalyser;
+    }
+    return { outCtx, outAnalyser: outputAnalyserRef.current };
+  };
+
+  const stopAudioPlayback = () => {
+    if (previewTimerRef.current) {
+      window.clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = null;
+    }
+    setPreviewPlaying(false);
+    for (const src of activeSourcesRef.current) {
+      try {
+        src.stop();
+      } catch {
+        // Ignore already stopped sources
+      }
+    }
+    activeSourcesRef.current.clear();
+    if (outputCtxRef.current && outputCtxRef.current.state !== 'closed') {
+      nextStartTimeRef.current = outputCtxRef.current.currentTime;
+    }
+  };
+
+  const cleanupSession = () => {
+    wsReadyForAudioRef.current = false;
+    stopAudioPlayback();
+
+    try {
+      processorRef.current?.disconnect();
+    } catch {
+      // ignore
+    }
+    processorRef.current = null;
+
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+
+    if (inputCtxRef.current) {
+      inputCtxRef.current.close().catch(() => {});
+      inputCtxRef.current = null;
+    }
+    if (outputCtxRef.current) {
+      outputCtxRef.current.close().catch(() => {});
+      outputCtxRef.current = null;
+    }
+    inputAnalyserRef.current = null;
+    outputAnalyserRef.current = null;
+
+    if (wsRef.current) {
+      const ws = wsRef.current;
+      wsRef.current = null;
+      if (ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(JSON.stringify({ type: 'stop' }));
+        } catch {
+          // ignore
+        }
+      }
+      ws.close();
+    }
+    setMicLevel(0);
+  };
+
+  useEffect(() => {
+    return () => {
+      onInputActiveChange?.(false);
+      cleanupSession();
+    };
+  }, [onInputActiveChange]);
+
+  const playAudioBuffer = (buffer: AudioBuffer) => {
+    if (!speakerRef.current) return;
+    const { outCtx, outAnalyser } = ensureOutputAudioReady();
+    const src = outCtx.createBufferSource();
+    src.buffer = buffer;
+
+    const gain = outCtx.createGain();
+    gain.gain.value = Math.max(0.05, volumeRef.current);
+    src.connect(gain);
+    gain.connect(outAnalyser);
+
+    const startAt = Math.max(outCtx.currentTime, nextStartTimeRef.current);
+    src.start(startAt);
+    nextStartTimeRef.current = startAt + buffer.duration;
+    activeSourcesRef.current.add(src);
+    setMode('speaking');
+
+    src.onended = () => {
+      activeSourcesRef.current.delete(src);
+      if (activeSourcesRef.current.size === 0) {
+        setPreviewPlaying(false);
+        setMode('listening');
+      }
+    };
+  };
+
+  const schedulePcmChunk = (base64: string) => {
+    if (!speakerRef.current) return;
+    const { outCtx } = ensureOutputAudioReady();
+    const floatData = base64PcmToFloat32(base64);
+    const buffer = outCtx.createBuffer(1, floatData.length, 24000);
+    buffer.getChannelData(0).set(floatData);
+    playAudioBuffer(buffer);
+  };
+
+  const playEncodedTtsAudio = async (base64Audio: string) => {
+    if (!speakerRef.current) return;
+    try {
+      const { outCtx } = ensureOutputAudioReady();
+      const decoded = await outCtx.decodeAudioData(base64ToArrayBuffer(base64Audio));
+      playAudioBuffer(decoded);
+    } catch {
+      // Ignore audio decode fallback failures
+    }
+  };
+
+  // Real Web Audio multi-harmonic voice formant synthesis routed directly through outputAnalyserRef
+  const handlePreviewVoice = () => {
+    if (previewPlaying) {
+      stopAudioPlayback();
+      setMode('listening');
+      return;
+    }
+
+    const { outCtx, outAnalyser } = ensureOutputAudioReady();
+    stopAudioPlayback();
+    setErrorMsg(null);
+    setPreviewPlaying(true);
+    setMode('speaking');
+    setHoloPulseNonce((n) => n + 1);
+
+    const now = outCtx.currentTime;
+    const duration = 1.8;
+    const masterGain = outCtx.createGain();
+    masterGain.gain.setValueAtTime(0.0001, now);
+    masterGain.gain.exponentialRampToValueAtTime(Math.max(0.08, volumeRef.current * 0.24), now + 0.14);
+    masterGain.gain.setValueAtTime(Math.max(0.08, volumeRef.current * 0.24), now + 0.55);
+    masterGain.gain.exponentialRampToValueAtTime(Math.max(0.04, volumeRef.current * 0.14), now + 0.78);
+    masterGain.gain.exponentialRampToValueAtTime(Math.max(0.08, volumeRef.current * 0.26), now + 1.05);
+    masterGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+    const formantFilter = outCtx.createBiquadFilter();
+    formantFilter.type = 'bandpass';
+    formantFilter.Q.value = 2.4;
+    formantFilter.frequency.setValueAtTime(isHania ? 620 : 440, now);
+    formantFilter.frequency.exponentialRampToValueAtTime(isHania ? 1180 : 860, now + 0.6);
+    formantFilter.frequency.exponentialRampToValueAtTime(isHania ? 780 : 540, now + 1.2);
+    formantFilter.frequency.exponentialRampToValueAtTime(isHania ? 1040 : 720, now + duration);
+
+    formantFilter.connect(masterGain);
+    masterGain.connect(outAnalyser);
+
+    const freqs = isHania ? [220, 330, 554.37] : [130.81, 196, 329.63];
+    freqs.forEach((f, idx) => {
+      const osc = outCtx.createOscillator();
+      osc.type = idx === 0 ? 'sawtooth' : idx === 1 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(f, now);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.12, now + 0.55);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.96, now + 1.15);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.05, now + duration);
+      osc.connect(formantFilter);
+      activeSourcesRef.current.add(osc);
+      osc.onended = () => {
+        activeSourcesRef.current.delete(osc);
+      };
+      osc.start(now);
+      osc.stop(now + duration);
+    });
+
+    previewTimerRef.current = window.setTimeout(() => {
+      setPreviewPlaying(false);
+      if (activeSourcesRef.current.size === 0) {
+        setMode('listening');
+      }
+    }, duration * 1000 + 60);
+  };
+
+  const attachMicAnalyser = (stream: MediaStream) => {
+    const inCtx = new AudioContext({ sampleRate: 16000 });
+    inputCtxRef.current = inCtx;
+    if (inCtx.state === 'suspended') {
+      inCtx.resume().catch(() => {});
+    }
+
+    const source = inCtx.createMediaStreamSource(stream);
+    const inAnalyser = inCtx.createAnalyser();
+    inAnalyser.fftSize = 512;
+    inAnalyser.smoothingTimeConstant = 0.74;
+    source.connect(inAnalyser);
+    inputAnalyserRef.current = inAnalyser;
+
+    const processor = inCtx.createScriptProcessor(4096, 1, 1);
+    processorRef.current = processor;
+
+    // Route through a muted GainNode so onaudioprocess stays alive with zero speaker echo
+    const zeroGain = inCtx.createGain();
+    zeroGain.gain.value = 0;
+
+    source.connect(processor);
+    processor.connect(zeroGain);
+    zeroGain.connect(inCtx.destination);
+
+    processor.onaudioprocess = (e) => {
+      const channel = e.inputBuffer.getChannelData(0);
+      let sum = 0;
+      for (let i = 0; i < channel.length; i++) sum += channel[i] * channel[i];
+      const rms = Math.sqrt(sum / channel.length);
+      setMicLevel(mutedRef.current ? 0 : Math.min(1, rms * 5.2));
+
+      if (
+        !mutedRef.current &&
+        wsReadyForAudioRef.current &&
+        wsRef.current?.readyState === WebSocket.OPEN
+      ) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'audio',
+            audio: floatTo16BitPcmBase64(channel),
+          }),
+        );
+      }
+    };
+  };
+
+  const startLive = async () => {
+    cleanupSession();
+    setErrorMsg(null);
+    setConn('connecting');
+    setMode('listening');
+    setChatOpen(true);
+
+    // Unlock output Web Audio context synchronously during click gesture
+    ensureOutputAudioReady();
+
+    // 1. Acquire microphone and attach real-time AnalyserNode immediately
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      attachMicAnalyser(stream);
+    } catch {
+      setConn('error');
+      setErrorMsg(
+        'Microphone access was denied or unavailable. Type a prompt in Conversation or tap Test Voice to run spoken audio.',
+      );
+      return;
+    }
+
+    // 2. Connect to server-side Gemini Live WebSocket bridge
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${protocol}//${window.location.host}/api/live`);
+    wsRef.current = ws;
+
+    const historySummary = sharedMessages
+      .slice(-8)
+      .map(
+        (m) =>
+          `${m.role === 'user' ? 'User' : (m.assistantId || 'jarvis').toUpperCase()}: ${m.content.slice(0, 260)}`,
+      )
+      .join('\n');
+
+    ws.onopen = () => {
+      const voice = getVoiceForAssistant(assistantRef.current, settings);
+      ws.send(
+        JSON.stringify({
+          type: 'start',
+          assistantId: assistantRef.current,
+          voice,
+          addressMeAs: settings.general.addressMeAs,
+          replyLanguage: settings.ai.replyLanguage,
+          memories: settings.ai.useMemoryInReplies ? memories : [],
+          useMemory: settings.ai.useMemoryInReplies,
+          historySummary,
+        }),
+      );
+    };
+
+    ws.onmessage = (ev) => {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(ev.data) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      if (msg.type === 'connected') {
+        wsReadyForAudioRef.current = true;
+        setConn('live');
+        setMode('listening');
+        setItems((prev) => [
+          ...prev,
+          {
+            id: `sys_${Date.now()}`,
+            role: 'sys',
+            via: 'voice',
+            text: `Connected to ${ASSISTANT_PROFILES[assistantRef.current].name}`,
+          },
+        ]);
+      } else if (msg.type === 'audio' && typeof msg.audio === 'string') {
+        schedulePcmChunk(msg.audio);
+      } else if (msg.type === 'inputTranscript' && typeof msg.text === 'string' && msg.text.trim()) {
+        const text = msg.text.trim();
+        setItems((prev) => [
+          ...prev,
+          { id: `ut_${Date.now()}_${Math.random()}`, role: 'user', via: 'voice', text },
+        ]);
+        onAppendSharedMessage('user', text, 'voice');
+        setMode('thinking');
+      } else if (
+        msg.type === 'outputTranscript' &&
+        typeof msg.text === 'string' &&
+        msg.text.trim()
+      ) {
+        const text = msg.text.trim();
+        setItems((prev) => {
+          const last = prev[prev.length - 1];
+          if (last && last.role === 'assistant' && last.via === 'voice') {
+            return [...prev.slice(0, -1), { ...last, text: `${last.text} ${text}`.trim() }];
+          }
+          return [
+            ...prev,
+            {
+              id: `at_${Date.now()}_${Math.random()}`,
+              role: 'assistant',
+              assistantId: assistantRef.current,
+              via: 'voice',
+              text,
+            },
+          ];
+        });
+        onAppendSharedMessage('assistant', text, 'voice');
+      } else if (msg.type === 'interrupted') {
+        stopAudioPlayback();
+        setMode('listening');
+      } else if (msg.type === 'turnComplete') {
+        if (activeSourcesRef.current.size === 0) setMode('listening');
+      } else if (msg.type === 'error' && typeof msg.error === 'string') {
+        setErrorMsg(msg.error);
+        setConn('error');
+        cleanupSession();
+      } else if (msg.type === 'closed') {
+        setConn((prev) => (prev === 'error' ? prev : 'idle'));
+      }
+    };
+
+    ws.onerror = () => {
+      setErrorMsg('Unable to connect to live voice. Check server configuration or type below.');
+      setConn('error');
+      cleanupSession();
+    };
+
+    ws.onclose = () => {
+      wsReadyForAudioRef.current = false;
+      setConn((prev) => (prev === 'connecting' || prev === 'live' ? 'idle' : prev));
+    };
+  };
+
+  const handleEnd = () => {
+    cleanupSession();
+    setConn('idle');
+    setMode('listening');
+    setMuted(false);
+    setChatOpen(false);
+    setErrorMsg(null);
+  };
+
+  const handleSendText = async () => {
+    const text = draft.trim();
+    if (!text) return;
+
+    ensureOutputAudioReady();
+    setDraft('');
+    setErrorMsg(null);
+    setItems((prev) => [
+      ...prev,
+      { id: `u_${Date.now()}`, role: 'user', via: 'typed', text },
+    ]);
+    onAppendSharedMessage('user', text, 'typed');
+
+    if (conn === 'live' && wsRef.current?.readyState === WebSocket.OPEN) {
+      setMode('thinking');
+      wsRef.current.send(JSON.stringify({ type: 'text', text }));
+      return;
+    }
+
+    // Also allow full spoken AI replies via /api/chat + /api/tts when typing while not in mic session
+    setMode('thinking');
+    const replyId = `at_${Date.now()}_${Math.random()}`;
+    const curAssistant = assistantRef.current;
+
+    try {
+      const resp = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: text,
+          assistantId: curAssistant,
+          addressMeAs: settings.general.addressMeAs,
+          responseStyle: 'friendly',
+          replyLanguage: settings.ai.replyLanguage,
+          memories: settings.ai.useMemoryInReplies ? memories : [],
+          useMemory: settings.ai.useMemoryInReplies,
+          webSearchEnabled: settings.ai.webSearchEnabled,
+          history: sharedMessages.slice(-10).map((m) => ({
+            role: m.role,
+            assistantId: m.assistantId,
+            content: m.content,
+          })),
+        }),
+      });
+
+      if (!resp.ok || !resp.body) {
+        const errJson = (await resp.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errJson.error || `Request failed (${resp.status}).`);
+      }
+
+      setItems((prev) => [
+        ...prev,
+        { id: replyId, role: 'assistant', assistantId: curAssistant, via: 'voice', text: '' },
+      ]);
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      let fullReply = '';
+
+      const parseEv = (rawEv: string) => {
+        const line = rawEv.split('\n').find((l) => l.startsWith('data:'));
+        if (!line) return;
+        const jsonStr = line.slice(5).trim();
+        if (!jsonStr) return;
+        const payload = JSON.parse(jsonStr) as { type: string; text?: string; error?: string };
+        if (payload.type === 'delta' && payload.text) {
+          fullReply += payload.text;
+          const snap = fullReply;
+          setItems((prev) => prev.map((it) => (it.id === replyId ? { ...it, text: snap } : it)));
+        } else if (payload.type === 'error') {
+          throw new Error(payload.error || 'AI service error.');
+        }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const parts = buf.split('\n\n');
+        buf = parts.pop() ?? '';
+        for (const p of parts) parseEv(p);
+      }
+      if (buf.trim()) parseEv(buf);
+
+      if (fullReply.trim()) {
+        onAppendSharedMessage('assistant', fullReply, 'voice');
+        if (speakerRef.current) {
+          const voice = getVoiceForAssistant(curAssistant, settings);
+          const ttsResp = await fetch('/api/tts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: fullReply, assistantId: curAssistant, voice }),
+          });
+          if (ttsResp.ok) {
+            const ttsData = (await ttsResp.json()) as { audioBase64?: string };
+            if (ttsData.audioBase64) {
+              await playEncodedTtsAudio(ttsData.audioBase64);
+              return;
+            }
+          }
+        }
+      }
+      setMode('listening');
+    } catch (err) {
+      setMode('listening');
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to reach voice AI service.');
+    }
+  };
+
+  const orbState: 'idle' | 'connecting' | OrbMode = previewPlaying
+    ? 'speaking'
+    : conn === 'idle' || conn === 'error'
+      ? mode === 'thinking' || mode === 'speaking'
+        ? mode
+        : 'idle'
+      : conn === 'connecting'
+        ? 'connecting'
+        : muted && mode === 'listening'
+          ? 'idle'
+          : mode;
+
+  const accentGold = isHania ? '#FF8FB1' : '#FFC145';
+  const accentGlow = isHania ? 'rgba(255, 143, 177, 0.45)' : 'rgba(255, 166, 48, 0.45)';
+  const accentBorder = isHania ? '#59293D' : '#523414';
+
+  const stateLabels = {
+    idle: conn === 'error' ? 'DISCONNECTED' : 'STANDBY',
+    connecting: 'CONNECTING',
+    listening: muted ? 'MIC MUTED' : 'LISTENING',
+    thinking: 'THINKING',
+    speaking: previewPlaying ? 'VOICE ACTIVE' : 'SPEAKING',
+  };
+
+  const lastUser = [...items].reverse().find((m) => m.role === 'user');
+  const lastAssistant = [...items].reverse().find((m) => m.role === 'assistant');
+
+  let capMain = `Talk to ${profile.name}`;
+  let capSub = 'Tap Start live voice to speak hands-free, or test hologram visualization.';
+  if (previewPlaying) {
+    capMain = `${profile.name} vocal waveform active`;
+    capSub = 'Real-time frequency and time-domain modulation driving the 3D hologram.';
+  } else if (conn === 'connecting') {
+    capMain = `Waking up ${profile.name}…`;
+    capSub = 'Opening a live audio session.';
+  } else if (conn === 'error') {
+    capMain = 'Voice session interrupted';
+    capSub = errorMsg || 'Check microphone permission and try again.';
+  } else if (orbState === 'thinking') {
+    capMain = 'Thinking…';
+    capSub = lastUser?.text || '';
+  } else if (orbState === 'speaking') {
+    capMain = lastAssistant?.text || `${profile.name} is speaking…`;
+    capSub = lastUser?.text || '';
+  } else if (conn === 'live' && muted && mode === 'listening') {
+    capMain = 'Your mic is muted';
+    capSub = 'Unmute to speak, or type in the conversation drawer.';
+  } else if (conn === 'live' && mode === 'listening') {
+    capMain = `Listening, ${settings.general.addressMeAs || 'Boss'}.`;
+    capSub = 'Your voice spectrum modulates the hologram live as you speak.';
+  }
+
+  return (
+    <div
+      className="relative flex min-h-0 flex-1 overflow-hidden text-[#FFF3DC]"
+      style={{ backgroundColor: isHania ? '#060305' : '#030202' }}
+    >
+      {/* Obsidian Hologram Main Stage */}
+      <main
+        className={`${
+          isHania ? 'lv-stage-bg-hania' : 'lv-stage-bg'
+        } relative flex min-w-0 flex-1 flex-col items-center justify-center overflow-hidden pb-24 sm:pb-28`}
+      >
+        {/* Realistic Golden/Rose-Gold HUD Volumetric Hologram */}
+        <div className="relative flex shrink-0 flex-col items-center justify-center">
+          <HologramCanvas
+            assistant={activeAssistant}
+            state={orbState}
+            micLevel={micLevel}
+            muted={muted}
+            inputAnalyserRef={inputAnalyserRef}
+            outputAnalyserRef={outputAnalyserRef}
+            pulseNonce={holoPulseNonce}
+            onClick={() => setHoloPulseNonce((n) => n + 1)}
+          />
+        </div>
+
+        {/* Clean Unboxed Status & Captions */}
+        <div className="mt-1 flex min-h-[76px] max-w-[540px] flex-col items-center gap-1.5 px-6 text-center">
+          <div
+            className="inline-flex items-center gap-2 text-[11px] font-bold tracking-[0.26em]"
+            style={{
+              color: conn === 'error' ? '#FF8F86' : accentGold,
+            }}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                conn === 'live' || previewPlaying ? 'pulse-soft' : ''
+              }`}
+              style={{
+                backgroundColor:
+                  previewPlaying || conn === 'live'
+                    ? '#4CD08A'
+                    : conn === 'error'
+                      ? '#FF8F86'
+                      : accentGold,
+              }}
+            />
+            {stateLabels[orbState]}
+          </div>
+          <div className="text-[18px] leading-snug font-semibold text-[#FFF4DF] sm:text-[20px]">
+            {capMain}
+          </div>
+          <div className="max-w-[460px] text-[13px] font-medium text-[#A89378]">
+            {capSub}
+          </div>
+        </div>
+
+        {/* Bottom Dock */}
+        <div className="absolute right-0 bottom-[68px] left-0 flex items-center justify-center gap-3 px-4 md:bottom-6">
+          {(conn === 'idle' || conn === 'error') && (
+            <>
+              <button
+                type="button"
+                onClick={startLive}
+                className="jv-press jv-focus flex h-13 items-center gap-2.5 rounded-full border-0 px-7 text-[15px] font-extrabold text-[#120A03] transition-transform hover:scale-[1.02]"
+                style={{
+                  background: isHania
+                    ? 'linear-gradient(180deg, #FFA8C2, #DF537D)'
+                    : 'linear-gradient(180deg, #FFD066, #F07B18)',
+                  boxShadow: `0 0 32px ${accentGlow}, 0 6px 18px rgba(0,0,0,0.6)`,
+                }}
+              >
+                <Mic size={19} /> Start live voice
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePreviewVoice}
+                aria-label={previewPlaying ? 'Stop voice hologram test' : 'Test voice hologram'}
+                title={previewPlaying ? 'Stop voice test' : 'Test live voice visualization'}
+                aria-pressed={previewPlaying}
+                className="jv-press jv-focus flex h-13 w-13 items-center justify-center rounded-full border transition-colors"
+                style={{
+                  backgroundColor: previewPlaying
+                    ? isHania
+                      ? 'rgba(255, 143, 177, 0.2)'
+                      : 'rgba(255, 193, 69, 0.2)'
+                    : 'rgba(255, 255, 255, 0.06)',
+                  borderColor: previewPlaying ? accentGold : accentBorder,
+                  color: previewPlaying ? accentGold : '#FFF3DC',
+                }}
+              >
+                <AudioLines size={20} />
+              </button>
+            </>
+          )}
+
+          {conn === 'connecting' && (
+            <button
+              type="button"
+              disabled
+              className="flex h-13 items-center gap-3 rounded-full border px-8 text-[14.5px] font-extrabold text-[#FFF3DC]"
+              style={{
+                backgroundColor: 'rgba(255,255,255,0.06)',
+                borderColor: accentBorder,
+              }}
+            >
+              Connecting to live voice…
+            </button>
+          )}
+
+          {conn === 'live' && (
+            <>
+              <button
+                type="button"
+                onClick={() => setMuted((m) => !m)}
+                aria-label={muted ? 'Unmute microphone' : 'Mute microphone'}
+                aria-pressed={muted}
+                className="jv-focus flex h-[52px] w-[52px] items-center justify-center rounded-full border"
+                style={{
+                  backgroundColor: muted ? 'rgba(217,58,47,0.22)' : 'rgba(255,255,255,0.07)',
+                  borderColor: muted ? '#D93A2F' : accentBorder,
+                  color: muted ? '#FF8F86' : '#FFF3DC',
+                }}
+              >
+                {muted ? <MicOff size={21} /> : <Mic size={21} />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSpeakerOn((s) => {
+                    if (s) stopAudioPlayback();
+                    return !s;
+                  });
+                }}
+                aria-label={speakerOn ? 'Mute assistant voice' : 'Unmute assistant voice'}
+                aria-pressed={speakerOn}
+                className="jv-focus flex h-[52px] w-[52px] items-center justify-center rounded-full border"
+                style={{
+                  backgroundColor: 'rgba(255,255,255,0.07)',
+                  borderColor: accentBorder,
+                  color: '#FFF3DC',
+                }}
+              >
+                {speakerOn ? <Volume2 size={21} /> : <VolumeX size={21} />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setChatOpen((v) => !v)}
+                aria-label="Toggle conversation"
+                className="jv-focus flex h-[52px] w-[52px] items-center justify-center rounded-full border"
+                style={{
+                  backgroundColor: chatOpen ? 'rgba(255,193,69,0.2)' : 'rgba(255,255,255,0.07)',
+                  borderColor: chatOpen ? accentGold : accentBorder,
+                  color: '#FFF3DC',
+                }}
+              >
+                <MessageSquare size={21} />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleEnd}
+                aria-label="End live voice"
+                className="jv-focus flex h-[52px] items-center gap-2 rounded-full border-0 px-6 text-[14px] font-extrabold text-white"
+                style={{
+                  backgroundColor: '#D93A2F',
+                  boxShadow: '0 6px 18px rgba(217,58,47,0.4)',
+                }}
+              >
+                <X size={19} /> End
+              </button>
+            </>
+          )}
+        </div>
+      </main>
+
+      {/* Slide-out Live Conversation Drawer */}
+      {chatOpen && (
+        <aside
+          aria-label="Conversation"
+          className="fixed inset-y-0 right-0 z-40 flex w-full max-w-[380px] shrink-0 flex-col border-l sm:static sm:z-auto"
+          style={{
+            backgroundColor: isHania ? '#0B0609' : '#090705',
+            borderColor: '#261A10',
+          }}
+        >
+          <div
+            className="flex h-[52px] shrink-0 items-center justify-between border-b px-4"
+            style={{ borderColor: '#261A10' }}
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="text-[14px] font-extrabold text-[#FFF3DC]">Conversation</span>
+              {conn === 'live' && (
+                <span className="flex items-center gap-1.5 text-[11px] font-extrabold text-[#6FE3A5]">
+                  <span className="pulse-soft h-1.5 w-1.5 rounded-full bg-[#4CD08A]" />
+                  Live
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setChatOpen(false)}
+              aria-label="Close conversation panel"
+              className="jv-focus flex h-8 w-8 items-center justify-center rounded-lg border-0 bg-transparent text-[#FFF3DC] hover:bg-white/10"
+            >
+              <X size={15} />
+            </button>
+          </div>
+
+          <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto p-4">
+            {items.map((item) => {
+              if (item.role === 'sys') {
+                return (
+                  <div
+                    key={item.id}
+                    className="flex items-center gap-2.5 text-[11.5px] font-bold text-[#A89378]"
+                  >
+                    <span className="h-px flex-1 bg-[#261A10]" />
+                    {item.text}
+                    <span className="h-px flex-1 bg-[#261A10]" />
+                  </div>
+                );
+              }
+              if (item.role === 'user') {
+                return (
+                  <div key={item.id} className="ml-auto max-w-[86%]">
+                    <div className="rounded-[16px_16px_4px_16px] border border-[#4D3014] bg-[#221509] px-3.5 py-2.5 text-[13.5px] leading-relaxed font-semibold text-[#FFF3DC]">
+                      {item.text}
+                    </div>
+                    <div className="mt-1 flex items-center justify-end gap-1 text-[11px] font-bold text-[#A89378]">
+                      {item.via === 'typed' ? <Keyboard size={11} /> : <Mic size={11} />}
+                      {item.via === 'typed' ? 'Typed' : 'Voice'}
+                    </div>
+                  </div>
+                );
+              }
+              return (
+                <div key={item.id} className="flex items-start gap-2.5">
+                  <div className="mt-0.5 shrink-0">
+                    <MiniOrbDot assistant={item.assistantId ?? activeAssistant} size={22} />
+                  </div>
+                  <div className="max-w-[86%]">
+                    <div className="text-[13.5px] leading-relaxed font-medium text-[#F5E6D6]">
+                      {item.text || '…'}
+                    </div>
+                    <div className="mt-1 flex items-center gap-1 text-[11px] font-bold text-[#A89378]">
+                      <Mic size={11} /> Voice · {ASSISTANT_PROFILES[item.assistantId ?? activeAssistant].name}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+            <div ref={transcriptEndRef} />
+          </div>
+
+          <div className="shrink-0 p-3.5 pt-1 pb-[calc(64px+env(safe-area-inset-bottom))] md:pb-3.5">
+            <div className="px-1 pb-2 text-[11.5px] font-semibold text-[#A89378]">
+              Speak or type. Replies speak aloud on the hologram.
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSendText();
+              }}
+              className="flex items-center gap-2 rounded-[18px] border-[1.5px] border-[#3F2914] bg-[#140E08] py-2 pr-2 pl-3.5"
+            >
+              <input
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onFocus={() => setTranscriptFocused(true)}
+                onBlur={() => setTranscriptFocused(false)}
+                placeholder={`Ask ${profile.name}`}
+                className="h-8 min-w-0 flex-1 border-0 bg-transparent text-[13.5px] text-[#FFF3DC] outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!draft.trim()}
+                aria-label="Send message"
+                className="jv-focus flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-0 text-[#120A03]"
+                style={{ backgroundColor: accentGold }}
+              >
+                <ArrowUp size={16} strokeWidth={2.5} />
+              </button>
+            </form>
+          </div>
+        </aside>
+      )}
+    </div>
+  );
+};

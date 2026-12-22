@@ -1,0 +1,173 @@
+export type AssistantId = 'jarvis' | 'hania';
+
+export type ScreenId = 'home' | 'projects' | 'ide' | 'live-voice' | 'settings' | 'brand';
+
+export type ThemeMode = 'light' | 'dark' | 'system';
+
+export type DensityMode = 'compact' | 'comfortable';
+
+export type ResponseStyle = 'direct' | 'detailed' | 'friendly';
+
+export type ProjectKind = 'product' | 'client' | 'personal';
+
+export type ProjectStatus = 'active' | 'review' | 'completed';
+
+export type IdeAssistAction = 'chat' | 'generate' | 'explain' | 'debug' | 'refactor' | 'suggest';
+
+export interface ChatAttachment {
+  id: string;
+  kind: 'image' | 'file';
+  name: string;
+  mimeType: string;
+  dataUrl?: string;
+  textContent?: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'system';
+  assistantId?: AssistantId;
+  content: string;
+  timestamp: string;
+  via?: 'typed' | 'voice';
+  status?: 'streaming' | 'done' | 'error' | 'stopped';
+  error?: string;
+  attachments?: ChatAttachment[];
+  skillsUsed?: string[];
+}
+
+export interface ChatTask {
+  id: string;
+  text: string;
+  done: boolean;
+  meta?: string;
+  source?: 'ai' | 'manual';
+  createdAt?: string;
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  pinned: boolean;
+  archived: boolean;
+  projectId?: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: ChatMessage[];
+  tasks: ChatTask[];
+}
+
+export interface MemoryItem {
+  id: string;
+  content: string;
+  category: 'preference' | 'project' | 'fact' | 'workflow';
+  sourceAssistant: AssistantId;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectFileNode {
+  id: string;
+  name: string;
+  path: string; // normalized POSIX relative path, e.g. "src/components/App.tsx"
+  type: 'file' | 'folder';
+  content?: string;
+  language?: string;
+  modified?: boolean;
+  updatedAt: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  description: string;
+  kind: ProjectKind;
+  status: ProjectStatus;
+  stack: string[];
+  tileGradient: string;
+  lastFile?: string;
+  agentPending?: number;
+  createdAt: string;
+  updatedAt: string;
+  files: ProjectFileNode[];
+}
+
+export interface VoiceSettings {
+  jarvisVoice: string;
+  haniaVoice: string;
+  speechSpeed: number; // 0.75 - 1.5
+  volume: number; // 0 - 1
+  voiceOutputEnabled: boolean;
+  listeningLanguage: string;
+  preferredMicLabel: string;
+  preferredSpeakerLabel: string;
+}
+
+export interface GeneralSettings {
+  language: string;
+  startupScreen: 'home' | 'projects' | 'live-voice';
+  notifications: boolean;
+  addressMeAs: string;
+  quietHours: string;
+  dailyBriefing: boolean;
+  briefingTime: string;
+  includeTasks: boolean;
+  proactiveSuggestions: boolean;
+}
+
+export interface AppearanceSettings {
+  theme: ThemeMode;
+  density: DensityMode;
+  reduceMotion: boolean;
+}
+
+export interface AiSettings {
+  defaultAssistant: AssistantId;
+  responseStyle: ResponseStyle;
+  replyLanguage: string;
+  askBeforeRiskyActions: boolean;
+  showAgentActivity: boolean;
+  memoryEnabled: boolean;
+  useMemoryInReplies: boolean;
+  webSearchEnabled: boolean;
+  codeRunnerEnabled: boolean;
+}
+
+export interface AppSettings {
+  general: GeneralSettings;
+  appearance: AppearanceSettings;
+  ai: AiSettings;
+  voice: VoiceSettings;
+}
+
+export interface AppDataSnapshot {
+  version: number;
+  exportedAt: string;
+  activeAssistant: AssistantId;
+  conversations: Conversation[];
+  memories: MemoryItem[];
+  projects: Project[];
+  settings: AppSettings;
+}
+
+export interface IdeDiffSuggestion {
+  id: string;
+  filePath: string;
+  summary: string;
+  originalContent: string;
+  proposedContent: string;
+  additions: number;
+  deletions: number;
+  status: 'pending' | 'applied' | 'rejected';
+}
+
+export interface IdeChatEntry {
+  id: string;
+  role: 'user' | 'assistant';
+  assistantId?: AssistantId;
+  content: string;
+  timestamp: string;
+  action?: IdeAssistAction;
+  steps?: string[];
+  diff?: IdeDiffSuggestion;
+}

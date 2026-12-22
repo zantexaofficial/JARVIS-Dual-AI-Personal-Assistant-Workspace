@@ -1,0 +1,86 @@
+import type { AppSettings, ThemeMode } from '../types.ts';
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  general: {
+    language: 'English',
+    startupScreen: 'home',
+    notifications: true,
+    addressMeAs: 'Boss',
+    quietHours: '10 pm to 7 am',
+    dailyBriefing: true,
+    briefingTime: '8:00 am',
+    includeTasks: true,
+    proactiveSuggestions: true,
+  },
+  appearance: {
+    theme: 'light',
+    density: 'compact',
+    reduceMotion: false,
+  },
+  ai: {
+    defaultAssistant: 'jarvis',
+    responseStyle: 'direct',
+    replyLanguage: 'Match my language',
+    askBeforeRiskyActions: true,
+    showAgentActivity: true,
+    memoryEnabled: true,
+    useMemoryInReplies: true,
+    webSearchEnabled: true,
+    codeRunnerEnabled: true,
+  },
+  voice: {
+    jarvisVoice: 'Charon',
+    haniaVoice: 'Kore',
+    speechSpeed: 1.0,
+    volume: 0.9,
+    voiceOutputEnabled: false,
+    listeningLanguage: 'Auto-detect',
+    preferredMicLabel: 'Default microphone',
+    preferredSpeakerLabel: 'Default speakers',
+  },
+};
+
+export function normalizeSettings(raw: Partial<AppSettings> | null | undefined): AppSettings {
+  if (!raw || typeof raw !== 'object') return DEFAULT_SETTINGS;
+  const themeVal = raw.appearance?.theme;
+  const theme: ThemeMode =
+    themeVal === 'dark' || themeVal === 'system' || themeVal === 'light' ? themeVal : 'light';
+  const speed = Number(raw.voice?.speechSpeed);
+  const vol = Number(raw.voice?.volume);
+  return {
+    general: { ...DEFAULT_SETTINGS.general, ...(raw.general ?? {}) },
+    appearance: {
+      ...DEFAULT_SETTINGS.appearance,
+      ...(raw.appearance ?? {}),
+      theme,
+    },
+    ai: {
+      ...DEFAULT_SETTINGS.ai,
+      ...(raw.ai ?? {}),
+      defaultAssistant: raw.ai?.defaultAssistant === 'hania' ? 'hania' : 'jarvis',
+    },
+    voice: {
+      ...DEFAULT_SETTINGS.voice,
+      ...(raw.voice ?? {}),
+      speechSpeed: Number.isFinite(speed) ? Math.min(1.5, Math.max(0.75, speed)) : 1.0,
+      volume: Number.isFinite(vol) ? Math.min(1, Math.max(0, vol)) : 0.9,
+    },
+  };
+}
+
+export function resolveEffectiveTheme(theme: ThemeMode, systemPrefersDark: boolean): 'light' | 'dark' {
+  if (theme === 'system') return systemPrefersDark ? 'dark' : 'light';
+  return theme;
+}
+
+export function countChangedSettingsFields(a: AppSettings, b: AppSettings): number {
+  let count = 0;
+  for (const section of ['general', 'appearance', 'ai', 'voice'] as const) {
+    const secA = a[section] as unknown as Record<string, unknown>;
+    const secB = b[section] as unknown as Record<string, unknown>;
+    for (const key of Object.keys(secA)) {
+      if (secA[key] !== secB[key]) count += 1;
+    }
+  }
+  return count;
+}

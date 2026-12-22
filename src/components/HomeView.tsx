@@ -1,0 +1,2454 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowUp,
+  AudioLines,
+  BookOpen,
+  Brain,
+  Calendar,
+  Camera,
+  Check,
+  Code2,
+  Copy,
+  Download,
+  Eye,
+  FileText,
+  Folder,
+  Globe,
+  Image as ImageIcon,
+  Lightbulb,
+  Link2,
+  Mail,
+  Mic,
+  MicOff,
+  PanelRightClose,
+  Paperclip,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Square,
+  Trash2,
+  Volume2,
+  Wand2,
+  X,
+} from 'lucide-react';
+import type {
+  AppSettings,
+  AssistantId,
+  ChatAttachment,
+  ChatMessage,
+  Conversation,
+  MemoryItem,
+  Project,
+} from '../types.ts';
+import {
+  ASSISTANT_PROFILES,
+  getGreetingByHour,
+  getVoiceForAssistant,
+} from '../utils/assistant.ts';
+import {
+  buildAttachedFileAttachment,
+  collectSharedFilesAcrossChats,
+  collectTasksAcrossChats,
+  computeAiSkillUsage,
+  computeWorkspaceStats,
+  resolveLinkedProject,
+  type SharedFileEntry,
+} from '../utils/workspaceIntelligence.ts';
+import { AuraOrb } from './AuraOrb.tsx';
+import { MarkdownRenderer } from './MarkdownRenderer.tsx';
+import { ConfirmModal } from './ConfirmModal.tsx';
+
+interface HomeViewProps {
+  conversations: Conversation[];
+  activeConversationId: string;
+  activeAssistant: AssistantId;
+  memories: MemoryItem[];
+  projects: Project[];
+  settings: AppSettings;
+  rightOpen: boolean;
+  isStreaming: boolean;
+  analyzingWorkspace?: boolean;
+  errorBanner: string | null;
+  onDismissError: () => void;
+  onSelectConversation: (id: string) => void;
+  onClearConversation: (id: string) => void;
+  onExportConversation: (id: string) => void;
+  onToggleTask: (convId: string, taskId: string) => void;
+  onAddTask: (convId: string, text: string) => void;
+  onDeleteTask: (convId: string, taskId: string) => void;
+  onExtractWorkspaceIntel: (convId: string) => void;
+  onLinkProject: (convId: string, projectId: string | undefined) => void;
+  onAddMemory: (content: string, category: MemoryItem['category']) => void;
+  onDeleteMemory: (id: string) => void;
+  onSendMessage: (
+    text: string,
+    via?: 'typed' | 'voice',
+    attachments?: ChatAttachment[],
+  ) => void;
+  onStopGeneration: () => void;
+  onRegenerateLast: () => void;
+  onUpdateAiSetting: <K extends keyof AppSettings['ai']>(key: K, value: AppSettings['ai'][K]) => void;
+  onUpdateVoiceSetting: <K extends keyof AppSettings['voice']>(
+    key: K,
+    value: AppSettings['voice'][K],
+  ) => void;
+  onOpenLiveVoice: () => void;
+  onOpenProjectInIde: (projectId: string) => void;
+  onCloseRightPanel: () => void;
+  onInputActiveChange?: (active: boolean) => void;
+}
+
+type RightTab = 'ctx' | 'tasks' | 'skills' | 'files' | 'memory';
+
+const PROMPT_ITEMS: Array<{
+  label: string;
+  prompt: string;
+  icon: React.FC<{ size?: number; className?: string }>;
+}> = [
+  {
+    label: 'Plan my day',
+    prompt: 'Help me plan a focused, balanced schedule for the rest of today with clear priorities.',
+    icon: Calendar,
+  },
+  {
+    label: 'Explain a topic',
+    prompt: 'Explain how WebSockets differ from standard HTTP requests in plain, practical terms.',
+    icon: BookOpen,
+  },
+  {
+    label: 'Draft a message',
+    prompt: 'Draft a crisp, professional project status update message for my client.',
+    icon: Mail,
+  },
+  {
+    label: 'Brainstorm ideas',
+    prompt: 'Brainstorm 5 useful features to add to a modern multi-vendor marketplace.',
+    icon: Lightbulb,
+  },
+];
+
+function splitUserAttachment(content: string): { text: string; fileName: string | null } {
+  const match = content.match(/\n\n\[Attached file:\s*([^\]]+)\]\n```[\s\S]*```$/);
+  if (!match) return { text: content, fileName: null };
+  return {
+    text: content.slice(0, match.index).trim(),
+    fileName: match[1].trim(),
+  };
+}
+
+async function compressImageFile(file: File, maxDim = 1024): Promise<ChatAttachment | null> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onerror = () => resolve(null);
+    reader.onload = () => {
+      const rawUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!rawUrl) return resolve(null);
+      const img = new Image();
+      img.onerror = () => resolve(null);
+      img.onload = () => {
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return resolve(null);
+        ctx.drawImage(img, 0, 0, w, h);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        resolve({
+          id: `img_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          kind: 'image',
+          name: file.name || 'Photo.jpg',
+          mimeType: 'image/jpeg',
+          dataUrl,
+        });
+      };
+      img.src = rawUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function captureVideoFrameToAttachment(video: HTMLVideoElement, maxDim = 1024): ChatAttachment | null {
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (!vw || !vh) return null;
+  const scale = Math.min(1, maxDim / Math.max(vw, vh));
+  const w = Math.max(1, Math.round(vw * scale));
+  const h = Math.max(1, Math.round(vh * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.drawImage(video, 0, 0, w, h);
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+  return {
+    id: `cam_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    kind: 'image',
+    name: `Camera-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.jpg`,
+    mimeType: 'image/jpeg',
+    dataUrl,
+  };
+}
+
+interface SpeechRecognitionInstance {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null;
+  onerror: ((ev: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+export const HomeView: React.FC<HomeViewProps> = ({
+  conversations,
+  activeConversationId,
+  activeAssistant,
+  memories,
+  projects,
+  settings,
+  rightOpen,
+  isStreaming,
+  analyzingWorkspace = false,
+  errorBanner,
+  onDismissError,
+  onSelectConversation,
+  onClearConversation,
+  onExportConversation,
+  onToggleTask,
+  onAddTask,
+  onDeleteTask,
+  onExtractWorkspaceIntel,
+  onLinkProject,
+  onAddMemory,
+  onDeleteMemory,
+  onSendMessage,
+  onStopGeneration,
+  onRegenerateLast,
+  onUpdateAiSetting,
+  onUpdateVoiceSetting,
+  onOpenLiveVoice,
+  onOpenProjectInIde,
+  onCloseRightPanel,
+  onInputActiveChange,
+}) => {
+  const [draft, setDraft] = useState('');
+  const [composerFocused, setComposerFocused] = useState(false);
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [attachedFile, setAttachedFile] = useState<{ name: string; content: string } | null>(null);
+  const [attachedImages, setAttachedImages] = useState<ChatAttachment[]>([]);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [rightTab, setRightTab] = useState<RightTab>('tasks');
+  const [taskScope, setTaskScope] = useState<'all' | 'chat'>('all');
+  const [newTaskText, setNewTaskText] = useState('');
+  const [newMemoryText, setNewMemoryText] = useState('');
+  const [newMemoryCategory, setNewMemoryCategory] = useState<MemoryItem['category']>('fact');
+  const [previewFile, setPreviewFile] = useState<SharedFileEntry | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
+  const [dictating, setDictating] = useState(false);
+  const [confirmClearConvId, setConfirmClearConvId] = useState<string | null>(null);
+
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const photoInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const composerRef = useRef<HTMLDivElement>(null);
+  const blurTimerRef = useRef<number | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const rightTouchRef = useRef<{ x: number; y: number } | null>(null);
+
+  const activeConv =
+    conversations.find((c) => c.id === activeConversationId) ?? conversations[0];
+  const profile = ASSISTANT_PROFILES[activeAssistant];
+  const hasMessages = (activeConv?.messages.length ?? 0) > 0;
+  const hasDraft = draft.trim().length > 0;
+  const hasReady = hasDraft || attachedImages.length > 0 || attachedFile !== null;
+  const inputActive = composerFocused || hasDraft || dictating || plusMenuOpen;
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [activeConv?.messages.length, isStreaming]);
+
+  useEffect(() => {
+    onInputActiveChange?.(inputActive);
+  }, [inputActive, onInputActiveChange]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(el.scrollHeight, 180);
+    el.style.height = `${Math.max(nextHeight, hasMessages ? 26 : 44)}px`;
+  }, [draft, hasMessages]);
+
+  const stopCameraStream = () => {
+    cameraStreamRef.current?.getTracks().forEach((t) => t.stop());
+    cameraStreamRef.current = null;
+  };
+
+  useEffect(() => {
+    return () => {
+      if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+      recognitionRef.current?.stop();
+      audioRef.current?.pause();
+      stopCameraStream();
+      onInputActiveChange?.(false);
+    };
+  }, [onInputActiveChange]);
+
+  useEffect(() => {
+    if (!plusMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (composerRef.current && !composerRef.current.contains(e.target as Node)) {
+        setPlusMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPlusMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [plusMenuOpen]);
+
+  useEffect(() => {
+    if (!cameraOpen) {
+      stopCameraStream();
+      return;
+    }
+    let cancelled = false;
+    setCameraError(null);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError('Live camera preview is unavailable here. Choose a photo from your device instead.');
+      return;
+    }
+    navigator.mediaDevices
+      .getUserMedia({ video: { facingMode: 'environment' }, audio: false })
+      .then((stream) => {
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        cameraStreamRef.current = stream;
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          videoRef.current.play().catch(() => {});
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCameraError('Camera access was declined or no camera was detected.');
+        }
+      });
+    return () => {
+      cancelled = true;
+      stopCameraStream();
+    };
+  }, [cameraOpen]);
+
+  const handleComposerFocusCapture = () => {
+    if (blurTimerRef.current !== null) {
+      window.clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = null;
+    }
+    setComposerFocused(true);
+  };
+
+  const handleComposerBlurCapture = (e: React.FocusEvent<HTMLDivElement>) => {
+    const nextTarget = e.relatedTarget as Node | null;
+    if (nextTarget && composerRef.current?.contains(nextTarget)) {
+      return;
+    }
+    if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+    blurTimerRef.current = window.setTimeout(() => {
+      if (!composerRef.current?.contains(document.activeElement)) {
+        setComposerFocused(false);
+        setPlusMenuOpen(false);
+      }
+    }, 90);
+  };
+
+  const linkedProject = useMemo(
+    () => resolveLinkedProject(activeConv, projects),
+    [projects, activeConv],
+  );
+
+  const workspaceStats = useMemo(
+    () => computeWorkspaceStats(conversations, activeConv, memories),
+    [conversations, activeConv, memories],
+  );
+
+  const crossChatTasks = useMemo(
+    () => collectTasksAcrossChats(conversations),
+    [conversations],
+  );
+
+  const sharedFiles = useMemo(
+    () => collectSharedFilesAcrossChats(conversations),
+    [conversations],
+  );
+
+  const skillUsage = useMemo(
+    () => computeAiSkillUsage(conversations),
+    [conversations],
+  );
+
+  const handleSubmit = (overrideText?: string, via: 'typed' | 'voice' = 'typed') => {
+    const base = (overrideText ?? draft).trim();
+    const imagesToSend = overrideText ? [] : attachedImages;
+    const fileToSend = overrideText ? null : attachedFile;
+    if ((!base && imagesToSend.length === 0 && !fileToSend) || isStreaming) return;
+    const outgoingAttachments = fileToSend
+      ? [...imagesToSend, buildAttachedFileAttachment(fileToSend.name, fileToSend.content)]
+      : imagesToSend;
+    const fullText = fileToSend
+      ? `${base || `Please inspect ${fileToSend.name}.`}\n\n[Attached file: ${fileToSend.name}]\n\`\`\`\n${fileToSend.content.slice(0, 8000)}\n\`\`\``
+      : base;
+    onSendMessage(fullText, via, outgoingAttachments);
+    if (!overrideText) {
+      setDraft('');
+      setAttachedFile(null);
+      setAttachedImages([]);
+      setPlusMenuOpen(false);
+      if (textareaRef.current) {
+        textareaRef.current.style.height = 'auto';
+      }
+    }
+  };
+
+  const handleFileAttach = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setAttachedFile({ name: file.name, content: reader.result });
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleImageAttach = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []).slice(0, 4);
+    e.target.value = '';
+    if (files.length === 0) return;
+    const processed = await Promise.all(files.map((f) => compressImageFile(f)));
+    const valid = processed.filter((item): item is ChatAttachment => item !== null);
+    if (valid.length > 0) {
+      setAttachedImages((prev) => [...prev, ...valid].slice(0, 4));
+    }
+  };
+
+  const handleOpenCamera = () => {
+    setPlusMenuOpen(false);
+    const isCoarsePointer =
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(pointer: coarse)').matches;
+    if (isCoarsePointer) {
+      cameraInputRef.current?.click();
+    } else {
+      setCameraOpen(true);
+    }
+  };
+
+  const handleCaptureCameraFrame = () => {
+    if (!videoRef.current) return;
+    const captured = captureVideoFrameToAttachment(videoRef.current);
+    if (captured) {
+      setAttachedImages((prev) => [...prev, captured].slice(0, 4));
+      setCameraOpen(false);
+    }
+  };
+
+  const handleCopy = async (msg: ChatMessage) => {
+    try {
+      await navigator.clipboard.writeText(msg.content);
+      setCopiedId(msg.id);
+      setTimeout(() => setCopiedId(null), 1500);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
+
+  const handleSpeak = async (msg: ChatMessage) => {
+    if (speakingId === msg.id) {
+      audioRef.current?.pause();
+      window.speechSynthesis?.cancel();
+      setSpeakingId(null);
+      return;
+    }
+
+    const msgAssistant = msg.assistantId ?? activeAssistant;
+    const voice = getVoiceForAssistant(msgAssistant, settings);
+    setSpeakingId(msg.id);
+
+    try {
+      const resp = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: msg.content,
+          assistantId: msgAssistant,
+          voice,
+        }),
+      });
+      if (!resp.ok) throw new Error('TTS unavailable');
+      const data = (await resp.json()) as { audioBase64?: string };
+      if (!data.audioBase64) throw new Error('Empty audio');
+      const audio = new Audio(`data:audio/wav;base64,${data.audioBase64}`);
+      audio.volume = settings.voice.volume;
+      audio.playbackRate = settings.voice.speechSpeed;
+      audioRef.current?.pause();
+      audioRef.current = audio;
+      audio.onended = () => setSpeakingId(null);
+      audio.onerror = () => setSpeakingId(null);
+      await audio.play();
+    } catch {
+      // Fallback to local SpeechSynthesis if Gemini TTS is unavailable
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(msg.content.replace(/[`#*]/g, ''));
+        utter.rate = settings.voice.speechSpeed;
+        utter.volume = settings.voice.volume;
+        utter.onend = () => setSpeakingId(null);
+        utter.onerror = () => setSpeakingId(null);
+        window.speechSynthesis.speak(utter);
+      } else {
+        setSpeakingId(null);
+      }
+    }
+  };
+
+  const toggleDictation = () => {
+    if (dictating) {
+      recognitionRef.current?.stop();
+      setDictating(false);
+      return;
+    }
+    const win = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionInstance;
+      webkitSpeechRecognition?: new () => SpeechRecognitionInstance;
+    };
+    const SR = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!SR) {
+      onOpenLiveVoice();
+      return;
+    }
+    try {
+      const rec = new SR();
+      rec.lang = settings.voice.listeningLanguage === 'Urdu' ? 'ur-PK' : 'en-US';
+      rec.interimResults = false;
+      rec.continuous = false;
+      rec.onresult = (ev) => {
+        const transcript = ev.results?.[0]?.[0]?.transcript?.trim();
+        if (transcript) {
+          setDraft((prev) => (prev ? `${prev} ${transcript}` : transcript));
+        }
+      };
+      rec.onerror = () => setDictating(false);
+      rec.onend = () => setDictating(false);
+      recognitionRef.current = rec;
+      setDictating(true);
+      rec.start();
+    } catch {
+      setDictating(false);
+    }
+  };
+
+  const displayedTasks = useMemo(
+    () =>
+      taskScope === 'all'
+        ? crossChatTasks
+        : (activeConv?.tasks ?? []).map((task) => ({
+            conversationId: activeConv?.id ?? '',
+            conversationTitle: activeConv?.title ?? 'Current chat',
+            task,
+          })),
+    [taskScope, crossChatTasks, activeConv],
+  );
+  const doneCount = displayedTasks.filter((t) => t.task.done).length;
+
+  return (
+    <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      {/* Animated Mobile Backdrop for Right Workspace Drawer */}
+      <div
+        className={`fixed inset-0 z-30 bg-black/30 backdrop-blur-[1px] transition-opacity duration-300 ease-out lg:hidden ${
+          rightOpen ? 'opacity-100' : 'pointer-events-none opacity-0'
+        }`}
+        onClick={onCloseRightPanel}
+        aria-hidden="true"
+      />
+
+      {/* MAIN AURA STAGE */}
+      <main className="relative flex min-w-0 flex-1 flex-col items-center overflow-hidden bg-transparent">
+        <div className="flex min-h-0 w-full flex-1 flex-col items-center overflow-y-auto px-4 sm:px-6">
+          <div className="flex w-full max-w-[720px] flex-1 flex-col pt-4 pb-6">
+            {!hasMessages ? (
+              /* Clean Editorial Welcome Stage */
+              <div className="flex flex-1 flex-col items-center justify-center py-6">
+                <AuraOrb
+                  assistant={activeAssistant}
+                  state={dictating ? 'listening' : isStreaming ? 'thinking' : 'idle'}
+                  size="lg"
+                />
+                <h1 className="font-serif-display mt-3 text-center text-[31px] leading-[1.14] font-medium tracking-[-0.02em] sm:text-[38px]">
+                  {getGreetingByHour(new Date().getHours(), settings.general.addressMeAs)}
+                </h1>
+                <p
+                  className="mt-2 max-w-[420px] text-center text-[15px] leading-relaxed font-normal"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {profile.greetingHint}
+                </p>
+
+                <div className="mt-7 grid w-full max-w-[640px] grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  {PROMPT_ITEMS.map(({ label, prompt, icon: Icon }, idx) => (
+                    <button
+                      key={label}
+                      type="button"
+                      onClick={() => handleSubmit(prompt)}
+                      className="jv-card-lift fade-up jv-focus flex flex-col items-start gap-2.5 rounded-2xl border px-3.5 py-3 text-left"
+                      style={{
+                        animationDelay: `${idx * 55}ms`,
+                        backgroundColor: 'var(--bg-card)',
+                        borderColor: 'var(--border-main)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      <span
+                        className="flex h-7 w-7 items-center justify-center rounded-lg"
+                        style={{
+                          backgroundColor: 'var(--bg-subtle)',
+                          color: profile.accentStrongHex,
+                          boxShadow:
+                            'inset 0 1px 0 rgba(255,255,255,0.45), 0 1px 2px rgba(95,48,16,0.08)',
+                        }}
+                      >
+                        <Icon size={14} />
+                      </span>
+                      <span className="text-[12.5px] leading-snug font-semibold sm:whitespace-nowrap">
+                        {label}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              /* Open Editorial Conversation Stream */
+              <div className="flex flex-1 flex-col gap-6 pt-2 pb-2">
+                {activeConv.messages.map((msg, idx) => {
+                  const isUser = msg.role === 'user';
+                  const msgProfile = ASSISTANT_PROFILES[msg.assistantId ?? 'jarvis'];
+                  const isLastAssistant =
+                    !isUser &&
+                    idx ===
+                      activeConv.messages
+                        .map((m, i) => (m.role === 'assistant' ? i : -1))
+                        .reduce((a, b) => Math.max(a, b), -1);
+
+                  if (isUser) {
+                    const parsed = splitUserAttachment(msg.content);
+                    const msgImages = (msg.attachments ?? []).filter(
+                      (a) => a.kind === 'image' && a.dataUrl,
+                    );
+                    return (
+                      <div key={msg.id} className="fade-up flex justify-end">
+                        <div
+                          className="max-w-[84%] rounded-[20px] rounded-br-md border px-4 py-2.5 sm:max-w-[74%]"
+                          style={{
+                            backgroundColor: 'var(--bg-active)',
+                            borderColor: 'var(--border-card)',
+                            color: 'var(--text-primary)',
+                            boxShadow: 'var(--shadow-bubble)',
+                          }}
+                        >
+                          {msgImages.length > 0 && (
+                            <div className="mb-2 flex flex-wrap gap-2">
+                              {msgImages.map((img) => (
+                                <img
+                                  key={img.id}
+                                  src={img.dataUrl}
+                                  alt={img.name}
+                                  className="h-24 w-24 rounded-xl border object-cover"
+                                  style={{
+                                    borderColor: 'var(--border-card)',
+                                    boxShadow: 'var(--shadow-card)',
+                                  }}
+                                />
+                              ))}
+                            </div>
+                          )}
+                          {parsed.fileName && (
+                            <div
+                              className="mb-1.5 inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[12px] font-medium"
+                              style={{
+                                backgroundColor: 'var(--bg-card-solid)',
+                                color: 'var(--text-secondary)',
+                              }}
+                            >
+                              <FileText size={12} />
+                              <span className="max-w-[200px] truncate">{parsed.fileName}</span>
+                            </div>
+                          )}
+                          {parsed.text && (
+                            <p className="whitespace-pre-wrap text-[15px] leading-[1.58] font-normal">
+                              {parsed.text}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <article key={msg.id} className="fade-up group flex flex-col">
+                      <div className="mb-1.5 flex items-center gap-2">
+                        <span
+                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white"
+                          style={{
+                            background: `linear-gradient(135deg, ${msgProfile.accentHex}, ${msgProfile.accentStrongHex})`,
+                            boxShadow: '0 2px 8px rgba(120,50,20,0.22)',
+                          }}
+                          aria-hidden="true"
+                        >
+                          {msgProfile.name.charAt(0)}
+                        </span>
+                        <span
+                          className="text-[13px] font-bold"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {msgProfile.name}
+                        </span>
+                        {msg.via === 'voice' && (
+                          <span
+                            className="text-[11.5px] font-medium"
+                            style={{ color: 'var(--text-faint)' }}
+                          >
+                            Voice
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="min-w-0 pl-8" style={{ color: 'var(--text-primary)' }}>
+                        {msg.status === 'streaming' && !msg.content ? (
+                          <div
+                            className="flex items-center gap-2 py-1.5 text-[14px] font-medium"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            <span className="flex items-center gap-1" aria-hidden="true">
+                              {[0, 150, 300].map((delay) => (
+                                <span
+                                  key={delay}
+                                  className="dot-bounce h-1.5 w-1.5 rounded-full"
+                                  style={{
+                                    backgroundColor: msgProfile.accentHex,
+                                    animationDelay: `${delay}ms`,
+                                  }}
+                                />
+                              ))}
+                            </span>
+                            <span>Thinking…</span>
+                          </div>
+                        ) : (
+                          <MarkdownRenderer content={msg.content} />
+                        )}
+
+                        {msg.status === 'error' && msg.error && (
+                          <div
+                            className="mt-2.5 rounded-xl border px-3.5 py-2 text-[13px] font-medium"
+                            style={{
+                              backgroundColor: 'var(--status-danger-bg)',
+                              borderColor: 'var(--status-danger-border)',
+                              color: 'var(--status-danger)',
+                            }}
+                          >
+                            {msg.error}
+                          </div>
+                        )}
+
+                        {msg.status === 'stopped' && (
+                          <div
+                            className="mt-2 text-[12px] font-medium italic"
+                            style={{ color: 'var(--text-faint)' }}
+                          >
+                            Response stopped.
+                          </div>
+                        )}
+
+                        {msg.content && msg.status !== 'streaming' && (
+                          <div className="mt-2 flex items-center gap-0.5 opacity-80 transition-opacity sm:opacity-65 sm:group-hover:opacity-100">
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(msg)}
+                              aria-label={copiedId === msg.id ? 'Copied' : 'Copy response'}
+                              className="jv-hover jv-focus flex h-7 items-center gap-1.5 rounded-lg border-0 bg-transparent px-2 text-[12px] font-medium transition-colors"
+                              style={{
+                                color:
+                                  copiedId === msg.id
+                                    ? 'var(--status-ok-text)'
+                                    : 'var(--text-muted)',
+                              }}
+                            >
+                              {copiedId === msg.id ? <Check size={13} /> : <Copy size={13} />}
+                              <span>{copiedId === msg.id ? 'Copied' : 'Copy'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSpeak(msg)}
+                              aria-label={speakingId === msg.id ? 'Stop speaking' : 'Read aloud'}
+                              className="jv-hover jv-focus flex h-7 items-center gap-1.5 rounded-lg border-0 bg-transparent px-2 text-[12px] font-medium transition-colors"
+                              style={{
+                                color:
+                                  speakingId === msg.id
+                                    ? msgProfile.accentStrongHex
+                                    : 'var(--text-muted)',
+                              }}
+                            >
+                              <Volume2 size={13} />
+                              <span>{speakingId === msg.id ? 'Stop' : 'Speak'}</span>
+                            </button>
+                            {isLastAssistant && !isStreaming && (
+                              <button
+                                type="button"
+                                onClick={onRegenerateLast}
+                                aria-label="Regenerate response"
+                                className="jv-hover jv-focus flex h-7 items-center gap-1.5 rounded-lg border-0 bg-transparent px-2 text-[12px] font-medium transition-colors"
+                                style={{ color: 'var(--text-muted)' }}
+                              >
+                                <RefreshCw size={13} />
+                                <span>Retry</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+                <div ref={messagesEndRef} />
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Error banner */}
+        {errorBanner && (
+          <div className="w-full max-w-[720px] shrink-0 px-4 pb-2 sm:px-6">
+            <div
+              className="flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2 text-[13px] font-medium"
+              style={{
+                backgroundColor: 'var(--status-danger-bg)',
+                borderColor: 'var(--status-danger-border)',
+                color: 'var(--status-danger)',
+              }}
+            >
+              <span className="min-w-0 flex-1">{errorBanner}</span>
+              <button
+                type="button"
+                onClick={onDismissError}
+                aria-label="Dismiss error"
+                className="shrink-0 rounded-md border-0 bg-transparent p-1"
+                style={{ color: 'var(--status-danger)' }}
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Claude-Style Floating Chat Composer (seamless matching bottom canvas, zero divider line) */}
+        <div
+          className={`w-full max-w-[720px] shrink-0 px-3 sm:px-6 ${
+            inputActive
+              ? 'pb-[calc(10px+env(safe-area-inset-bottom))] md:pb-4'
+              : 'pb-[calc(62px+env(safe-area-inset-bottom))] md:pb-4'
+          }`}
+        >
+          <div
+            ref={composerRef}
+            onFocusCapture={handleComposerFocusCapture}
+            onBlurCapture={handleComposerBlurCapture}
+            className="jv-composer relative rounded-[26px] border px-3.5 pt-3 pb-2.5 sm:px-4"
+          >
+            {/* Hidden file inputs */}
+            <input
+              ref={photoInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              onChange={handleImageAttach}
+              className="hidden"
+            />
+            <input
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={handleImageAttach}
+              className="hidden"
+            />
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".txt,.md,.json,.js,.jsx,.ts,.tsx,.py,.html,.css,.csv"
+              onChange={handleFileAttach}
+              className="hidden"
+            />
+
+            {/* Claude-style + More Options Popover Menu */}
+            {plusMenuOpen && (
+              <div
+                role="menu"
+                aria-label="More chat options"
+                className="jv-menu-pop absolute bottom-[calc(100%+10px)] left-0 z-50 w-[280px] max-w-[calc(100vw-2rem)] rounded-2xl border p-1.5"
+                style={{
+                  backgroundColor: 'var(--bg-card-solid)',
+                  borderColor: 'var(--border-card)',
+                  boxShadow: 'var(--shadow-menu)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setPlusMenuOpen(false);
+                    photoInputRef.current?.click();
+                  }}
+                  className="jv-hover jv-focus flex w-full items-center gap-3 rounded-xl border-0 bg-transparent px-2.5 py-2 text-left"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  <span
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+                    style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--accent-strong)' }}
+                  >
+                    <ImageIcon size={16} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[13px] font-semibold">Upload photos</span>
+                    <span className="block text-[11.5px]" style={{ color: 'var(--text-faint)' }}>
+                      PNG, JPG, or WebP
+                    </span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={handleOpenCamera}
+                  className="jv-hover jv-focus flex w-full items-center gap-3 rounded-xl border-0 bg-transparent px-2.5 py-2 text-left"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  <span
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+                    style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--accent-strong)' }}
+                  >
+                    <Camera size={16} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[13px] font-semibold">Take photo</span>
+                    <span className="block text-[11.5px]" style={{ color: 'var(--text-faint)' }}>
+                      Use device camera
+                    </span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setPlusMenuOpen(false);
+                    fileInputRef.current?.click();
+                  }}
+                  className="jv-hover jv-focus flex w-full items-center gap-3 rounded-xl border-0 bg-transparent px-2.5 py-2 text-left"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  <span
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+                    style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-icon)' }}
+                  >
+                    <Paperclip size={16} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[13px] font-semibold">Attach file</span>
+                    <span className="block text-[11.5px]" style={{ color: 'var(--text-faint)' }}>
+                      Text or code file
+                    </span>
+                  </span>
+                </button>
+
+                <div className="my-1.5 h-px" style={{ backgroundColor: 'var(--border-soft)' }} />
+
+                {[
+                  {
+                    id: 'web',
+                    label: 'Web search',
+                    desc: 'Live web grounding',
+                    icon: Globe,
+                    on: settings.ai.webSearchEnabled,
+                    toggle: () =>
+                      onUpdateAiSetting('webSearchEnabled', !settings.ai.webSearchEnabled),
+                  },
+                  {
+                    id: 'memory',
+                    label: 'Shared memory',
+                    desc: 'Across Jarvis & Hania',
+                    icon: Sparkles,
+                    on: settings.ai.useMemoryInReplies,
+                    toggle: () =>
+                      onUpdateAiSetting('useMemoryInReplies', !settings.ai.useMemoryInReplies),
+                  },
+                  {
+                    id: 'code',
+                    label: 'Code formatting',
+                    desc: 'Syntax-highlighted blocks',
+                    icon: Code2,
+                    on: settings.ai.codeRunnerEnabled,
+                    toggle: () =>
+                      onUpdateAiSetting('codeRunnerEnabled', !settings.ai.codeRunnerEnabled),
+                  },
+                ].map((opt) => {
+                  const OptIcon = opt.icon;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="switch"
+                      aria-checked={opt.on}
+                      onClick={opt.toggle}
+                      className="jv-hover jv-focus flex w-full items-center gap-3 rounded-xl border-0 bg-transparent px-2.5 py-2 text-left"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      <span
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors"
+                        style={{
+                          backgroundColor: opt.on ? 'var(--bg-active-soft)' : 'var(--bg-subtle)',
+                          color: opt.on ? 'var(--accent-strong)' : 'var(--text-icon)',
+                        }}
+                      >
+                        <OptIcon size={16} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[13px] font-semibold">{opt.label}</span>
+                        <span
+                          className="block truncate text-[11.5px]"
+                          style={{ color: 'var(--text-faint)' }}
+                        >
+                          {opt.desc}
+                        </span>
+                      </span>
+                      <span
+                        aria-hidden="true"
+                        className="flex h-[20px] w-[34px] shrink-0 items-center rounded-full p-0.5 transition-colors"
+                        style={{
+                          backgroundColor: opt.on ? 'var(--accent)' : 'var(--border-input)',
+                        }}
+                      >
+                        <span
+                          className="h-4 w-4 rounded-full bg-white shadow transition-transform"
+                          style={{ transform: opt.on ? 'translateX(14px)' : 'translateX(0)' }}
+                        />
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Attachment previews (Photos + File) */}
+            {(attachedImages.length > 0 || attachedFile) && (
+              <div className="mb-2.5 flex flex-wrap items-center gap-2">
+                {attachedImages.map((img) => (
+                  <div key={img.id} className="group relative">
+                    <img
+                      src={img.dataUrl}
+                      alt={img.name}
+                      className="h-14 w-14 rounded-xl border object-cover"
+                      style={{
+                        borderColor: 'var(--border-card)',
+                        boxShadow: 'var(--shadow-card)',
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAttachedImages((prev) => prev.filter((item) => item.id !== img.id))
+                      }
+                      aria-label={`Remove ${img.name}`}
+                      className="jv-press jv-focus absolute -top-1.5 -right-1.5 flex h-5 w-5 items-center justify-center rounded-full border text-white"
+                      style={{
+                        backgroundColor: 'var(--text-primary)',
+                        borderColor: 'var(--bg-card-solid)',
+                      }}
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                ))}
+
+                {attachedFile && (
+                  <div
+                    className="inline-flex items-center gap-2 rounded-xl border px-2.5 py-1.5 text-[12px] font-medium"
+                    style={{
+                      backgroundColor: 'var(--bg-subtle)',
+                      borderColor: 'var(--border-card)',
+                      color: 'var(--text-secondary)',
+                      boxShadow: 'var(--shadow-bubble)',
+                    }}
+                  >
+                    <FileText size={13} />
+                    <span className="max-w-[200px] truncate">{attachedFile.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => setAttachedFile(null)}
+                      aria-label="Remove attachment"
+                      className="rounded border-0 bg-transparent p-0.5 opacity-75 hover:opacity-100"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <label className="block">
+              <span className="sr-only">Message {profile.name}</span>
+              <textarea
+                ref={textareaRef}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSubmit();
+                  } else if (e.key === 'Escape') {
+                    setPlusMenuOpen(false);
+                    e.currentTarget.blur();
+                  }
+                }}
+                placeholder={`Reply to ${profile.name}…`}
+                rows={1}
+                className="max-h-[180px] min-h-[26px] w-full resize-none overflow-y-auto border-0 bg-transparent text-[15px] leading-[1.5] outline-none placeholder:opacity-65"
+                style={{ color: 'var(--text-primary)' }}
+              />
+            </label>
+
+            <div className="mt-2.5 flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPlusMenuOpen((v) => !v)}
+                  aria-expanded={plusMenuOpen}
+                  aria-label="More options"
+                  title="Photos, camera, web search, and memory"
+                  className="jv-press jv-focus relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full border transition-all"
+                  style={{
+                    backgroundColor: plusMenuOpen ? 'var(--bg-active)' : 'var(--bg-card-solid)',
+                    borderColor: plusMenuOpen ? 'var(--border-composer)' : 'var(--border-card)',
+                    color: plusMenuOpen ? 'var(--accent-strong)' : 'var(--text-secondary)',
+                    boxShadow: '0 1px 3px rgba(95,48,16,0.08)',
+                  }}
+                >
+                  <Plus
+                    size={17}
+                    strokeWidth={2.2}
+                    className={`transition-transform duration-200 ${plusMenuOpen ? 'rotate-45' : ''}`}
+                  />
+                </button>
+
+                {settings.ai.webSearchEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdateAiSetting('webSearchEnabled', false)}
+                    aria-label="Disable web search"
+                    title="Web search is active — click to turn off"
+                    className="jv-press jv-focus flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-semibold transition-all"
+                    style={{
+                      backgroundColor: 'var(--bg-active-soft)',
+                      borderColor: 'var(--border-composer)',
+                      color: 'var(--accent-strong)',
+                    }}
+                  >
+                    <Globe size={13} />
+                    <span>Web</span>
+                    <X size={12} className="opacity-70" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={toggleDictation}
+                  aria-label={dictating ? 'Stop voice dictation' : 'Voice dictation'}
+                  title="Dictate message"
+                  className="jv-press jv-focus flex h-9 w-9 items-center justify-center rounded-full border-0 transition-colors"
+                  style={{
+                    backgroundColor: dictating ? 'var(--status-danger-bg)' : 'var(--bg-subtle)',
+                    color: dictating ? 'var(--status-danger)' : 'var(--text-icon)',
+                  }}
+                >
+                  {dictating ? <MicOff size={16} /> : <Mic size={16} />}
+                </button>
+
+                {isStreaming ? (
+                  <button
+                    type="button"
+                    onClick={onStopGeneration}
+                    aria-label="Stop generation"
+                    className="jv-press jv-focus flex h-9 w-9 items-center justify-center rounded-full border-0 text-white"
+                    style={{
+                      backgroundColor: '#B3261E',
+                      boxShadow: '0 4px 12px rgba(179,38,30,0.34)',
+                    }}
+                  >
+                    <Square size={12} fill="currentColor" />
+                  </button>
+                ) : hasReady ? (
+                  <button
+                    type="button"
+                    onClick={() => handleSubmit()}
+                    aria-label="Send message"
+                    className="jv-press jv-focus flex h-9 w-9 items-center justify-center rounded-full border-0 transition-all"
+                    style={{
+                      backgroundColor: profile.accentHex,
+                      color: '#FFFFFF',
+                      boxShadow: 'var(--shadow-cta)',
+                    }}
+                  >
+                    <ArrowUp size={17} strokeWidth={2.3} />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onOpenLiveVoice}
+                    aria-label="Open live voice"
+                    title="Live voice call"
+                    className="jv-press jv-focus flex h-9 w-9 items-center justify-center rounded-full border-0 transition-all"
+                    style={{
+                      backgroundColor: 'var(--text-primary)',
+                      color: 'var(--bg-card-solid)',
+                      boxShadow: '0 2px 10px rgba(0, 0, 0, 0.16)',
+                    }}
+                  >
+                    <AudioLines size={16} strokeWidth={2.2} />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      {/* ANIMATED CLAUDE-STYLE RIGHT WORKSPACE SIDEBAR */}
+      {activeConv && (
+        <aside
+          aria-label="Workspace panel"
+          aria-hidden={!rightOpen}
+          onTouchStart={(e) => {
+            const t = e.touches[0];
+            if (t) rightTouchRef.current = { x: t.clientX, y: t.clientY };
+          }}
+          onTouchEnd={(e) => {
+            const start = rightTouchRef.current;
+            rightTouchRef.current = null;
+            const t = e.changedTouches[0];
+            if (!start || !t) return;
+            const dx = t.clientX - start.x;
+            const dy = t.clientY - start.y;
+            if (dx > 52 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+              onCloseRightPanel();
+            }
+          }}
+          className={`fixed inset-y-0 right-0 z-40 flex shrink-0 touch-pan-y flex-col overflow-hidden transition-[transform,width,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] lg:static lg:z-auto ${
+            rightOpen
+              ? 'w-[88vw] max-w-[344px] translate-x-0 border-l opacity-100 lg:w-[324px]'
+              : 'pointer-events-none w-[88vw] max-w-[344px] translate-x-full border-l-0 opacity-0 lg:w-0 lg:translate-x-0 lg:border-l-0 lg:opacity-0'
+          }`}
+          style={{
+            backgroundColor: 'var(--bg-sidebar)',
+            borderColor: 'var(--border-soft)',
+            color: 'var(--text-primary)',
+            boxShadow: rightOpen ? '-8px 0 30px rgba(0, 0, 0, 0.08)' : 'none',
+          }}
+        >
+          <div className="flex h-full w-[88vw] max-w-[344px] shrink-0 flex-col lg:w-[324px]">
+            {/* Claude-Matched Editorial Header */}
+            <div className="flex shrink-0 items-center justify-between px-5 pt-4 pb-2.5">
+              <div className="flex min-w-0 items-center gap-2">
+                <h2 className="font-serif-display truncate text-[22px] leading-none font-medium tracking-[-0.02em]">
+                  Workspace
+                </h2>
+                {analyzingWorkspace && (
+                  <span
+                    className="h-2 w-2 shrink-0 animate-pulse rounded-full"
+                    style={{ backgroundColor: profile.accentHex }}
+                    title="Analyzing conversation"
+                  />
+                )}
+              </div>
+              <button
+                type="button"
+                tabIndex={rightOpen ? 0 : -1}
+                onClick={onCloseRightPanel}
+                aria-label="Close details panel"
+                title="Hide workspace panel (Ctrl+Alt+B)"
+                className="jv-hover jv-focus flex h-10 w-10 items-center justify-center rounded-full border-0 bg-transparent lg:h-8 lg:w-8"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <PanelRightClose size={17} className="hidden lg:block" />
+                <X size={18} className="lg:hidden" />
+              </button>
+            </div>
+
+            {/* Claude-Matched Segmented Tab Strip */}
+            <div
+              role="tablist"
+              aria-label="Workspace tabs"
+              className="mx-4 mb-3 flex shrink-0 gap-0.5 rounded-xl p-1"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                boxShadow: 'inset 0 1px 2px rgba(42,31,23,0.04)',
+              }}
+            >
+              {(
+                [
+                  ['ctx', 'Context'],
+                  ['tasks', 'Tasks'],
+                  ['skills', 'Skills'],
+                  ['files', 'Files'],
+                  ['memory', 'Memory'],
+                ] as Array<[RightTab, string]>
+              ).map(([id, label]) => {
+                const on = rightTab === id;
+                return (
+                  <button
+                    key={id}
+                    role="tab"
+                    tabIndex={rightOpen ? 0 : -1}
+                    aria-selected={on}
+                    type="button"
+                    onClick={() => setRightTab(id)}
+                    className="jv-focus h-8 flex-1 rounded-lg border-0 px-1 text-[11.5px] font-semibold whitespace-nowrap transition-all"
+                    style={{
+                      backgroundColor: on ? 'var(--bg-card-solid)' : 'transparent',
+                      color: on ? 'var(--text-primary)' : 'var(--text-muted)',
+                      boxShadow: on
+                        ? '0 1px 3px rgba(42,31,23,0.08), 0 0 0 1px rgba(42,31,23,0.04)'
+                        : 'none',
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-5">
+              {/* CONTEXT TAB: Zero Mock Data */}
+              {rightTab === 'ctx' && (
+                <div className="fade-up space-y-4">
+                  <div>
+                    <div
+                      className="mb-2 text-[11.5px] font-semibold"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      Cross-chat overview
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {[
+                        { label: 'Active chats', value: workspaceStats.activeConversations },
+                        { label: 'Open tasks', value: workspaceStats.totalOpenTasks },
+                        { label: 'Shared files', value: workspaceStats.totalSharedFiles },
+                        { label: 'Saved memories', value: workspaceStats.totalMemories },
+                      ].map((metric) => (
+                        <div
+                          key={metric.label}
+                          className="rounded-xl border px-3 py-2.5"
+                          style={{
+                            backgroundColor: 'var(--bg-card-solid)',
+                            borderColor: 'var(--border-card)',
+                            boxShadow: 'var(--shadow-bubble)',
+                          }}
+                        >
+                          <div
+                            className="text-[11px] font-medium"
+                            style={{ color: 'var(--text-faint)' }}
+                          >
+                            {metric.label}
+                          </div>
+                          <div className="mt-0.5 text-[18px] font-semibold tracking-tight tabular-nums">
+                            {metric.value}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div
+                      className="mb-2 text-[11.5px] font-semibold"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      Current conversation
+                    </div>
+                    <div
+                      className="rounded-xl border p-3"
+                      style={{
+                        backgroundColor: 'var(--bg-card-solid)',
+                        borderColor: 'var(--border-card)',
+                        boxShadow: 'var(--shadow-bubble)',
+                      }}
+                    >
+                      <div className="truncate text-[13.5px] font-semibold">{activeConv.title}</div>
+                      {workspaceStats.activeChatTurns === 0 ? (
+                        <p
+                          className="mt-1 text-[12px] leading-relaxed"
+                          style={{ color: 'var(--text-faint)' }}
+                        >
+                          No messages sent in this conversation yet. Context updates automatically as
+                          you chat.
+                        </p>
+                      ) : (
+                        <div
+                          className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] font-medium"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          <span>{workspaceStats.activeChatUserTurns} prompts</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{workspaceStats.activeChatAssistantTurns} replies</span>
+                          {workspaceStats.activeChatVoiceTurns > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>{workspaceStats.activeChatVoiceTurns} voice</span>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div
+                      className="mb-2 text-[11.5px] font-semibold"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      Linked project
+                    </div>
+                    {linkedProject ? (
+                      <div
+                        className="flex items-center gap-2 rounded-xl border p-2.5"
+                        style={{
+                          backgroundColor: 'var(--bg-card-solid)',
+                          borderColor: 'var(--border-card)',
+                          boxShadow: 'var(--shadow-bubble)',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          tabIndex={rightOpen ? 0 : -1}
+                          onClick={() => onOpenProjectInIde(linkedProject.id)}
+                          className="jv-focus flex min-w-0 flex-1 items-center gap-2.5 border-0 bg-transparent p-0 text-left text-[13px] font-semibold"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          <span
+                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+                            style={{
+                              backgroundColor: 'var(--bg-subtle)',
+                              color: profile.accentStrongHex,
+                            }}
+                          >
+                            <Folder size={15} />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate">{linkedProject.name}</span>
+                            <span
+                              className="block truncate text-[11px] font-normal"
+                              style={{ color: 'var(--text-faint)' }}
+                            >
+                              Open in Project IDE
+                            </span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          tabIndex={rightOpen ? 0 : -1}
+                          onClick={() => onLinkProject(activeConv.id, undefined)}
+                          aria-label="Unlink project"
+                          title="Unlink project"
+                          className="jv-hover jv-focus flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border-0 bg-transparent"
+                          style={{ color: 'var(--text-faint)' }}
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    ) : (
+                      <div
+                        className="rounded-xl border border-dashed p-3"
+                        style={{
+                          borderColor: 'var(--border-dashed)',
+                          backgroundColor: 'transparent',
+                        }}
+                      >
+                        <div
+                          className="text-[12px] font-medium"
+                          style={{ color: 'var(--text-faint)' }}
+                        >
+                          No project linked to this chat
+                        </div>
+                        {projects.length > 0 && (
+                          <div className="mt-2 flex items-center gap-2">
+                            <Link2 size={13} style={{ color: 'var(--text-muted)' }} />
+                            <select
+                              tabIndex={rightOpen ? 0 : -1}
+                              aria-label="Link project to conversation"
+                              value=""
+                              onChange={(e) => {
+                                if (e.target.value) onLinkProject(activeConv.id, e.target.value);
+                              }}
+                              className="min-w-0 flex-1 rounded-lg border px-2 py-1 text-[12px] font-medium outline-none"
+                              style={{
+                                backgroundColor: 'var(--bg-card-solid)',
+                                borderColor: 'var(--border-card)',
+                                color: 'var(--text-primary)',
+                              }}
+                            >
+                              <option value="">Link a project…</option>
+                              {projects.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* TASKS TAB: AI Automatic + Cross-Chat Tasks */}
+              {rightTab === 'tasks' && (
+                <div className="fade-up">
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <div
+                      className="inline-flex rounded-lg p-0.5"
+                      style={{ backgroundColor: 'var(--bg-subtle)' }}
+                    >
+                      {(
+                        [
+                          ['all', 'All chats'],
+                          ['chat', 'This chat'],
+                        ] as const
+                      ).map(([scope, label]) => {
+                        const on = taskScope === scope;
+                        return (
+                          <button
+                            key={scope}
+                            type="button"
+                            tabIndex={rightOpen ? 0 : -1}
+                            onClick={() => setTaskScope(scope)}
+                            className="jv-focus rounded-md border-0 px-2.5 py-1 text-[11.5px] font-semibold whitespace-nowrap transition-colors"
+                            style={{
+                              backgroundColor: on ? 'var(--bg-card-solid)' : 'transparent',
+                              color: on ? 'var(--text-primary)' : 'var(--text-muted)',
+                            }}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <button
+                      type="button"
+                      tabIndex={rightOpen ? 0 : -1}
+                      disabled={analyzingWorkspace || activeConv.messages.length === 0}
+                      onClick={() => onExtractWorkspaceIntel(activeConv.id)}
+                      title="Extract actionable tasks from this conversation with AI"
+                      className="jv-hover jv-press jv-focus flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-semibold whitespace-nowrap disabled:opacity-45"
+                      style={{
+                        backgroundColor: 'var(--bg-card-solid)',
+                        borderColor: 'var(--border-card)',
+                        color: profile.accentStrongHex,
+                      }}
+                    >
+                      <Wand2 size={12} className={analyzingWorkspace ? 'animate-spin' : ''} />
+                      <span>{analyzingWorkspace ? 'Extracting…' : 'AI extract'}</span>
+                    </button>
+                  </div>
+
+                  {displayedTasks.length > 0 && (
+                    <div
+                      className="mb-2 flex items-center justify-between text-[11.5px] font-medium"
+                      style={{ color: 'var(--text-faint)' }}
+                    >
+                      <span>{taskScope === 'all' ? 'Tasks across chats' : 'Chat tasks'}</span>
+                      <span className="tabular-nums">
+                        {doneCount} of {displayedTasks.length} done
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="space-y-2">
+                    {displayedTasks.map(({ conversationId, conversationTitle, task }) => (
+                      <div
+                        key={`${conversationId}:${task.id}`}
+                        className="flex items-start gap-2.5 rounded-xl border p-2.5 transition-colors"
+                        style={{
+                          backgroundColor: 'var(--bg-card-solid)',
+                          borderColor: 'var(--border-card)',
+                          boxShadow: 'var(--shadow-bubble)',
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          tabIndex={rightOpen ? 0 : -1}
+                          checked={task.done}
+                          onChange={() => onToggleTask(conversationId, task.id)}
+                          aria-label={`Toggle task ${task.text}`}
+                          className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[#C2511F]"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div
+                            className={`text-[13px] leading-snug font-medium ${
+                              task.done ? 'line-through opacity-55' : ''
+                            }`}
+                          >
+                            {task.text}
+                          </div>
+                          <div
+                            className="mt-1 flex flex-wrap items-center gap-1 text-[11px] font-medium"
+                            style={{ color: 'var(--text-faint)' }}
+                          >
+                            <span
+                              style={{
+                                color:
+                                  task.source === 'ai'
+                                    ? profile.accentStrongHex
+                                    : 'var(--text-faint)',
+                              }}
+                            >
+                              {task.meta || (task.source === 'ai' ? 'Auto AI' : 'Manual')}
+                            </span>
+                            {taskScope === 'all' && conversationId !== activeConv.id && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <button
+                                  type="button"
+                                  tabIndex={rightOpen ? 0 : -1}
+                                  onClick={() => onSelectConversation(conversationId)}
+                                  className="jv-focus max-w-[140px] truncate border-0 bg-transparent p-0 text-left text-[11px] font-medium underline-offset-2 hover:underline"
+                                  style={{ color: 'var(--text-muted)' }}
+                                >
+                                  {conversationTitle}
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          tabIndex={rightOpen ? 0 : -1}
+                          aria-label="Delete task"
+                          onClick={() => onDeleteTask(conversationId, task.id)}
+                          className="jv-focus rounded border-0 bg-transparent p-1 opacity-55 hover:opacity-100"
+                          style={{ color: 'var(--text-faint)' }}
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    ))}
+
+                    {displayedTasks.length === 0 && (
+                      <div
+                        className="rounded-xl border border-dashed px-4 py-6 text-center"
+                        style={{ borderColor: 'var(--border-dashed)' }}
+                      >
+                        <div className="text-[13px] font-semibold">No tasks yet</div>
+                        <p
+                          className="mt-1 text-[12px] leading-relaxed"
+                          style={{ color: 'var(--text-faint)' }}
+                        >
+                          Action items discussed with {profile.name} are extracted automatically, or
+                          add one below.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  <form
+                    className="mt-3 flex h-10 items-center gap-2 rounded-xl border border-dashed px-3"
+                    style={{ borderColor: 'var(--border-dashed)', color: 'var(--text-faint)' }}
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!newTaskText.trim()) return;
+                      onAddTask(activeConv.id, newTaskText.trim());
+                      setNewTaskText('');
+                    }}
+                  >
+                    <Plus size={14} />
+                    <input
+                      tabIndex={rightOpen ? 0 : -1}
+                      aria-label="Add task"
+                      placeholder="Add a task to this chat…"
+                      value={newTaskText}
+                      onChange={(e) => setNewTaskText(e.target.value)}
+                      className="min-w-0 flex-1 border-0 bg-transparent text-[13px] outline-none"
+                      style={{ color: 'var(--text-primary)' }}
+                    />
+                  </form>
+                </div>
+              )}
+
+              {/* SKILLS TAB: Claude-Like Modular AI Skills Across All Chats */}
+              {rightTab === 'skills' && (
+                <div className="fade-up space-y-2.5">
+                  <div className="mb-1 flex items-center justify-between">
+                    <span
+                      className="text-[11.5px] font-semibold"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      AI Skills across all chats
+                    </span>
+                    <span
+                      className="text-[11px] font-medium"
+                      style={{ color: 'var(--text-faint)' }}
+                    >
+                      Live tools
+                    </span>
+                  </div>
+
+                  {[
+                    {
+                      id: 'web-search',
+                      name: 'Web Search Grounding',
+                      desc: 'Live web answers via Google Search',
+                      usage: `${skillUsage.webSearchCount} runs`,
+                      icon: Globe,
+                      on: settings.ai.webSearchEnabled,
+                      toggle: () =>
+                        onUpdateAiSetting('webSearchEnabled', !settings.ai.webSearchEnabled),
+                    },
+                    {
+                      id: 'memory-engine',
+                      name: 'Realtime Shared Memory',
+                      desc: 'Learns useful facts for future chats',
+                      usage: `${memories.length} saved · ${skillUsage.memoryCount} uses`,
+                      icon: Brain,
+                      on: settings.ai.memoryEnabled && settings.ai.useMemoryInReplies,
+                      toggle: () => {
+                        const next = !(settings.ai.memoryEnabled && settings.ai.useMemoryInReplies);
+                        onUpdateAiSetting('memoryEnabled', next);
+                        onUpdateAiSetting('useMemoryInReplies', next);
+                      },
+                    },
+                    {
+                      id: 'auto-tasks',
+                      name: 'Auto Task Extraction',
+                      desc: 'Turns commitments into tracked tasks',
+                      usage: `${skillUsage.taskCount} AI tasks`,
+                      icon: Wand2,
+                      on: true,
+                      readOnlyStatus: 'Always on',
+                    },
+                    {
+                      id: 'voice-synth',
+                      name: 'Voice & Live Hologram',
+                      desc: 'Spoken replies & interactive voice HUD',
+                      usage: `${skillUsage.voiceCount} voice turns`,
+                      icon: Volume2,
+                      on: settings.voice.voiceOutputEnabled,
+                      toggle: () =>
+                        onUpdateVoiceSetting('voiceOutputEnabled', !settings.voice.voiceOutputEnabled),
+                    },
+                    {
+                      id: 'code-architect',
+                      name: 'Code Architect',
+                      desc: 'Structured syntax & IDE code blocks',
+                      usage: `${skillUsage.codeCount} code replies`,
+                      icon: Code2,
+                      on: settings.ai.codeRunnerEnabled,
+                      toggle: () =>
+                        onUpdateAiSetting('codeRunnerEnabled', !settings.ai.codeRunnerEnabled),
+                    },
+                    {
+                      id: 'vision-scan',
+                      name: 'Vision & Camera',
+                      desc: 'Understands photos & live camera shots',
+                      usage: `${skillUsage.visionCount} images analyzed`,
+                      icon: Eye,
+                      on: true,
+                      readOnlyStatus: 'Ready',
+                    },
+                  ].map((skill) => {
+                    const SkillIcon = skill.icon;
+                    return (
+                      <div
+                        key={skill.id}
+                        className="flex items-start gap-3 rounded-xl border p-3 transition-colors"
+                        style={{
+                          backgroundColor: 'var(--bg-card-solid)',
+                          borderColor: 'var(--border-card)',
+                          boxShadow: 'var(--shadow-bubble)',
+                        }}
+                      >
+                        <span
+                          className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+                          style={{
+                            backgroundColor: skill.on ? 'var(--bg-active-soft)' : 'var(--bg-subtle)',
+                            color: skill.on ? profile.accentStrongHex : 'var(--text-muted)',
+                          }}
+                        >
+                          <SkillIcon size={15} />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate text-[13px] font-semibold">{skill.name}</span>
+                            {skill.toggle ? (
+                              <button
+                                type="button"
+                                tabIndex={rightOpen ? 0 : -1}
+                                role="switch"
+                                aria-checked={skill.on}
+                                aria-label={skill.name}
+                                onClick={skill.toggle}
+                                className="jv-focus flex h-[20px] w-[36px] shrink-0 items-center rounded-full border-0 p-0.5 transition-colors"
+                                style={{
+                                  backgroundColor: skill.on
+                                    ? 'var(--accent)'
+                                    : 'var(--border-input)',
+                                }}
+                              >
+                                <span
+                                  className="h-4 w-4 rounded-full bg-white shadow transition-transform"
+                                  style={{
+                                    transform: skill.on ? 'translateX(16px)' : 'translateX(0)',
+                                  }}
+                                />
+                              </button>
+                            ) : (
+                              <span
+                                className="shrink-0 text-[11px] font-semibold"
+                                style={{ color: profile.accentStrongHex }}
+                              >
+                                {skill.readOnlyStatus}
+                              </span>
+                            )}
+                          </div>
+                          <div
+                            className="mt-0.5 text-[11.5px] leading-snug"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            {skill.desc}
+                          </div>
+                          <div
+                            className="mt-1 text-[11px] font-medium"
+                            style={{ color: 'var(--text-faint)' }}
+                          >
+                            {skill.usage}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* FILES TAB: Staged + Cross-Chat Shared Files */}
+              {rightTab === 'files' && (
+                <div className="fade-up space-y-4">
+                  {(attachedFile || attachedImages.length > 0) && (
+                    <div>
+                      <div
+                        className="mb-2 text-[11.5px] font-semibold"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        Ready to send
+                      </div>
+                      <div className="space-y-1.5">
+                        {attachedImages.map((img) => (
+                          <div
+                            key={img.id}
+                            className="flex items-center gap-2.5 rounded-xl border p-2"
+                            style={{
+                              backgroundColor: 'var(--bg-card-solid)',
+                              borderColor: 'var(--border-card)',
+                            }}
+                          >
+                            <img
+                              src={img.dataUrl}
+                              alt={img.name}
+                              className="h-10 w-10 shrink-0 rounded-lg object-cover"
+                            />
+                            <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">
+                              {img.name}
+                            </span>
+                            <span
+                              className="text-[11px] font-medium"
+                              style={{ color: profile.accentStrongHex }}
+                            >
+                              Staged
+                            </span>
+                          </div>
+                        ))}
+                        {attachedFile && (
+                          <div
+                            className="flex items-center gap-2.5 rounded-xl border p-2.5"
+                            style={{
+                              backgroundColor: 'var(--bg-card-solid)',
+                              borderColor: 'var(--border-card)',
+                            }}
+                          >
+                            <FileText size={15} style={{ color: profile.accentStrongHex }} />
+                            <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">
+                              {attachedFile.name}
+                            </span>
+                            <span
+                              className="text-[11px] font-medium"
+                              style={{ color: profile.accentStrongHex }}
+                            >
+                              Staged
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <div className="mb-2 flex items-center justify-between">
+                      <span
+                        className="text-[11.5px] font-semibold"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        Shared across all chats
+                      </span>
+                      <span
+                        className="text-[11px] font-medium tabular-nums"
+                        style={{ color: 'var(--text-faint)' }}
+                      >
+                        {sharedFiles.length} total
+                      </span>
+                    </div>
+
+                    {sharedFiles.length > 0 ? (
+                      <div className="space-y-2">
+                        {sharedFiles.map((item) => (
+                          <button
+                            key={`${item.conversationId}:${item.id}`}
+                            type="button"
+                            tabIndex={rightOpen ? 0 : -1}
+                            onClick={() => setPreviewFile(item)}
+                            className="jv-hover jv-focus flex w-full items-center gap-2.5 rounded-xl border p-2.5 text-left transition-colors"
+                            style={{
+                              backgroundColor: 'var(--bg-card-solid)',
+                              borderColor: 'var(--border-card)',
+                              color: 'var(--text-primary)',
+                              boxShadow: 'var(--shadow-bubble)',
+                            }}
+                          >
+                            {item.kind === 'image' && item.dataUrl ? (
+                              <img
+                                src={item.dataUrl}
+                                alt={item.name}
+                                className="h-10 w-10 shrink-0 rounded-lg border object-cover"
+                                style={{ borderColor: 'var(--border-soft)' }}
+                              />
+                            ) : (
+                              <span
+                                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg"
+                                style={{
+                                  backgroundColor: 'var(--bg-subtle)',
+                                  color: profile.accentStrongHex,
+                                }}
+                              >
+                                <FileText size={16} />
+                              </span>
+                            )}
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-[12.5px] font-semibold">
+                                {item.name}
+                              </span>
+                              <span
+                                className="mt-0.5 block truncate text-[11px] font-medium"
+                                style={{ color: 'var(--text-faint)' }}
+                              >
+                                {item.conversationTitle} ·{' '}
+                                {new Date(item.timestamp).toLocaleDateString()}
+                              </span>
+                            </span>
+                            <Eye size={14} style={{ color: 'var(--text-faint)' }} />
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <div
+                        className="rounded-xl border border-dashed px-4 py-7 text-center"
+                        style={{ borderColor: 'var(--border-dashed)' }}
+                      >
+                        <div className="text-[13px] font-semibold">No shared files yet</div>
+                        <p
+                          className="mt-1 text-[12px] leading-relaxed"
+                          style={{ color: 'var(--text-faint)' }}
+                        >
+                          Photos, camera shots, and code files shared in any chat appear here.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* MEMORY TAB: Realtime Selective Cross-Chat AI Memory + Session Controls */}
+              {rightTab === 'memory' && (
+                <div className="fade-up space-y-4">
+                  <div
+                    className="rounded-xl border p-3"
+                    style={{
+                      backgroundColor: 'var(--bg-card-solid)',
+                      borderColor: 'var(--border-card)',
+                      boxShadow: 'var(--shadow-bubble)',
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`h-2 w-2 rounded-full ${
+                            analyzingWorkspace ? 'animate-ping' : ''
+                          }`}
+                          style={{
+                            backgroundColor: settings.ai.memoryEnabled
+                              ? '#22C55E'
+                              : 'var(--text-faint)',
+                          }}
+                        />
+                        <span className="text-[12.5px] font-semibold">
+                          {settings.ai.memoryEnabled
+                            ? 'Auto-saving useful memory'
+                            : 'Realtime memory paused'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        tabIndex={rightOpen ? 0 : -1}
+                        role="switch"
+                        aria-checked={settings.ai.memoryEnabled}
+                        aria-label="Toggle automatic memory"
+                        onClick={() =>
+                          onUpdateAiSetting('memoryEnabled', !settings.ai.memoryEnabled)
+                        }
+                        className="jv-focus flex h-[20px] w-[36px] shrink-0 items-center rounded-full border-0 p-0.5 transition-colors"
+                        style={{
+                          backgroundColor: settings.ai.memoryEnabled
+                            ? 'var(--accent)'
+                            : 'var(--border-input)',
+                        }}
+                      >
+                        <span
+                          className="h-4 w-4 rounded-full bg-white shadow transition-transform"
+                          style={{
+                            transform: settings.ai.memoryEnabled
+                              ? 'translateX(16px)'
+                              : 'translateX(0)',
+                          }}
+                        />
+                      </button>
+                    </div>
+                    <p
+                      className="mt-1 text-[11.5px] leading-snug"
+                      style={{ color: 'var(--text-faint)' }}
+                    >
+                      Only durable preferences, projects, and facts are remembered across future
+                      conversations with Jarvis &amp; Hania.
+                    </p>
+                  </div>
+
+                  {/* Quick Add Memory */}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!newMemoryText.trim()) return;
+                      onAddMemory(newMemoryText.trim(), newMemoryCategory);
+                      setNewMemoryText('');
+                    }}
+                    className="space-y-2 rounded-xl border p-2.5"
+                    style={{
+                      backgroundColor: 'var(--bg-card-solid)',
+                      borderColor: 'var(--border-card)',
+                    }}
+                  >
+                    <input
+                      tabIndex={rightOpen ? 0 : -1}
+                      aria-label="Save new memory"
+                      placeholder="Remember for future chats…"
+                      value={newMemoryText}
+                      onChange={(e) => setNewMemoryText(e.target.value)}
+                      className="w-full border-0 bg-transparent text-[12.5px] outline-none"
+                      style={{ color: 'var(--text-primary)' }}
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <select
+                        tabIndex={rightOpen ? 0 : -1}
+                        aria-label="Memory category"
+                        value={newMemoryCategory}
+                        onChange={(e) =>
+                          setNewMemoryCategory(e.target.value as MemoryItem['category'])
+                        }
+                        className="rounded-lg border px-2 py-1 text-[11.5px] font-medium outline-none"
+                        style={{
+                          backgroundColor: 'var(--bg-subtle)',
+                          borderColor: 'var(--border-soft)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        <option value="fact">Fact</option>
+                        <option value="preference">Preference</option>
+                        <option value="project">Project</option>
+                        <option value="workflow">Workflow</option>
+                      </select>
+                      <button
+                        type="submit"
+                        tabIndex={rightOpen ? 0 : -1}
+                        disabled={!newMemoryText.trim()}
+                        className="jv-press jv-focus h-7 rounded-lg border-0 px-3 text-[11.5px] font-semibold text-white disabled:opacity-45"
+                        style={{ backgroundColor: profile.accentHex }}
+                      >
+                        Save
+                      </button>
+                    </div>
+                  </form>
+
+                  {/* Saved Cross-Chat Memories */}
+                  <div>
+                    <div className="mb-2 flex items-center justify-between">
+                      <span
+                        className="text-[11.5px] font-semibold"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        Saved memories
+                      </span>
+                      <span
+                        className="text-[11px] font-medium tabular-nums"
+                        style={{ color: 'var(--text-faint)' }}
+                      >
+                        {memories.length} items
+                      </span>
+                    </div>
+
+                    <div className="space-y-2">
+                      {memories.map((m) => (
+                        <div
+                          key={m.id}
+                          className="group flex items-start gap-2 rounded-xl border p-2.5"
+                          style={{
+                            backgroundColor: 'var(--bg-card-solid)',
+                            borderColor: 'var(--border-card)',
+                            boxShadow: 'var(--shadow-bubble)',
+                          }}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div
+                              className="text-[10.5px] font-semibold uppercase tracking-wide"
+                              style={{ color: profile.accentStrongHex }}
+                            >
+                              {m.category} · {m.sourceAssistant === 'hania' ? 'Hania' : 'Jarvis'}
+                            </div>
+                            <div
+                              className="mt-0.5 text-[12.5px] leading-snug font-medium"
+                              style={{ color: 'var(--text-secondary)' }}
+                            >
+                              {m.content}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            tabIndex={rightOpen ? 0 : -1}
+                            onClick={() => onDeleteMemory(m.id)}
+                            aria-label="Delete memory"
+                            className="jv-focus shrink-0 rounded border-0 bg-transparent p-1 opacity-50 transition-opacity hover:opacity-100"
+                            style={{ color: 'var(--text-faint)' }}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      ))}
+
+                      {memories.length === 0 && (
+                        <div
+                          className="rounded-xl border border-dashed px-4 py-5 text-center text-[12px]"
+                          style={{
+                            borderColor: 'var(--border-dashed)',
+                            color: 'var(--text-faint)',
+                          }}
+                        >
+                          No memories saved yet. Important preferences and facts from your chats will
+                          appear here automatically.
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Session Details & Quick Actions */}
+                  <div
+                    className="border-t pt-3"
+                    style={{ borderColor: 'var(--border-soft)' }}
+                  >
+                    <div
+                      className="mb-2 text-[11.5px] font-semibold"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      Current session · {profile.name}
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        tabIndex={rightOpen ? 0 : -1}
+                        onClick={() => onExportConversation(activeConv.id)}
+                        className="jv-hover jv-focus flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl border text-[12px] font-semibold"
+                        style={{
+                          backgroundColor: 'var(--bg-card-solid)',
+                          borderColor: 'var(--border-input)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        <Download size={13} />
+                        <span>Export</span>
+                      </button>
+                      <button
+                        type="button"
+                        tabIndex={rightOpen ? 0 : -1}
+                        onClick={() => setConfirmClearConvId(activeConv.id)}
+                        className="jv-hover jv-focus flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl border text-[12px] font-semibold"
+                        style={{
+                          backgroundColor: 'var(--bg-card-solid)',
+                          borderColor: 'var(--status-danger-border)',
+                          color: 'var(--status-danger)',
+                        }}
+                      >
+                        <RefreshCw size={13} />
+                        <span>Clear chat</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </aside>
+      )}
+
+      {/* Camera Capture Modal */}
+      {cameraOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Take photo"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+          onClick={() => setCameraOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="fade-up w-full max-w-md overflow-hidden rounded-2xl border p-4"
+            style={{
+              backgroundColor: 'var(--bg-card-solid)',
+              borderColor: 'var(--border-card)',
+              boxShadow: 'var(--shadow-menu)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Camera size={16} style={{ color: 'var(--accent-strong)' }} />
+                <span className="text-[15px] font-bold">Take photo</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCameraOpen(false)}
+                aria-label="Close camera"
+                className="jv-hover jv-focus flex h-8 w-8 items-center justify-center rounded-lg border-0 bg-transparent"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {cameraError ? (
+              <div
+                className="flex flex-col items-center justify-center rounded-xl border px-4 py-10 text-center"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  borderColor: 'var(--border-card)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <Camera size={28} style={{ color: 'var(--text-faint)' }} />
+                <p className="mt-2.5 text-[13px] font-medium">{cameraError}</p>
+              </div>
+            ) : (
+              <div
+                className="overflow-hidden rounded-xl border bg-black"
+                style={{ borderColor: 'var(--border-card)' }}
+              >
+                <video
+                  ref={videoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="aspect-[4/3] w-full object-cover"
+                />
+              </div>
+            )}
+
+            <div className="mt-3.5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setCameraOpen(false);
+                  photoInputRef.current?.click();
+                }}
+                className="jv-hover jv-focus h-9 rounded-xl border px-3.5 text-[13px] font-semibold"
+                style={{
+                  backgroundColor: 'var(--bg-card-solid)',
+                  borderColor: 'var(--border-input)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                Choose from device
+              </button>
+              {!cameraError && (
+                <button
+                  type="button"
+                  onClick={handleCaptureCameraFrame}
+                  className="jv-press jv-focus h-9 rounded-xl border-0 px-4 text-[13px] font-bold text-white"
+                  style={{
+                    backgroundColor: profile.accentHex,
+                    boxShadow: 'var(--shadow-cta)',
+                  }}
+                >
+                  Capture photo
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Shared File / Image Preview Modal */}
+      {previewFile && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Preview ${previewFile.name}`}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+          onClick={() => setPreviewFile(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="fade-up flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border p-4"
+            style={{
+              backgroundColor: 'var(--bg-card-solid)',
+              borderColor: 'var(--border-card)',
+              boxShadow: 'var(--shadow-menu)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[14.5px] font-semibold">{previewFile.name}</div>
+                <div className="truncate text-[11.5px]" style={{ color: 'var(--text-faint)' }}>
+                  Shared in {previewFile.conversationTitle}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewFile(null)}
+                aria-label="Close preview"
+                className="jv-hover jv-focus flex h-8 w-8 items-center justify-center rounded-full border-0 bg-transparent"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-auto rounded-xl border p-2" style={{ borderColor: 'var(--border-soft)' }}>
+              {previewFile.kind === 'image' && previewFile.dataUrl ? (
+                <img
+                  src={previewFile.dataUrl}
+                  alt={previewFile.name}
+                  className="mx-auto max-h-[60vh] rounded-lg object-contain"
+                />
+              ) : (
+                <pre
+                  className="max-h-[55vh] overflow-auto whitespace-pre-wrap p-2 font-mono text-[12.5px] leading-relaxed"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  {previewFile.textContent || 'No text preview available.'}
+                </pre>
+              )}
+            </div>
+
+            <div className="mt-3 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectConversation(previewFile.conversationId);
+                  setPreviewFile(null);
+                }}
+                className="jv-hover jv-focus h-9 rounded-xl border px-3 text-[12.5px] font-semibold"
+                style={{
+                  backgroundColor: 'var(--bg-card-solid)',
+                  borderColor: 'var(--border-input)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                Jump to chat
+              </button>
+              {previewFile.textContent && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(previewFile.textContent || '').catch(() => {});
+                  }}
+                  className="jv-press jv-focus h-9 rounded-xl border-0 px-3.5 text-[12.5px] font-semibold text-white"
+                  style={{ backgroundColor: profile.accentHex }}
+                >
+                  Copy contents
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ConfirmModal
+        open={confirmClearConvId !== null}
+        title="Clear conversation?"
+        description="All messages in this conversation will be removed. Your shared long-term memory remains intact."
+        confirmLabel="Clear"
+        onCancel={() => setConfirmClearConvId(null)}
+        onConfirm={() => {
+          if (confirmClearConvId) onClearConversation(confirmClearConvId);
+          setConfirmClearConvId(null);
+        }}
+      />
+    </div>
+  );
+};

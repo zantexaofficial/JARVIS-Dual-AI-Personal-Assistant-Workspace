@@ -1,0 +1,144 @@
+import type { ScreenId } from '../types.ts';
+
+export type PrimaryNavId = 'home' | 'projects' | 'ide' | 'live-voice';
+
+export interface NavItemConfig {
+  id: ScreenId;
+  label: string;
+  shortLabel: string;
+}
+
+export const PRIMARY_NAV_ITEMS: NavItemConfig[] = [
+  { id: 'home', label: 'Chats', shortLabel: 'Chats' },
+  { id: 'projects', label: 'Projects', shortLabel: 'Projects' },
+  { id: 'ide', label: 'IDE', shortLabel: 'IDE' },
+  { id: 'live-voice', label: 'Live Voice', shortLabel: 'Voice' },
+];
+
+export const MOBILE_FOOTER_ITEMS: NavItemConfig[] = [
+  { id: 'home', label: 'Chats', shortLabel: 'Chats' },
+  { id: 'projects', label: 'Projects', shortLabel: 'Projects' },
+  { id: 'ide', label: 'IDE', shortLabel: 'IDE' },
+  { id: 'live-voice', label: 'Live Voice', shortLabel: 'Voice' },
+  { id: 'settings', label: 'Settings', shortLabel: 'Settings' },
+];
+
+export interface SettingsCategoryConfig {
+  id: 'general' | 'appearance' | 'assistant' | 'voice' | 'memory' | 'shortcuts' | 'about';
+  label: string;
+  keywords: string[];
+}
+
+export const SETTINGS_CATEGORIES: SettingsCategoryConfig[] = [
+  {
+    id: 'general',
+    label: 'General',
+    keywords: ['name', 'address', 'language', 'startup', 'notifications', 'briefing', 'profile'],
+  },
+  {
+    id: 'appearance',
+    label: 'Appearance',
+    keywords: ['theme', 'dark', 'light', 'cream', 'density', 'motion', 'color'],
+  },
+  {
+    id: 'assistant',
+    label: 'AI Preferences',
+    keywords: ['jarvis', 'hania', 'default', 'style', 'reply', 'risky', 'agent', 'steps'],
+  },
+  {
+    id: 'voice',
+    label: 'Voice & Audio',
+    keywords: ['mic', 'microphone', 'speaker', 'volume', 'speed', 'tts', 'speech', 'dictation'],
+  },
+  {
+    id: 'memory',
+    label: 'Memory',
+    keywords: ['remember', 'facts', 'history', 'clear', 'shared', 'context'],
+  },
+  {
+    id: 'shortcuts',
+    label: 'Shortcuts',
+    keywords: ['keyboard', 'keys', 'hotkey', 'ctrl', 'cmd'],
+  },
+  {
+    id: 'about',
+    label: 'Data & Brand',
+    keywords: ['export', 'import', 'backup', 'reset', 'version', 'about', 'brand', 'logo'],
+  },
+];
+
+export function filterSettingsCategories(query: string): SettingsCategoryConfig[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return SETTINGS_CATEGORIES;
+  return SETTINGS_CATEGORIES.filter(
+    (cat) =>
+      cat.label.toLowerCase().includes(q) ||
+      cat.keywords.some((kw) => kw.includes(q)),
+  );
+}
+
+export function shouldHideMobileFooter(state: {
+  screen: ScreenId;
+  settingsOpen: boolean;
+  isInputFocused: boolean;
+  draftText: string;
+  isDictating: boolean;
+  isKeyboardOpen?: boolean;
+}): boolean {
+  if (state.settingsOpen) return false;
+  if (state.screen !== 'home' && state.screen !== 'ide' && state.screen !== 'live-voice') {
+    return false;
+  }
+  return Boolean(
+    state.isInputFocused ||
+      state.draftText.trim().length > 0 ||
+      state.isDictating ||
+      state.isKeyboardOpen,
+  );
+}
+
+export function getActiveComposerToolCount(ai: {
+  webSearchEnabled: boolean;
+  useMemoryInReplies: boolean;
+  codeRunnerEnabled: boolean;
+}): number {
+  let count = 0;
+  if (ai.webSearchEnabled) count += 1;
+  if (ai.useMemoryInReplies) count += 1;
+  if (ai.codeRunnerEnabled) count += 1;
+  return count;
+}
+
+export type SwipeDrawerAction = 'open-left' | 'close-left' | 'open-right' | 'close-right' | null;
+
+export function resolveHorizontalSwipeAction(input: {
+  startX: number;
+  deltaX: number;
+  deltaY: number;
+  viewportWidth: number;
+  leftOpen: boolean;
+  rightOpen: boolean;
+  hasRightPanel: boolean;
+}): SwipeDrawerAction {
+  const { startX, deltaX, deltaY, viewportWidth, leftOpen, rightOpen, hasRightPanel } = input;
+  const absX = Math.abs(deltaX);
+  const absY = Math.abs(deltaY);
+
+  if (absX < 52 || absX < absY * 1.3) return null;
+
+  // Closing an already open drawer works from anywhere on its surface/backdrop
+  if (leftOpen && deltaX < -52) return 'close-left';
+  if (rightOpen && deltaX > 52) return 'close-right';
+
+  // Opening drawers via touch edge/thumb swipe when closed
+  if (!leftOpen && !rightOpen) {
+    if (deltaX > 52 && startX <= Math.min(84, viewportWidth * 0.24)) {
+      return 'open-left';
+    }
+    if (hasRightPanel && deltaX < -52 && startX >= viewportWidth - Math.min(84, viewportWidth * 0.24)) {
+      return 'open-right';
+    }
+  }
+
+  return null;
+}

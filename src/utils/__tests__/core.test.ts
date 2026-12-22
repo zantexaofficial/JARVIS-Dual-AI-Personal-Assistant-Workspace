@@ -1,0 +1,591 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildAssistantSystemInstruction,
+  formatMemoryBlock,
+  getGreetingByHour,
+  getVoiceForAssistant,
+} from '../assistant.ts';
+import { parseInlineMarkdown, parseMarkdownBlocks, sanitizeUrl } from '../markdown.ts';
+import {
+  buildProjectPreviewHtml,
+  buildSortedTreeRows,
+  deleteNodeFromProject,
+  filterProjects,
+  normalizeRelativePath,
+  upsertFileInProject,
+} from '../projects.ts';
+import { computeLineDiffStats, detectLanguage, tokenizeLine } from '../syntax.ts';
+import {
+  countChangedSettingsFields,
+  DEFAULT_SETTINGS,
+  normalizeSettings,
+  resolveEffectiveTheme,
+} from '../settings.ts';
+import {
+  addMemoryItem,
+  deriveConversationTitle,
+  extractMemoryCandidateFromMessage,
+  filterConversationsByQuery,
+  groupConversationsByDate,
+} from '../memory.ts';
+import {
+  filterSettingsCategories,
+  getActiveComposerToolCount,
+  MOBILE_FOOTER_ITEMS,
+  PRIMARY_NAV_ITEMS,
+  resolveHorizontalSwipeAction,
+  shouldHideMobileFooter,
+} from '../navigation.ts';
+import {
+  computeAudioSpectrumEnergy,
+  computeTimeDomainMetrics,
+  generateFibonacciSpherePoints,
+  generateHologramShards,
+  mergeSpectrumWithWaveform,
+  projectPoint3D,
+} from '../hologram.ts';
+import type { Conversation, Project } from '../../types.ts';
+
+test('assistant profiles share memory and keep distinct voices', () => {
+  const jarvisVoice = getVoiceForAssistant('jarvis', DEFAULT_SETTINGS);
+  const haniaVoice = getVoiceForAssistant('hania', DEFAULT_SETTINGS);
+  assert.notEqual(jarvisVoice, haniaVoice);
+
+  const mem = [
+    {
+      id: '1',
+      content: 'Prefers concise TypeScript examples.',
+      category: 'preference' as const,
+      sourceAssistant: 'jarvis' as const,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+  ];
+  assert.equal(formatMemoryBlock(mem, false), '');
+  assert.match(formatMemoryBlock(mem, true), /Prefers concise TypeScript examples/);
+
+  const haniaPrompt = buildAssistantSystemInstruction({
+    assistantId: 'hania',
+    addressMeAs: 'Alex',
+    responseStyle: 'friendly',
+    replyLanguage: 'Match my language',
+    memories: mem,
+    useMemory: true,
+    liveVoice: true,
+  });
+  assert.match(haniaPrompt, /HANIA/);
+  assert.match(haniaPrompt, /JARVIS/);
+  assert.match(haniaPrompt, /Prefers concise TypeScript examples/);
+  assert.match(haniaPrompt, /voice call/i);
+
+  assert.equal(getGreetingByHour(9, 'Boss'), 'Good morning, Boss');
+  assert.equal(getGreetingByHour(14, 'Boss'), 'Good afternoon, Boss');
+  assert.equal(getGreetingByHour(19, 'Boss'), 'Good evening, Boss');
+});
+
+test('markdown parser handles blocks, inline spans, and blocks dangerous URLs', () => {
+  assert.equal(sanitizeUrl('https://example.com'), 'https://example.com');
+  assert.equal(sanitizeUrl('mailto:hi@example.com'), 'mailto:hi@example.com');
+  assert.equal(sanitizeUrl('javascript:alert(1)'), null);
+
+  const md = `# Hello\n\nSome **bold** and \`code\` plus [link](https://example.com) and [bad](javascript:alert(1)).\n\n- One\n- Two\n\n\`\`\`js\nconst x = 1;\n\`\`\``;
+  const blocks = parseMarkdownBlocks(md);
+  assert.equal(blocks[0].type, 'heading');
+  assert.equal(blocks[1].type, 'paragraph');
+  assert.equal(blocks[2].type, 'ul');
+  assert.equal(blocks[3].type, 'code');
+  if (blocks[3].type === 'code') {
+    assert.equal(blocks[3].language, 'js');
+    assert.equal(blocks[3].code, 'const x = 1;');
+  }
+  if (blocks[1].type === 'paragraph') {
+    const inline = parseInlineMarkdown(blocks[1].text);
+    assert.ok(inline.some((s) => s.type === 'bold' && s.text === 'bold'));
+    assert.ok(inline.some((s) => s.type === 'code' && s.text === 'code'));
+    assert.ok(inline.some((s) => s.type === 'link' && s.href === 'https://example.com'));
+    assert.ok(!inline.some((s) => s.type === 'link' && s.text === 'bad'));
+  }
+});
+
+test('syntax tokenizer and diff stats support multiple languages', () => {
+  assert.equal(detectLanguage('app.py'), 'Python');
+  assert.equal(detectLanguage('index.html'), 'HTML');
+  assert.equal(detectLanguage('styles.css'), 'CSS');
+  assert.equal(detectLanguage('data.json'), 'JSON');
+  assert.equal(detectLanguage('README.md'), 'Markdown');
+
+  const jsTokens = tokenizeLine('const total = 42; // answer', 'TypeScript');
+  assert.ok(jsTokens.some((t) => t.kind === 'keyword' && t.text === 'const'));
+  assert.ok(jsTokens.some((t) => t.kind === 'number' && t.text === '42'));
+  assert.ok(jsTokens.some((t) => t.kind === 'comment'));
+
+  const diff = computeLineDiffStats('a\nb\nc', 'a\nd\nc\ne');
+  assert.deepEqual(diff, { additions: 2, deletions: 1 });
+});
+
+test('project helpers normalize paths, manage tree CRUD, filter, and inline previews', () => {
+  assert.equal(normalizeRelativePath('/src/../lib//app.ts/'), 'src/lib/app.ts');
+
+  const base: Project = {
+    id: 'p1',
+    name: 'demo',
+    description: 'Interactive web app',
+    kind: 'product',
+    status: 'active',
+    stack: ['HTML', 'CSS'],
+    tileGradient: 'linear-gradient(#000,#111)',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-02T00:00:00.000Z',
+    files: [],
+  };
+
+  let next = upsertFileInProject(base, 'index.html', '<html><head></head><body><h1>Hi</h1></body></html>', false);
+  next = upsertFileInProject(next, 'styles.css', 'h1 { color: red; }', false);
+  next = upsertFileInProject(next, 'src/util.js', 'console.log("ok")', true);
+
+  const collapsed = buildSortedTreeRows(next.files, { src: false });
+  assert.equal(collapsed.length, 3); // src folder + index.html + styles.css
+  const expanded = buildSortedTreeRows(next.files, { src: true });
+  assert.equal(expanded.length, 4); // includes src/util.js
+
+  const preview = buildProjectPreviewHtml(next);
+  assert.ok(preview && preview.includes('color: red') && preview.includes('jarvis-preview'));
+
+  const filtered = filterProjects([next], { query: 'interactive', kind: 'product', status: 'active' });
+  assert.equal(filtered.length, 1);
+
+  const deleted = deleteNodeFromProject(next, 'src');
+  assert.ok(!deleted.files.some((f) => f.path.startsWith('src')));
+});
+
+test('settings normalization, theme resolution, and dirty count work', () => {
+  const norm = normalizeSettings({
+    voice: { ...DEFAULT_SETTINGS.voice, speechSpeed: 99, volume: -5 },
+    appearance: { ...DEFAULT_SETTINGS.appearance, theme: 'system' },
+  });
+  assert.equal(norm.voice.speechSpeed, 1.5);
+  assert.equal(norm.voice.volume, 0);
+  assert.equal(resolveEffectiveTheme('system', true), 'dark');
+  assert.equal(resolveEffectiveTheme('system', false), 'light');
+  assert.equal(resolveEffectiveTheme('light', true), 'light');
+  assert.ok(countChangedSettingsFields(DEFAULT_SETTINGS, norm) >= 2);
+});
+
+test('memory extraction, deduplication, and conversation date grouping work', () => {
+  const mem1 = addMemoryItem([], 'Likes warm cream theme', 'preference', 'jarvis');
+  const mem2 = addMemoryItem(mem1, 'likes warm cream theme', 'preference', 'hania');
+  assert.equal(mem2.length, 1);
+
+  assert.equal(
+    extractMemoryCandidateFromMessage('Please remember my deadline is Friday.'),
+    'my deadline is Friday',
+  );
+  assert.equal(extractMemoryCandidateFromMessage('Hello there'), null);
+  assert.equal(deriveConversationTitle('   Build   a clean landing page  '), 'Build a clean landing page');
+
+  const now = new Date('2026-05-10T15:00:00.000Z').getTime();
+  const convs: Conversation[] = [
+    {
+      id: 'c1', title: 'Pinned', pinned: true, archived: false,
+      createdAt: '2026-05-01T10:00:00.000Z', updatedAt: '2026-05-01T10:00:00.000Z',
+      messages: [], tasks: [],
+    },
+    {
+      id: 'c2', title: 'Today', pinned: false, archived: false,
+      createdAt: '2026-05-10T08:00:00.000Z', updatedAt: '2026-05-10T12:00:00.000Z',
+      messages: [], tasks: [],
+    },
+    {
+      id: 'c3', title: 'Old', pinned: false, archived: false,
+      createdAt: '2026-05-02T08:00:00.000Z', updatedAt: '2026-05-02T08:00:00.000Z',
+      messages: [], tasks: [],
+    },
+  ];
+  const grouped = groupConversationsByDate(convs, now);
+  assert.equal(grouped.pinned.length, 1);
+  assert.equal(grouped.today.length, 1);
+  assert.equal(grouped.earlier.length, 1);
+});
+
+test('navigation config omits brand clutter and settings filter matches keywords', () => {
+  assert.deepEqual(
+    PRIMARY_NAV_ITEMS.map((i) => i.id),
+    ['home', 'projects', 'ide', 'live-voice'],
+  );
+  assert.deepEqual(
+    MOBILE_FOOTER_ITEMS.map((i) => i.id),
+    ['home', 'projects', 'ide', 'live-voice', 'settings'],
+  );
+  assert.ok(!MOBILE_FOOTER_ITEMS.some((i) => i.id === 'brand'));
+
+  assert.equal(filterSettingsCategories('').length, 7);
+  const voiceMatches = filterSettingsCategories('microphone');
+  assert.equal(voiceMatches.length, 1);
+  assert.equal(voiceMatches[0].id, 'voice');
+
+  const brandMatches = filterSettingsCategories('logo');
+  assert.equal(brandMatches.length, 1);
+  assert.equal(brandMatches[0].id, 'about');
+});
+
+test('shouldHideMobileFooter hides footer only when inputting on home screen', () => {
+  assert.equal(
+    shouldHideMobileFooter({
+      screen: 'home',
+      settingsOpen: false,
+      isInputFocused: false,
+      draftText: '   ',
+      isDictating: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldHideMobileFooter({
+      screen: 'home',
+      settingsOpen: false,
+      isInputFocused: true,
+      draftText: '',
+      isDictating: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldHideMobileFooter({
+      screen: 'home',
+      settingsOpen: false,
+      isInputFocused: false,
+      draftText: 'Hello Jarvis',
+      isDictating: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldHideMobileFooter({
+      screen: 'home',
+      settingsOpen: false,
+      isInputFocused: false,
+      draftText: '',
+      isDictating: true,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldHideMobileFooter({
+      screen: 'projects',
+      settingsOpen: false,
+      isInputFocused: true,
+      draftText: 'draft',
+      isDictating: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldHideMobileFooter({
+      screen: 'home',
+      settingsOpen: true,
+      isInputFocused: true,
+      draftText: 'draft',
+      isDictating: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldHideMobileFooter({
+      screen: 'live-voice',
+      settingsOpen: false,
+      isInputFocused: true,
+      draftText: '',
+      isDictating: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldHideMobileFooter({
+      screen: 'ide',
+      settingsOpen: false,
+      isInputFocused: false,
+      draftText: '',
+      isDictating: false,
+      isKeyboardOpen: true,
+    }),
+    true,
+  );
+});
+
+test('getActiveComposerToolCount counts enabled chat options accurately', () => {
+  assert.equal(
+    getActiveComposerToolCount({
+      webSearchEnabled: false,
+      useMemoryInReplies: false,
+      codeRunnerEnabled: false,
+    }),
+    0,
+  );
+  assert.equal(
+    getActiveComposerToolCount({
+      webSearchEnabled: true,
+      useMemoryInReplies: true,
+      codeRunnerEnabled: false,
+    }),
+    2,
+  );
+  assert.equal(
+    getActiveComposerToolCount({
+      webSearchEnabled: true,
+      useMemoryInReplies: true,
+      codeRunnerEnabled: true,
+    }),
+    3,
+  );
+});
+
+test('filterConversationsByQuery filters by title and message content while excluding archived chats', () => {
+  const convs: Conversation[] = [
+    {
+      id: 'a1',
+      title: 'Marketplace launch',
+      pinned: false,
+      archived: false,
+      createdAt: '2026-05-10T10:00:00.000Z',
+      updatedAt: '2026-05-10T10:00:00.000Z',
+      messages: [
+        {
+          id: 'm1',
+          role: 'user',
+          content: 'Check deployment notes',
+          timestamp: '2026-05-10T10:00:00.000Z',
+          via: 'typed',
+          status: 'done',
+        },
+      ],
+      tasks: [],
+    },
+    {
+      id: 'a2',
+      title: 'Archived thread',
+      pinned: false,
+      archived: true,
+      createdAt: '2026-05-09T10:00:00.000Z',
+      updatedAt: '2026-05-09T10:00:00.000Z',
+      messages: [],
+      tasks: [],
+    },
+  ];
+  assert.equal(filterConversationsByQuery(convs, '').length, 1);
+  assert.equal(filterConversationsByQuery(convs, 'deployment').length, 1);
+  assert.equal(filterConversationsByQuery(convs, 'archived').length, 0);
+});
+
+test('3D hologram math generates unit sphere points, shards, perspective projection, and reactive audio spectrum', () => {
+  const pts = generateFibonacciSpherePoints(120);
+  assert.equal(pts.length, 120);
+  for (const pt of pts) {
+    const norm = Math.hypot(pt.x, pt.y, pt.z);
+    assert.ok(Math.abs(norm - 1) < 1e-6);
+  }
+
+  const shards = generateHologramShards(96);
+  assert.equal(shards.length, 96);
+  for (const s of shards) {
+    const dirNorm = Math.hypot(s.dx, s.dy, s.dz);
+    assert.ok(Math.abs(dirNorm - 1) < 1e-5);
+  }
+
+  const front = projectPoint3D(0, 0, -1, 0, 0, 100, 360, 180, 180);
+  const back = projectPoint3D(0, 0, 1, 0, 0, 100, 360, 180, 180);
+  assert.ok(front.scale > back.scale);
+  assert.equal(front.sx, 180);
+  assert.equal(front.sy, 180);
+
+  const silentTd = computeTimeDomainMetrics(new Uint8Array(64).fill(128), 32);
+  assert.equal(silentTd.rms, 0);
+  assert.equal(silentTd.peak, 0);
+
+  const voicedWave = new Uint8Array(64);
+  for (let i = 0; i < voicedWave.length; i++) {
+    voicedWave[i] = Math.round(128 + Math.sin(i * 0.5) * 80);
+  }
+  const voicedTd = computeTimeDomainMetrics(voicedWave, 32);
+  assert.ok(voicedTd.rms > 0.4);
+  assert.ok(voicedTd.peak > 0.6);
+
+  const idleBands = computeAudioSpectrumEnergy(null, 64, 1.2, 'idle', 0);
+  assert.equal(idleBands.length, 64);
+  assert.ok(idleBands.every((v) => v >= 0 && v <= 1));
+
+  const fftBytes = new Uint8Array(64).fill(220);
+  const merged = mergeSpectrumWithWaveform(fftBytes, voicedWave, 64, 0.5, 'speaking', 0.4);
+  assert.equal(merged.hasLiveSignal, true);
+  assert.equal(merged.bands.length, 64);
+  assert.ok(merged.bands.some((v) => v > 0.7));
+});
+
+test('resolveHorizontalSwipeAction opens and closes left/right drawers cleanly on touch swipes', () => {
+  assert.equal(
+    resolveHorizontalSwipeAction({
+      startX: 20,
+      deltaX: 80,
+      deltaY: 12,
+      viewportWidth: 390,
+      leftOpen: false,
+      rightOpen: false,
+      hasRightPanel: true,
+    }),
+    'open-left',
+  );
+  assert.equal(
+    resolveHorizontalSwipeAction({
+      startX: 220,
+      deltaX: -90,
+      deltaY: 8,
+      viewportWidth: 390,
+      leftOpen: true,
+      rightOpen: false,
+      hasRightPanel: true,
+    }),
+    'close-left',
+  );
+  assert.equal(
+    resolveHorizontalSwipeAction({
+      startX: 372,
+      deltaX: -75,
+      deltaY: 10,
+      viewportWidth: 390,
+      leftOpen: false,
+      rightOpen: false,
+      hasRightPanel: true,
+    }),
+    'open-right',
+  );
+  // Ignores mostly vertical scrolling
+  assert.equal(
+    resolveHorizontalSwipeAction({
+      startX: 20,
+      deltaX: 60,
+      deltaY: 95,
+      viewportWidth: 390,
+      leftOpen: false,
+      rightOpen: false,
+      hasRightPanel: true,
+    }),
+    null,
+  );
+});
+
+import {
+  buildAttachedFileAttachment,
+  collectSharedFilesAcrossChats,
+  collectTasksAcrossChats,
+  computeAiSkillUsage,
+  mergeExtractedMemories,
+  mergeExtractedTasks,
+  resolveLinkedProject,
+} from '../workspaceIntelligence.ts';
+
+test('workspaceIntelligence aggregates real cross-chat files, skills, tasks, and selective memories without mock defaults', () => {
+  const proj: Project = {
+    id: 'p_nb',
+    name: 'naya-bazar',
+    description: 'Marketplace',
+    kind: 'product',
+    status: 'active',
+    stack: ['React'],
+    tileGradient: '#000',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    files: [],
+  };
+
+  const emptyConv: Conversation = {
+    id: 'c_empty',
+    title: 'Fresh chat',
+    pinned: false,
+    archived: false,
+    createdAt: '2026-05-10T10:00:00.000Z',
+    updatedAt: '2026-05-10T10:00:00.000Z',
+    messages: [],
+    tasks: [],
+  };
+
+  // Never invent a default linked project when chat is empty or unrelated
+  assert.equal(resolveLinkedProject(emptyConv, [proj]), null);
+
+  const fileAtt = buildAttachedFileAttachment('notes.txt', 'hello world');
+  const activeConv: Conversation = {
+    id: 'c_active',
+    title: 'Marketplace sprint',
+    pinned: false,
+    archived: false,
+    createdAt: '2026-05-10T11:00:00.000Z',
+    updatedAt: '2026-05-10T11:00:00.000Z',
+    messages: [
+      {
+        id: 'm1',
+        role: 'user',
+        content: 'Check naya-bazar checkout flow\n\n[Attached file: notes.txt]\n```\nhello world\n```',
+        timestamp: '2026-05-10T11:00:00.000Z',
+        via: 'typed',
+        status: 'done',
+        attachments: [fileAtt],
+        skillsUsed: ['web-search', 'memory'],
+      },
+      {
+        id: 'm2',
+        role: 'assistant',
+        assistantId: 'jarvis',
+        content: '```ts\nconst ok = true;\n```',
+        timestamp: '2026-05-10T11:01:00.000Z',
+        via: 'voice',
+        status: 'done',
+        skillsUsed: ['code', 'voice'],
+      },
+    ],
+    tasks: [],
+  };
+
+  assert.equal(resolveLinkedProject(activeConv, [proj])?.id, 'p_nb');
+
+  const files = collectSharedFilesAcrossChats([emptyConv, activeConv]);
+  assert.equal(files.length, 1);
+  assert.equal(files[0].name, 'notes.txt');
+  assert.equal(files[0].conversationTitle, 'Marketplace sprint');
+
+  const skills = computeAiSkillUsage([emptyConv, activeConv]);
+  assert.equal(skills.webSearchCount, 1);
+  assert.equal(skills.memoryCount, 1);
+  assert.equal(skills.voiceCount, 1);
+  assert.equal(skills.codeCount, 1);
+
+  const mergedTasks = mergeExtractedTasks(
+    activeConv.tasks,
+    [
+      { text: 'Build responsive checkout summary' },
+      { text: 'build responsive checkout summary' }, // duplicate suppressed
+    ],
+    'jarvis',
+  );
+  assert.equal(mergedTasks.length, 1);
+  assert.equal(mergedTasks[0].source, 'ai');
+
+  const allTasks = collectTasksAcrossChats([{ ...activeConv, tasks: mergedTasks }, emptyConv]);
+  assert.equal(allTasks.length, 1);
+  assert.equal(allTasks[0].conversationTitle, 'Marketplace sprint');
+
+  const mems = mergeExtractedMemories(
+    [],
+    [
+      { content: 'Prefers TypeScript and React for naya-bazar.', category: 'project' },
+      { content: 'prefers typescript and react for naya-bazar.', category: 'project' },
+      { content: 'hi', category: 'fact' }, // too short / non-useful
+    ],
+    'hania',
+  );
+  assert.equal(mems.length, 1);
+  assert.equal(mems[0].sourceAssistant, 'hania');
+});
+
+
+
+
+

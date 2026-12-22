@@ -1,0 +1,6 @@
+{
+  "name": "JARVIS",
+  "description": "Dual-personality personal AI assistant featuring JARVIS and HANIA with shared intelligence, long-term memory, live voice, Projects Hub, and an interactive Project IDE.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
