@@ -17,6 +17,7 @@ import { ConfirmModal } from './ConfirmModal.tsx';
 interface ProjectsHubViewProps {
   projects: Project[];
   activeAssistant: AssistantId;
+  assistantDisplayName?: string;
   onOpenProject: (projectId: string) => void;
   onCreateProject: (input: {
     name: string;
@@ -42,6 +43,7 @@ const STATUS_STYLE: Record<ProjectStatus, { label: string; bg: string; color: st
 export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
   projects,
   activeAssistant,
+  assistantDisplayName,
   onOpenProject,
   onCreateProject,
   onUpdateProject,
@@ -144,7 +146,8 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
               Projects
             </h1>
             <p className="mt-1 text-[14px] font-medium" style={{ color: 'var(--text-muted)' }}>
-              Open a project to code with {activeAssistant === 'hania' ? 'HANIA' : 'JARVIS'} beside
+              Open a project to code with{' '}
+              {assistantDisplayName || (activeAssistant === 'hania' ? 'HANIA' : 'JARVIS')} beside
               you.
             </p>
           </div>

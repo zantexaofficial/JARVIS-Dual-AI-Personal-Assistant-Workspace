@@ -40,7 +40,13 @@ import {
   mergeExtractedTasks,
 } from './utils/workspaceIntelligence.ts';
 import { deleteNodeFromProject, upsertFileInProject, createFolderNode } from './utils/projects.ts';
-import { ASSISTANT_PROFILES, getVoiceForAssistant } from './utils/assistant.ts';
+import {
+  ASSISTANT_PROFILES,
+  formatAssistantLabel,
+  getVoiceForAssistant,
+  resolveAllowedAssistant,
+  resolveAssistantDisplayName,
+} from './utils/assistant.ts';
 import { resolveHorizontalSwipeAction, shouldHideMobileFooter } from './utils/navigation.ts';
 import { PrimarySidebar, MobileFooterNav } from './components/PrimarySidebar.tsx';
 import { HomeView } from './components/HomeView.tsx';
@@ -173,6 +179,15 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [screen, quickSearchOpen]);
 
+  const effectiveAssistant = resolveAllowedAssistant(
+    store.activeAssistant,
+    store.settings.ai.assistantAccess,
+  );
+  const assistantNames = {
+    jarvisName: store.settings.ai.jarvisName,
+    haniaName: store.settings.ai.haniaName,
+  };
+
   const activeConv =
     store.conversations.find((c) => c.id === activeConversationId) ?? store.conversations[0];
   const activeProject =
@@ -207,6 +222,8 @@ export default function App() {
             assistantReply: payload.assistantReply ?? '',
             transcript: payload.transcript ?? '',
             assistantId: payload.assistantId,
+            jarvisName: snap.settings.ai.jarvisName,
+            haniaName: snap.settings.ai.haniaName,
             captureMemory,
             captureTasks,
             existingTasks: (conv?.tasks ?? []).map((t) => t.text),
@@ -322,6 +339,9 @@ export default function App() {
           body: JSON.stringify({
             message: promptText,
             assistantId,
+            assistantAccess: snapshot.settings.ai.assistantAccess,
+            jarvisName: snapshot.settings.ai.jarvisName,
+            haniaName: snapshot.settings.ai.haniaName,
             addressMeAs: snapshot.settings.general.addressMeAs,
             responseStyle: snapshot.settings.ai.responseStyle,
             replyLanguage: snapshot.settings.ai.replyLanguage,
@@ -529,7 +549,12 @@ export default function App() {
         ...prev,
         conversations: [created, ...prev.conversations],
         memories: memCandidate
-          ? addMemoryItem(prev.memories, memCandidate, 'fact', prev.activeAssistant)
+          ? addMemoryItem(
+              prev.memories,
+              memCandidate,
+              'fact',
+              resolveAllowedAssistant(prev.activeAssistant, prev.settings.ai.assistantAccess),
+            )
           : prev.memories,
       }));
       setActiveConversationId(created.id);
@@ -537,7 +562,12 @@ export default function App() {
       setStore((prev) => ({
         ...prev,
         memories: memCandidate
-          ? addMemoryItem(prev.memories, memCandidate, 'fact', prev.activeAssistant)
+          ? addMemoryItem(
+              prev.memories,
+              memCandidate,
+              'fact',
+              resolveAllowedAssistant(prev.activeAssistant, prev.settings.ai.assistantAccess),
+            )
           : prev.memories,
         conversations: prev.conversations.map((c) =>
           c.id === targetConvId
@@ -558,10 +588,11 @@ export default function App() {
     }
 
     setTimeout(() => {
+      const snap = storeRef.current;
       streamAssistantReply(
         targetConvId!,
         promptForModel,
-        storeRef.current.activeAssistant,
+        resolveAllowedAssistant(snap.activeAssistant, snap.settings.ai.assistantAccess),
         via,
         validAttachments,
       );
@@ -582,10 +613,11 @@ export default function App() {
       ),
     }));
     setTimeout(() => {
+      const snap = storeRef.current;
       streamAssistantReply(
         activeConv.id,
         lastUser.content || 'Describe or help with the attached image.',
-        storeRef.current.activeAssistant,
+        resolveAllowedAssistant(snap.activeAssistant, snap.settings.ai.assistantAccess),
         'typed',
         lastUser.attachments,
       );
@@ -749,38 +781,78 @@ export default function App() {
       ? '0 2px 10px rgba(0,0,0,0.36), inset 0 1px 0 rgba(255,255,255,0.05)'
       : '0 1px 4px rgba(42,31,23,0.08), 0 0 0 1px rgba(42,31,23,0.05)';
 
-  const renderAssistantSwitch = () => (
-    <div
-      role="group"
-      aria-label="Switch assistant"
-      className="flex h-[42px] shrink-0 items-center gap-0.5 rounded-full p-1 md:h-9"
-      style={{
-        backgroundColor: topButtonBg,
-        boxShadow: topButtonShadow,
-      }}
-    >
-      {(['jarvis', 'hania'] as AssistantId[]).map((id) => {
-        const on = store.activeAssistant === id;
-        const p = ASSISTANT_PROFILES[id];
-        return (
+  const switchAssistant = (id: AssistantId) => {
+    setStore((prev) => ({
+      ...prev,
+      activeAssistant: resolveAllowedAssistant(id, prev.settings.ai.assistantAccess),
+    }));
+  };
+
+  const renderAssistantSwitch = () => {
+    const access = store.settings.ai.assistantAccess;
+    if (access !== 'both') {
+      const p = ASSISTANT_PROFILES[effectiveAssistant];
+      const label = formatAssistantLabel(effectiveAssistant, store.settings);
+      return (
+        <div
+          className="flex h-[42px] shrink-0 items-center rounded-full p-1 md:h-9"
+          style={{
+            backgroundColor: topButtonBg,
+            boxShadow: topButtonShadow,
+          }}
+        >
           <button
-            key={id}
             type="button"
-            aria-pressed={on}
-            onClick={() => setStore((prev) => ({ ...prev, activeAssistant: id }))}
-            className="jv-press jv-focus h-full rounded-full border-0 px-3.5 text-[12.5px] font-semibold whitespace-nowrap transition-all"
+            onClick={() => setSettingsOpen(true)}
+            aria-label={`Active assistant ${label}. Open AI preferences`}
+            title={`${label} (single-assistant mode — click to configure)`}
+            className="jv-press jv-focus flex h-full items-center gap-2 rounded-full border-0 px-3.5 text-[12.5px] font-semibold whitespace-nowrap transition-all"
             style={{
-              backgroundColor: on ? p.accentHex : 'transparent',
-              color: on ? '#FFFFFF' : isVoiceDark ? '#C9B29A' : 'var(--text-secondary)',
-              boxShadow: on ? 'var(--shadow-cta)' : 'none',
+              backgroundColor: p.accentHex,
+              color: '#FFFFFF',
+              boxShadow: 'var(--shadow-cta)',
             }}
           >
-            {id === 'jarvis' ? 'Jarvis' : 'Hania'}
+            <span className="h-1.5 w-1.5 rounded-full bg-white/90" aria-hidden="true" />
+            <span>{label}</span>
           </button>
-        );
-      })}
-    </div>
-  );
+        </div>
+      );
+    }
+
+    return (
+      <div
+        role="group"
+        aria-label="Switch assistant"
+        className="flex h-[42px] shrink-0 items-center gap-0.5 rounded-full p-1 md:h-9"
+        style={{
+          backgroundColor: topButtonBg,
+          boxShadow: topButtonShadow,
+        }}
+      >
+        {(['jarvis', 'hania'] as AssistantId[]).map((id) => {
+          const on = effectiveAssistant === id;
+          const p = ASSISTANT_PROFILES[id];
+          return (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={on}
+              onClick={() => switchAssistant(id)}
+              className="jv-press jv-focus h-full rounded-full border-0 px-3.5 text-[12.5px] font-semibold whitespace-nowrap transition-all"
+              style={{
+                backgroundColor: on ? p.accentHex : 'transparent',
+                color: on ? '#FFFFFF' : isVoiceDark ? '#C9B29A' : 'var(--text-secondary)',
+                boxShadow: on ? 'var(--shadow-cta)' : 'none',
+              }}
+            >
+              {formatAssistantLabel(id, store.settings)}
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
 
   const handleRootTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     if (e.touches.length !== 1 || settingsOpen || quickSearchOpen) {
@@ -827,7 +899,7 @@ export default function App() {
       onTouchStart={handleRootTouchStart}
       onTouchEnd={handleRootTouchEnd}
       className={`flex h-full w-full overflow-hidden ${
-        store.activeAssistant === 'hania' ? 'assistant-hania' : ''
+        effectiveAssistant === 'hania' ? 'assistant-hania' : ''
       }`}
       style={{
         backgroundColor: 'var(--bg-canvas)',
@@ -839,7 +911,8 @@ export default function App() {
         open={leftOpen}
         screen={screen}
         settingsOpen={settingsOpen}
-        activeAssistant={store.activeAssistant}
+        activeAssistant={effectiveAssistant}
+        assistantNames={assistantNames}
         effectiveTheme={effectiveTheme}
         userName={store.settings.general.addressMeAs}
         conversations={store.conversations}
@@ -908,7 +981,7 @@ export default function App() {
         className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         style={{
           backgroundColor: isVoiceDark
-            ? store.activeAssistant === 'hania'
+            ? effectiveAssistant === 'hania'
               ? '#060305'
               : '#030202'
             : 'var(--bg-canvas)',
@@ -1058,7 +1131,7 @@ export default function App() {
           }`}
           style={{
             backgroundColor: isVoiceDark
-              ? store.activeAssistant === 'hania'
+              ? effectiveAssistant === 'hania'
                 ? '#060305'
                 : '#030202'
               : screen === 'home'
@@ -1074,7 +1147,7 @@ export default function App() {
             <HomeView
               conversations={store.conversations}
               activeConversationId={activeConv?.id || ''}
-              activeAssistant={store.activeAssistant}
+              activeAssistant={effectiveAssistant}
               memories={store.memories}
               projects={store.projects}
               settings={store.settings}
@@ -1149,7 +1222,10 @@ export default function App() {
                   .join('\n');
                 void analyzeWorkspaceTurn(convId, {
                   transcript,
-                  assistantId: storeRef.current.activeAssistant,
+                  assistantId: resolveAllowedAssistant(
+                    storeRef.current.activeAssistant,
+                    storeRef.current.settings.ai.assistantAccess,
+                  ),
                   captureTasks: true,
                   captureMemory: storeRef.current.settings.ai.memoryEnabled,
                 });
@@ -1165,7 +1241,12 @@ export default function App() {
               onAddMemory={(content, category) =>
                 setStore((prev) => ({
                   ...prev,
-                  memories: addMemoryItem(prev.memories, content, category, prev.activeAssistant),
+                  memories: addMemoryItem(
+                    prev.memories,
+                    content,
+                    category,
+                    resolveAllowedAssistant(prev.activeAssistant, prev.settings.ai.assistantAccess),
+                  ),
                 }))
               }
               onDeleteMemory={(id) =>
@@ -1202,7 +1283,8 @@ export default function App() {
           {screen === 'projects' && (
             <ProjectsHubView
               projects={store.projects}
-              activeAssistant={store.activeAssistant}
+              activeAssistant={effectiveAssistant}
+              assistantDisplayName={resolveAssistantDisplayName(effectiveAssistant, store.settings)}
               onOpenProject={(id) => {
                 setActiveProjectId(id);
                 setScreen('ide');
@@ -1230,7 +1312,7 @@ export default function App() {
             <IdeView
               project={activeProject}
               projects={store.projects}
-              activeAssistant={store.activeAssistant}
+              activeAssistant={effectiveAssistant}
               memories={store.memories}
               settings={store.settings}
               leftOpen={leftOpen}
@@ -1273,20 +1355,20 @@ export default function App() {
               }
               onOpenProjectsHub={() => setScreen('projects')}
               onCloseRightPanel={() => setRightOpen(false)}
-              onSwitchAssistant={(id) => setStore((prev) => ({ ...prev, activeAssistant: id }))}
+              onSwitchAssistant={switchAssistant}
             />
           )}
 
           {screen === 'live-voice' && (
             <LiveVoiceView
-              activeAssistant={store.activeAssistant}
+              activeAssistant={effectiveAssistant}
               memories={store.memories}
               sharedMessages={activeConv?.messages ?? []}
               settings={store.settings}
               chatOpen={liveTranscriptOpen}
               onChatOpenChange={setLiveTranscriptOpen}
               onInputActiveChange={setComposerInputActive}
-              onSwitchAssistant={(id) => setStore((prev) => ({ ...prev, activeAssistant: id }))}
+              onSwitchAssistant={switchAssistant}
               onAppendSharedMessage={(role, text, via) => {
                 const targetId = activeConv?.id;
                 if (!targetId) return;
@@ -1310,7 +1392,13 @@ export default function App() {
                             {
                               id: `lv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
                               role,
-                              assistantId: role === 'assistant' ? prev.activeAssistant : undefined,
+                              assistantId:
+                                role === 'assistant'
+                                  ? resolveAllowedAssistant(
+                                      prev.activeAssistant,
+                                      prev.settings.ai.assistantAccess,
+                                    )
+                                  : undefined,
                               content: text,
                               timestamp: now,
                               via,
@@ -1330,7 +1418,10 @@ export default function App() {
                   void analyzeWorkspaceTurn(targetId, {
                     userMessage: lastUser?.content ?? '',
                     assistantReply: text,
-                    assistantId: storeRef.current.activeAssistant,
+                    assistantId: resolveAllowedAssistant(
+                      storeRef.current.activeAssistant,
+                      storeRef.current.settings.ai.assistantAccess,
+                    ),
                   });
                 }
               }}
@@ -1339,8 +1430,10 @@ export default function App() {
 
           {screen === 'brand' && (
             <BrandView
-              activeAssistant={store.activeAssistant}
-              onSelectAssistant={(id) => setStore((prev) => ({ ...prev, activeAssistant: id }))}
+              activeAssistant={effectiveAssistant}
+              assistantAccess={store.settings.ai.assistantAccess}
+              assistantNames={assistantNames}
+              onSelectAssistant={switchAssistant}
             />
           )}
         </div>
@@ -1350,7 +1443,7 @@ export default function App() {
       <MobileFooterNav
         screen={screen}
         settingsOpen={settingsOpen}
-        activeAssistant={store.activeAssistant}
+        activeAssistant={effectiveAssistant}
         hidden={hideMobileFooter}
         onSelectScreen={handleSelectScreen}
         onOpenSettings={() => {
@@ -1365,12 +1458,21 @@ export default function App() {
           settings={store.settings}
           memories={store.memories}
           onSaveSettings={(next: AppSettings) =>
-            setStore((prev) => ({ ...prev, settings: next }))
+            setStore((prev) => ({
+              ...prev,
+              settings: next,
+              activeAssistant: resolveAllowedAssistant(prev.activeAssistant, next.ai.assistantAccess),
+            }))
           }
           onAddMemory={(content, category) =>
             setStore((prev) => ({
               ...prev,
-              memories: addMemoryItem(prev.memories, content, category, prev.activeAssistant),
+              memories: addMemoryItem(
+                prev.memories,
+                content,
+                category,
+                resolveAllowedAssistant(prev.activeAssistant, prev.settings.ai.assistantAccess),
+              ),
             }))
           }
           onDeleteMemory={(id) =>

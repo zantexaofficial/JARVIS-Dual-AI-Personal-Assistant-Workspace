@@ -1,4 +1,4 @@
-import type { AppSettings, AssistantId, MemoryItem } from '../types.ts';
+import type { AppSettings, AssistantAccessMode, AssistantId, MemoryItem } from '../types.ts';
 
 export interface AssistantProfile {
   id: AssistantId;
@@ -48,6 +48,50 @@ export const ASSISTANT_PROFILES: Record<AssistantId, AssistantProfile> = {
   },
 };
 
+export type AssistantNameSource =
+  | Pick<AppSettings, 'ai'>
+  | { jarvisName?: string; haniaName?: string }
+  | null
+  | undefined;
+
+export function resolveAssistantDisplayName(
+  assistantId: AssistantId,
+  source?: AssistantNameSource,
+): string {
+  const names = source && 'ai' in source ? source.ai : source;
+  const raw = assistantId === 'hania' ? names?.haniaName : names?.jarvisName;
+  const trimmed = typeof raw === 'string' ? raw.trim().slice(0, 24) : '';
+  return trimmed || ASSISTANT_PROFILES[assistantId].name;
+}
+
+export function formatAssistantLabel(
+  assistantId: AssistantId,
+  source?: AssistantNameSource,
+): string {
+  const name = resolveAssistantDisplayName(assistantId, source);
+  if (name === 'JARVIS') return 'Jarvis';
+  if (name === 'HANIA') return 'Hania';
+  return name;
+}
+
+export function resolveAllowedAssistant(
+  preferred: AssistantId,
+  accessMode?: AssistantAccessMode,
+): AssistantId {
+  if (accessMode === 'jarvis-only') return 'jarvis';
+  if (accessMode === 'hania-only') return 'hania';
+  return preferred;
+}
+
+export function isAssistantEnabled(
+  assistantId: AssistantId,
+  accessMode?: AssistantAccessMode,
+): boolean {
+  if (accessMode === 'jarvis-only') return assistantId === 'jarvis';
+  if (accessMode === 'hania-only') return assistantId === 'hania';
+  return true;
+}
+
 export function getVoiceForAssistant(
   assistantId: AssistantId,
   settings: Pick<AppSettings, 'voice'>,
@@ -69,7 +113,7 @@ export function formatMemoryBlock(memories: MemoryItem[], enabled: boolean): str
   if (!enabled || memories.length === 0) return '';
   const lines = memories.slice(0, 30).map((m) => `- [${m.category}] ${m.content}`);
   return [
-    'Shared long-term memory (available to both JARVIS and HANIA):',
+    'Shared long-term memory across conversations:',
     ...lines,
   ].join('\n');
 }
@@ -82,9 +126,18 @@ export function buildAssistantSystemInstruction(options: {
   memories: MemoryItem[];
   useMemory: boolean;
   liveVoice?: boolean;
+  jarvisName?: string;
+  haniaName?: string;
+  assistantAccess?: AssistantAccessMode;
 }): string {
   const profile = ASSISTANT_PROFILES[options.assistantId];
-  const partner = ASSISTANT_PROFILES[options.assistantId === 'jarvis' ? 'hania' : 'jarvis'];
+  const partnerId: AssistantId = options.assistantId === 'jarvis' ? 'hania' : 'jarvis';
+  const nameSource = { jarvisName: options.jarvisName, haniaName: options.haniaName };
+  const activeName = resolveAssistantDisplayName(options.assistantId, nameSource);
+  const partnerName = resolveAssistantDisplayName(partnerId, nameSource);
+  const singleMode =
+    options.assistantAccess === 'jarvis-only' || options.assistantAccess === 'hania-only';
+
   const styleLine =
     options.responseStyle === 'detailed'
       ? 'Provide thorough, well-structured answers with examples when helpful.'
@@ -93,9 +146,11 @@ export function buildAssistantSystemInstruction(options: {
         : 'Be direct, crisp, and practical. Lead with the answer and avoid filler.';
 
   const parts: string[] = [
-    `You are ${profile.name}, a ${profile.roleLabel.toLowerCase()}.`,
+    `You are ${activeName}, a ${profile.roleLabel.toLowerCase()}.`,
     `Personality: ${profile.tagline}`,
-    `You operate inside a unified dual-assistant workspace alongside ${partner.name}. Both you and ${partner.name} share the exact same intelligence, conversation history, project context, and long-term memory. If the user previously spoke with ${partner.name}, treat that history as continuous shared context.`,
+    singleMode
+      ? `You are the user's dedicated personal AI assistant in this workspace with continuous conversation history, project context, and long-term memory.`
+      : `You operate inside a unified dual-assistant workspace alongside ${partnerName}. Both you and ${partnerName} share the exact same intelligence, conversation history, project context, and long-term memory. If the user previously spoke with ${partnerName}, treat that history as continuous shared context.`,
     `Address the user as "${options.addressMeAs.trim() || 'Boss'}" naturally without overdoing it.`,
     `Style: ${styleLine}`,
     options.replyLanguage === 'Match my language'

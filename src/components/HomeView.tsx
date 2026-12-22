@@ -42,8 +42,10 @@ import type {
 } from '../types.ts';
 import {
   ASSISTANT_PROFILES,
+  formatAssistantLabel,
   getGreetingByHour,
   getVoiceForAssistant,
+  resolveAssistantDisplayName,
 } from '../utils/assistant.ts';
 import {
   buildAttachedFileAttachment,
@@ -270,6 +272,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const activeConv =
     conversations.find((c) => c.id === activeConversationId) ?? conversations[0];
   const profile = ASSISTANT_PROFILES[activeAssistant];
+  const activeDisplayName = resolveAssistantDisplayName(activeAssistant, settings);
+  const activeDisplayLabel = formatAssistantLabel(activeAssistant, settings);
+  const jarvisLabel = formatAssistantLabel('jarvis', settings);
+  const haniaLabel = formatAssistantLabel('hania', settings);
+  const bothAccess = settings.ai.assistantAccess === 'both';
+  const greetingHint =
+    activeAssistant === 'hania'
+      ? `Speak or write freely — ${activeDisplayName} shares your full memory and context.`
+      : `Ask anything, or hand ${activeDisplayName} a task and watch it work.`;
   const hasMessages = (activeConv?.messages.length ?? 0) > 0;
   const hasDraft = draft.trim().length > 0;
   const hasReady = hasDraft || attachedImages.length > 0 || attachedFile !== null;
@@ -613,7 +624,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   className="mt-2 max-w-[420px] text-center text-[15px] leading-relaxed font-normal"
                   style={{ color: 'var(--text-muted)' }}
                 >
-                  {profile.greetingHint}
+                  {greetingHint}
                 </p>
 
                 <div className="mt-7 grid w-full max-w-[640px] grid-cols-2 gap-2.5 sm:grid-cols-4">
@@ -653,7 +664,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <div className="flex flex-1 flex-col gap-6 pt-2 pb-2">
                 {activeConv.messages.map((msg, idx) => {
                   const isUser = msg.role === 'user';
-                  const msgProfile = ASSISTANT_PROFILES[msg.assistantId ?? 'jarvis'];
+                  const msgAssistantId = msg.assistantId ?? 'jarvis';
+                  const msgProfile = ASSISTANT_PROFILES[msgAssistantId];
+                  const msgDisplayName = resolveAssistantDisplayName(msgAssistantId, settings);
                   const isLastAssistant =
                     !isUser &&
                     idx ===
@@ -726,13 +739,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           }}
                           aria-hidden="true"
                         >
-                          {msgProfile.name.charAt(0)}
+                          {msgDisplayName.charAt(0)}
                         </span>
                         <span
                           className="text-[13px] font-bold"
                           style={{ color: 'var(--text-primary)' }}
                         >
-                          {msgProfile.name}
+                          {msgDisplayName}
                         </span>
                         {msg.via === 'voice' && (
                           <span
@@ -1007,7 +1020,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   {
                     id: 'memory',
                     label: 'Shared memory',
-                    desc: 'Across Jarvis & Hania',
+                    desc: bothAccess
+                      ? `Across ${jarvisLabel} & ${haniaLabel}`
+                      : `Remembered by ${activeDisplayLabel}`,
                     icon: Sparkles,
                     on: settings.ai.useMemoryInReplies,
                     toggle: () =>
@@ -1128,7 +1143,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             )}
 
             <label className="block">
-              <span className="sr-only">Message {profile.name}</span>
+              <span className="sr-only">Message {activeDisplayLabel}</span>
               <textarea
                 ref={textareaRef}
                 value={draft}
@@ -1142,7 +1157,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     e.currentTarget.blur();
                   }
                 }}
-                placeholder={`Reply to ${profile.name}…`}
+                placeholder={`Reply to ${activeDisplayLabel}…`}
                 rows={1}
                 className="max-h-[180px] min-h-[26px] w-full resize-none overflow-y-auto border-0 bg-transparent text-[15px] leading-[1.5] outline-none placeholder:opacity-65"
                 style={{ color: 'var(--text-primary)' }}
@@ -1276,16 +1291,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
               onCloseRightPanel();
             }
           }}
-          className={`fixed inset-y-0 right-0 z-40 flex shrink-0 touch-pan-y flex-col overflow-hidden transition-[transform,width,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] lg:static lg:z-auto ${
+          className={`fixed inset-y-0 right-0 z-40 flex shrink-0 touch-pan-y flex-col overflow-hidden rounded-l-[28px] border-y border-l transition-[transform,width,margin,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] lg:static lg:z-auto lg:my-2.5 lg:rounded-[24px] ${
             rightOpen
-              ? 'w-[88vw] max-w-[344px] translate-x-0 border-l opacity-100 lg:w-[324px]'
-              : 'pointer-events-none w-[88vw] max-w-[344px] translate-x-full border-l-0 opacity-0 lg:w-0 lg:translate-x-0 lg:border-l-0 lg:opacity-0'
+              ? 'w-[88vw] max-w-[344px] translate-x-0 opacity-100 lg:mr-2.5 lg:w-[324px] lg:border'
+              : 'pointer-events-none w-[88vw] max-w-[344px] translate-x-full border-transparent opacity-0 lg:mr-0 lg:w-0 lg:translate-x-0 lg:border-0 lg:opacity-0'
           }`}
           style={{
             backgroundColor: 'var(--bg-sidebar)',
             borderColor: 'var(--border-soft)',
             color: 'var(--text-primary)',
-            boxShadow: rightOpen ? '-8px 0 30px rgba(0, 0, 0, 0.08)' : 'none',
+            boxShadow: rightOpen ? '0 4px 24px rgba(42, 31, 23, 0.08)' : 'none',
           }}
         >
           <div className="flex h-full w-[88vw] max-w-[344px] shrink-0 flex-col lg:w-[324px]">
@@ -1687,7 +1702,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           className="mt-1 text-[12px] leading-relaxed"
                           style={{ color: 'var(--text-faint)' }}
                         >
-                          Action items discussed with {profile.name} are extracted automatically, or
+                          Action items discussed with {activeDisplayLabel} are extracted automatically, or
                           add one below.
                         </p>
                       </div>
@@ -2077,7 +2092,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       style={{ color: 'var(--text-faint)' }}
                     >
                       Only durable preferences, projects, and facts are remembered across future
-                      conversations with Jarvis &amp; Hania.
+                      conversations with {bothAccess ? `${jarvisLabel} & ${haniaLabel}` : activeDisplayLabel}.
                     </p>
                   </div>
 
@@ -2169,7 +2184,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                               className="text-[10.5px] font-semibold uppercase tracking-wide"
                               style={{ color: profile.accentStrongHex }}
                             >
-                              {m.category} · {m.sourceAssistant === 'hania' ? 'Hania' : 'Jarvis'}
+                              {m.category} · {formatAssistantLabel(m.sourceAssistant, settings)}
                             </div>
                             <div
                               className="mt-0.5 text-[12.5px] leading-snug font-medium"

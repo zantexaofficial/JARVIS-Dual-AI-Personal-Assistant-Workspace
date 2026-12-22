@@ -1,9 +1,15 @@
 import React from 'react';
 import { JarvisLogoMark } from './JarvisLogo.tsx';
-import type { AssistantId } from '../types.ts';
+import type { AssistantAccessMode, AssistantId } from '../types.ts';
+import {
+  isAssistantEnabled,
+  resolveAssistantDisplayName,
+} from '../utils/assistant.ts';
 
 interface BrandViewProps {
   activeAssistant: AssistantId;
+  assistantAccess?: AssistantAccessMode;
+  assistantNames?: { jarvisName?: string; haniaName?: string };
   onSelectAssistant: (id: AssistantId) => void;
 }
 
@@ -17,14 +23,20 @@ const SWATCHES = [
 
 export const BrandView: React.FC<BrandViewProps> = ({
   activeAssistant,
+  assistantAccess = 'both',
+  assistantNames,
   onSelectAssistant,
 }) => {
+  const jarvisName = resolveAssistantDisplayName('jarvis', assistantNames);
+  const haniaName = resolveAssistantDisplayName('hania', assistantNames);
+  const activeName = resolveAssistantDisplayName(activeAssistant, assistantNames);
+
   return (
     <main className="flex-1 overflow-y-auto bg-transparent">
       <div className="mx-auto max-w-[1120px] px-5 py-6 sm:px-8">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h1 className="m-0 text-[30px] leading-tight font-extrabold tracking-[-0.03em]">
-            Jarvis logo
+            {activeName} brand
           </h1>
           <span className="text-[14px] font-semibold" style={{ color: 'var(--text-muted)' }}>
             The Aura orb with a voice waveform: a calm glow that listens and speaks.
@@ -48,30 +60,34 @@ export const BrandView: React.FC<BrandViewProps> = ({
               </div>
             </div>
             <div className="mt-1 flex gap-2">
-              <button
-                type="button"
-                onClick={() => onSelectAssistant('jarvis')}
-                className="jv-focus h-8 rounded-full border px-3.5 text-[12px] font-extrabold"
-                style={{
-                  backgroundColor: activeAssistant === 'jarvis' ? '#C2511F' : 'transparent',
-                  borderColor: activeAssistant === 'jarvis' ? '#C2511F' : 'var(--border-input)',
-                  color: activeAssistant === 'jarvis' ? '#FFFFFF' : 'var(--text-secondary)',
-                }}
-              >
-                JARVIS
-              </button>
-              <button
-                type="button"
-                onClick={() => onSelectAssistant('hania')}
-                className="jv-focus h-8 rounded-full border px-3.5 text-[12px] font-extrabold"
-                style={{
-                  backgroundColor: activeAssistant === 'hania' ? '#B84267' : 'transparent',
-                  borderColor: activeAssistant === 'hania' ? '#B84267' : 'var(--border-input)',
-                  color: activeAssistant === 'hania' ? '#FFFFFF' : 'var(--text-secondary)',
-                }}
-              >
-                HANIA
-              </button>
+              {isAssistantEnabled('jarvis', assistantAccess) && (
+                <button
+                  type="button"
+                  onClick={() => onSelectAssistant('jarvis')}
+                  className="jv-focus h-8 rounded-full border px-3.5 text-[12px] font-extrabold"
+                  style={{
+                    backgroundColor: activeAssistant === 'jarvis' ? '#C2511F' : 'transparent',
+                    borderColor: activeAssistant === 'jarvis' ? '#C2511F' : 'var(--border-input)',
+                    color: activeAssistant === 'jarvis' ? '#FFFFFF' : 'var(--text-secondary)',
+                  }}
+                >
+                  {jarvisName}
+                </button>
+              )}
+              {isAssistantEnabled('hania', assistantAccess) && (
+                <button
+                  type="button"
+                  onClick={() => onSelectAssistant('hania')}
+                  className="jv-focus h-8 rounded-full border px-3.5 text-[12px] font-extrabold"
+                  style={{
+                    backgroundColor: activeAssistant === 'hania' ? '#B84267' : 'transparent',
+                    borderColor: activeAssistant === 'hania' ? '#B84267' : 'var(--border-input)',
+                    color: activeAssistant === 'hania' ? '#FFFFFF' : 'var(--text-secondary)',
+                  }}
+                >
+                  {haniaName}
+                </button>
+              )}
             </div>
           </div>
 

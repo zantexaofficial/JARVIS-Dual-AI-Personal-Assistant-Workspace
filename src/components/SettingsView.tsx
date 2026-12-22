@@ -19,13 +19,19 @@ import {
 } from 'lucide-react';
 import type {
   AppSettings,
+  AssistantAccessMode,
   AssistantId,
   DensityMode,
   MemoryItem,
   ResponseStyle,
   ThemeMode,
 } from '../types.ts';
-import { countChangedSettingsFields } from '../utils/settings.ts';
+import {
+  formatAssistantLabel,
+  isAssistantEnabled,
+  resolveAssistantDisplayName,
+} from '../utils/assistant.ts';
+import { countChangedSettingsFields, normalizeSettings } from '../utils/settings.ts';
 import { filterSettingsCategories, type SettingsCategoryConfig } from '../utils/navigation.ts';
 import { ConfirmModal } from './ConfirmModal.tsx';
 
@@ -162,8 +168,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const filteredCategories = useMemo(() => filterSettingsCategories(query), [query]);
 
+  const jarvisLabel = formatAssistantLabel('jarvis', draft);
+  const haniaLabel = formatAssistantLabel('hania', draft);
+  const accessMode = draft.ai.assistantAccess;
+  const bothAssistantsActive = accessMode === 'both';
+  const activeOnlyLabel = accessMode === 'hania-only' ? haniaLabel : jarvisLabel;
+  const assistantSummaryNames = bothAssistantsActive
+    ? `${jarvisLabel} and ${haniaLabel}`
+    : activeOnlyLabel;
+
   const handleSave = () => {
-    onSaveSettings(draft);
+    const normalized = normalizeSettings(draft);
+    setDraft(normalized);
+    onSaveSettings(normalized);
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 2400);
   };
@@ -176,10 +193,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const testVoiceSample = async (id: AssistantId) => {
     setTestingVoice(id);
     const voice = id === 'jarvis' ? draft.voice.jarvisVoice : draft.voice.haniaVoice;
+    const spokenName = resolveAssistantDisplayName(id, draft);
     const text =
       id === 'jarvis'
-        ? `Hello ${draft.general.addressMeAs || 'there'}. I am JARVIS, ready to assist you.`
-        : `Hi ${draft.general.addressMeAs || 'there'}! I am HANIA, sharing your workspace and memory.`;
+        ? `Hello ${draft.general.addressMeAs || 'there'}. I am ${spokenName}, ready to assist you.`
+        : `Hi ${draft.general.addressMeAs || 'there'}! I am ${spokenName}, sharing your workspace and memory.`;
     try {
       const resp = await fetch('/api/tts', {
         method: 'POST',
@@ -357,8 +375,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </p>
 
                   <FieldRow
-                    label="Display name"
-                    desc="The name Jarvis and Hania use to greet you."
+                    label="Your display name"
+                    desc={`The name ${assistantSummaryNames} ${bothAssistantsActive ? 'use' : 'uses'} to greet you.`}
                   >
                     <input
                       aria-label="Address me as"
@@ -447,7 +465,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div className="border-b pb-5" style={{ borderColor: 'var(--border-soft)' }}>
                     <div className="text-[14px] font-semibold">Color mode</div>
                     <div className="mt-0.5 mb-3 text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
-                      Choose how Jarvis and Hania look on this device.
+                      Choose how {assistantSummaryNames} {bothAssistantsActive ? 'look' : 'looks'} on this device.
                     </div>
                     <div className="grid grid-cols-3 gap-2.5">
                       {(
@@ -539,48 +557,170 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div>
                   <h1 className="m-0 text-[22px] font-bold tracking-[-0.02em]">AI Preferences</h1>
                   <p className="mt-1 mb-5 text-[13.5px]" style={{ color: 'var(--text-muted)' }}>
-                    Jarvis and Hania share the same history, project context, and memory.
+                    {bothAssistantsActive
+                      ? `${jarvisLabel} and ${haniaLabel} share the same history, project context, and memory.`
+                      : `${activeOnlyLabel} is active as your single workspace assistant.`}
                   </p>
 
                   <FieldRow
-                    label="Default assistant"
-                    desc="Who greets you when starting a new session."
+                    label="Assistant access"
+                    desc="Use both assistants or switch to only one."
                   >
                     <div
+                      role="group"
+                      aria-label="Assistant access"
                       className="inline-flex w-full rounded-lg border p-0.5 sm:w-auto"
                       style={{
                         backgroundColor: 'var(--bg-subtle)',
                         borderColor: 'var(--border-main)',
                       }}
                     >
-                      {(['jarvis', 'hania'] as AssistantId[]).map((id) => {
-                        const on = draft.ai.defaultAssistant === id;
+                      {(
+                        [
+                          { id: 'both', label: 'Both' },
+                          { id: 'jarvis-only', label: `Only ${jarvisLabel}` },
+                          { id: 'hania-only', label: `Only ${haniaLabel}` },
+                        ] as Array<{ id: AssistantAccessMode; label: string }>
+                      ).map((opt) => {
+                        const on = draft.ai.assistantAccess === opt.id;
+                        const activeColor =
+                          opt.id === 'hania-only'
+                            ? 'var(--hania-accent)'
+                            : 'var(--accent)';
                         return (
                           <button
-                            key={id}
+                            key={opt.id}
                             type="button"
+                            aria-pressed={on}
                             onClick={() =>
                               setDraft({
                                 ...draft,
-                                ai: { ...draft.ai, defaultAssistant: id },
+                                ai: {
+                                  ...draft.ai,
+                                  assistantAccess: opt.id,
+                                  defaultAssistant:
+                                    opt.id === 'hania-only'
+                                      ? 'hania'
+                                      : opt.id === 'jarvis-only'
+                                        ? 'jarvis'
+                                        : draft.ai.defaultAssistant,
+                                },
                               })
                             }
-                            className="jv-focus h-8 flex-1 rounded-md border-0 px-3.5 text-[12.5px] font-semibold transition-colors sm:flex-initial"
+                            className="jv-focus h-8 flex-1 rounded-md border-0 px-3 text-[12.5px] font-semibold whitespace-nowrap transition-colors sm:flex-initial"
                             style={{
-                              backgroundColor: on
-                                ? id === 'hania'
-                                  ? 'var(--hania-accent)'
-                                  : 'var(--accent)'
-                                : 'transparent',
+                              backgroundColor: on ? activeColor : 'transparent',
                               color: on ? '#FFFFFF' : 'var(--text-secondary)',
                             }}
                           >
-                            {id === 'jarvis' ? 'Jarvis' : 'Hania'}
+                            {opt.label}
                           </button>
                         );
                       })}
                     </div>
                   </FieldRow>
+
+                  {isAssistantEnabled('jarvis', accessMode) && (
+                    <FieldRow
+                      label="Primary assistant name"
+                      desc="Custom name for the analytical voice & workspace persona (default: JARVIS)."
+                    >
+                      <input
+                        aria-label="Primary assistant name"
+                        maxLength={24}
+                        placeholder="JARVIS"
+                        value={draft.ai.jarvisName}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            ai: { ...draft.ai, jarvisName: e.target.value },
+                          })
+                        }
+                        onBlur={(e) => {
+                          if (!e.target.value.trim()) {
+                            setDraft({
+                              ...draft,
+                              ai: { ...draft.ai, jarvisName: 'JARVIS' },
+                            });
+                          }
+                        }}
+                        className="jv-focus h-10 w-full rounded-lg border px-3 text-[13.5px] font-medium outline-none sm:h-9 sm:w-[210px]"
+                        style={inputStyle}
+                      />
+                    </FieldRow>
+                  )}
+
+                  {isAssistantEnabled('hania', accessMode) && (
+                    <FieldRow
+                      label={bothAssistantsActive ? 'Secondary assistant name' : 'Assistant name'}
+                      desc="Custom name for the warm conversational persona (default: HANIA)."
+                    >
+                      <input
+                        aria-label="Secondary assistant name"
+                        maxLength={24}
+                        placeholder="HANIA"
+                        value={draft.ai.haniaName}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            ai: { ...draft.ai, haniaName: e.target.value },
+                          })
+                        }
+                        onBlur={(e) => {
+                          if (!e.target.value.trim()) {
+                            setDraft({
+                              ...draft,
+                              ai: { ...draft.ai, haniaName: 'HANIA' },
+                            });
+                          }
+                        }}
+                        className="jv-focus h-10 w-full rounded-lg border px-3 text-[13.5px] font-medium outline-none sm:h-9 sm:w-[210px]"
+                        style={inputStyle}
+                      />
+                    </FieldRow>
+                  )}
+
+                  {bothAssistantsActive && (
+                    <FieldRow
+                      label="Default assistant"
+                      desc="Who greets you when starting a new session."
+                    >
+                      <div
+                        className="inline-flex w-full rounded-lg border p-0.5 sm:w-auto"
+                        style={{
+                          backgroundColor: 'var(--bg-subtle)',
+                          borderColor: 'var(--border-main)',
+                        }}
+                      >
+                        {(['jarvis', 'hania'] as AssistantId[]).map((id) => {
+                          const on = draft.ai.defaultAssistant === id;
+                          return (
+                            <button
+                              key={id}
+                              type="button"
+                              onClick={() =>
+                                setDraft({
+                                  ...draft,
+                                  ai: { ...draft.ai, defaultAssistant: id },
+                                })
+                              }
+                              className="jv-focus h-8 flex-1 rounded-md border-0 px-3.5 text-[12.5px] font-semibold transition-colors sm:flex-initial"
+                              style={{
+                                backgroundColor: on
+                                  ? id === 'hania'
+                                    ? 'var(--hania-accent)'
+                                    : 'var(--accent)'
+                                  : 'transparent',
+                                color: on ? '#FFFFFF' : 'var(--text-secondary)',
+                              }}
+                            >
+                              {id === 'jarvis' ? jarvisLabel : haniaLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </FieldRow>
+                  )}
 
                   <FieldRow label="Response style" desc="How concise or detailed replies should be.">
                     <select
@@ -656,69 +796,79 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     Distinct voices, speech pacing, volume, and dictation language.
                   </p>
 
-                  <FieldRow label="Jarvis voice" desc="Voice profile for spoken replies and calls.">
-                    <div className="flex items-center gap-2">
-                      <select
-                        aria-label="Jarvis voice"
-                        value={draft.voice.jarvisVoice}
-                        onChange={(e) =>
-                          setDraft({
-                            ...draft,
-                            voice: { ...draft.voice, jarvisVoice: e.target.value },
-                          })
-                        }
-                        className="jv-focus h-10 min-w-0 flex-1 rounded-lg border px-3 text-[13px] font-medium outline-none sm:h-9 sm:w-[140px]"
-                        style={inputStyle}
-                      >
-                        {MALE_VOICES.map((v) => (
-                          <option key={v} value={v}>
-                            {v}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        disabled={testingVoice !== null}
-                        onClick={() => testVoiceSample('jarvis')}
-                        className="jv-hover jv-focus flex h-10 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-semibold sm:h-9"
-                        style={inputStyle}
-                      >
-                        <Volume2 size={14} /> {testingVoice === 'jarvis' ? 'Playing' : 'Preview'}
-                      </button>
-                    </div>
-                  </FieldRow>
+                  {isAssistantEnabled('jarvis', accessMode) && (
+                    <FieldRow
+                      label={`${jarvisLabel} voice`}
+                      desc={`Voice profile for ${jarvisLabel} replies and calls.`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <select
+                          aria-label={`${jarvisLabel} voice`}
+                          value={draft.voice.jarvisVoice}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              voice: { ...draft.voice, jarvisVoice: e.target.value },
+                            })
+                          }
+                          className="jv-focus h-10 min-w-0 flex-1 rounded-lg border px-3 text-[13px] font-medium outline-none sm:h-9 sm:w-[140px]"
+                          style={inputStyle}
+                        >
+                          {MALE_VOICES.map((v) => (
+                            <option key={v} value={v}>
+                              {v}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={testingVoice !== null}
+                          onClick={() => testVoiceSample('jarvis')}
+                          className="jv-hover jv-focus flex h-10 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-semibold sm:h-9"
+                          style={inputStyle}
+                        >
+                          <Volume2 size={14} /> {testingVoice === 'jarvis' ? 'Playing' : 'Preview'}
+                        </button>
+                      </div>
+                    </FieldRow>
+                  )}
 
-                  <FieldRow label="Hania voice" desc="Warm voice profile for Hania.">
-                    <div className="flex items-center gap-2">
-                      <select
-                        aria-label="Hania voice"
-                        value={draft.voice.haniaVoice}
-                        onChange={(e) =>
-                          setDraft({
-                            ...draft,
-                            voice: { ...draft.voice, haniaVoice: e.target.value },
-                          })
-                        }
-                        className="jv-focus h-10 min-w-0 flex-1 rounded-lg border px-3 text-[13px] font-medium outline-none sm:h-9 sm:w-[140px]"
-                        style={inputStyle}
-                      >
-                        {FEMALE_VOICES.map((v) => (
-                          <option key={v} value={v}>
-                            {v}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        disabled={testingVoice !== null}
-                        onClick={() => testVoiceSample('hania')}
-                        className="jv-hover jv-focus flex h-10 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-semibold sm:h-9"
-                        style={inputStyle}
-                      >
-                        <Volume2 size={14} /> {testingVoice === 'hania' ? 'Playing' : 'Preview'}
-                      </button>
-                    </div>
-                  </FieldRow>
+                  {isAssistantEnabled('hania', accessMode) && (
+                    <FieldRow
+                      label={`${haniaLabel} voice`}
+                      desc={`Warm voice profile for ${haniaLabel}.`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <select
+                          aria-label={`${haniaLabel} voice`}
+                          value={draft.voice.haniaVoice}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              voice: { ...draft.voice, haniaVoice: e.target.value },
+                            })
+                          }
+                          className="jv-focus h-10 min-w-0 flex-1 rounded-lg border px-3 text-[13px] font-medium outline-none sm:h-9 sm:w-[140px]"
+                          style={inputStyle}
+                        >
+                          {FEMALE_VOICES.map((v) => (
+                            <option key={v} value={v}>
+                              {v}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={testingVoice !== null}
+                          onClick={() => testVoiceSample('hania')}
+                          className="jv-hover jv-focus flex h-10 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-semibold sm:h-9"
+                          style={inputStyle}
+                        >
+                          <Volume2 size={14} /> {testingVoice === 'hania' ? 'Playing' : 'Preview'}
+                        </button>
+                      </div>
+                    </FieldRow>
+                  )}
 
                   <FieldRow
                     label="Speech speed"
@@ -800,7 +950,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div>
                   <h1 className="m-0 text-[22px] font-bold tracking-[-0.02em]">Memory</h1>
                   <p className="mt-1 mb-5 text-[13.5px]" style={{ color: 'var(--text-muted)' }}>
-                    Shared long-term memory across both Jarvis and Hania.
+                    {bothAssistantsActive
+                      ? `Shared long-term memory across both ${jarvisLabel} and ${haniaLabel}.`
+                      : `Long-term memory remembered by ${activeOnlyLabel} across chats.`}
                   </p>
 
                   <ToggleRow
@@ -904,7 +1056,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             <div className="text-[13.5px] font-medium">{m.content}</div>
                             <div className="mt-0.5 text-[12px]" style={{ color: 'var(--text-faint)' }}>
                               {m.category.charAt(0).toUpperCase() + m.category.slice(1)} · via{' '}
-                              {m.sourceAssistant === 'hania' ? 'Hania' : 'Jarvis'}
+                              {formatAssistantLabel(m.sourceAssistant, draft)}
                             </div>
                           </div>
                           <button
@@ -1070,7 +1222,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </FieldRow>
 
                   <div className="mt-6 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px]" style={{ color: 'var(--text-faint)' }}>
-                    <span>Jarvis & Hania</span>
+                    <span>{assistantSummaryNames}</span>
                     <span aria-hidden="true">·</span>
                     <span>Stored locally in this browser</span>
                   </div>
@@ -1134,7 +1286,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         }
         description={
           confirmKind === 'memories'
-            ? 'All saved memories used by Jarvis and Hania will be permanently deleted.'
+            ? `All saved memories used by ${assistantSummaryNames} will be permanently deleted.`
             : confirmKind === 'history'
               ? 'Every conversation thread will be cleared. Your projects and settings remain intact.'
               : 'All projects, conversations, memories, and custom settings will be reset to starter defaults.'

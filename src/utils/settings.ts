@@ -1,4 +1,4 @@
-import type { AppSettings, ThemeMode } from '../types.ts';
+import type { AppSettings, AssistantAccessMode, ThemeMode } from '../types.ts';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   general: {
@@ -19,6 +19,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
   ai: {
     defaultAssistant: 'jarvis',
+    assistantAccess: 'both',
+    jarvisName: 'JARVIS',
+    haniaName: 'HANIA',
     responseStyle: 'direct',
     replyLanguage: 'Match my language',
     askBeforeRiskyActions: true,
@@ -40,6 +43,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
 };
 
+function sanitizeAssistantName(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw.trim().slice(0, 24);
+  return cleaned || fallback;
+}
+
 export function normalizeSettings(raw: Partial<AppSettings> | null | undefined): AppSettings {
   if (!raw || typeof raw !== 'object') return DEFAULT_SETTINGS;
   const themeVal = raw.appearance?.theme;
@@ -47,6 +56,20 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
     themeVal === 'dark' || themeVal === 'system' || themeVal === 'light' ? themeVal : 'light';
   const speed = Number(raw.voice?.speechSpeed);
   const vol = Number(raw.voice?.volume);
+  const rawAccess = raw.ai?.assistantAccess;
+  const assistantAccess: AssistantAccessMode =
+    rawAccess === 'jarvis-only' || rawAccess === 'hania-only' || rawAccess === 'both'
+      ? rawAccess
+      : 'both';
+  const defaultAssistant =
+    assistantAccess === 'jarvis-only'
+      ? 'jarvis'
+      : assistantAccess === 'hania-only'
+        ? 'hania'
+        : raw.ai?.defaultAssistant === 'hania'
+          ? 'hania'
+          : 'jarvis';
+
   return {
     general: { ...DEFAULT_SETTINGS.general, ...(raw.general ?? {}) },
     appearance: {
@@ -57,7 +80,10 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
     ai: {
       ...DEFAULT_SETTINGS.ai,
       ...(raw.ai ?? {}),
-      defaultAssistant: raw.ai?.defaultAssistant === 'hania' ? 'hania' : 'jarvis',
+      defaultAssistant,
+      assistantAccess,
+      jarvisName: sanitizeAssistantName(raw.ai?.jarvisName, DEFAULT_SETTINGS.ai.jarvisName),
+      haniaName: sanitizeAssistantName(raw.ai?.haniaName, DEFAULT_SETTINGS.ai.haniaName),
     },
     voice: {
       ...DEFAULT_SETTINGS.voice,

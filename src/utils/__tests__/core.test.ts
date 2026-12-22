@@ -2,9 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildAssistantSystemInstruction,
+  formatAssistantLabel,
   formatMemoryBlock,
   getGreetingByHour,
   getVoiceForAssistant,
+  isAssistantEnabled,
+  resolveAllowedAssistant,
+  resolveAssistantDisplayName,
 } from '../assistant.ts';
 import { parseInlineMarkdown, parseMarkdownBlocks, sanitizeUrl } from '../markdown.ts';
 import {
@@ -585,7 +589,45 @@ test('workspaceIntelligence aggregates real cross-chat files, skills, tasks, and
   assert.equal(mems[0].sourceAssistant, 'hania');
 });
 
+test('custom assistant naming and single-assistant access mode normalize and enforce consistently', () => {
+  const norm = normalizeSettings({
+    ai: {
+      ...DEFAULT_SETTINGS.ai,
+      assistantAccess: 'hania-only',
+      defaultAssistant: 'jarvis',
+      jarvisName: '   ',
+      haniaName: '  Aria Prime  ',
+    },
+  });
+  assert.equal(norm.ai.assistantAccess, 'hania-only');
+  assert.equal(norm.ai.defaultAssistant, 'hania');
+  assert.equal(norm.ai.jarvisName, 'JARVIS');
+  assert.equal(norm.ai.haniaName, 'Aria Prime');
 
+  assert.equal(resolveAssistantDisplayName('jarvis', norm), 'JARVIS');
+  assert.equal(resolveAssistantDisplayName('hania', norm), 'Aria Prime');
+  assert.equal(formatAssistantLabel('jarvis', norm), 'Jarvis');
+  assert.equal(formatAssistantLabel('hania', norm), 'Aria Prime');
 
+  assert.equal(resolveAllowedAssistant('jarvis', 'both'), 'jarvis');
+  assert.equal(resolveAllowedAssistant('jarvis', 'hania-only'), 'hania');
+  assert.equal(resolveAllowedAssistant('hania', 'jarvis-only'), 'jarvis');
+  assert.equal(isAssistantEnabled('jarvis', 'hania-only'), false);
+  assert.equal(isAssistantEnabled('hania', 'hania-only'), true);
 
+  const singlePrompt = buildAssistantSystemInstruction({
+    assistantId: 'hania',
+    addressMeAs: 'Boss',
+    responseStyle: 'direct',
+    replyLanguage: 'Match my language',
+    memories: [],
+    useMemory: false,
+    jarvisName: 'Nova',
+    haniaName: 'Aria Prime',
+    assistantAccess: 'hania-only',
+  });
+  assert.match(singlePrompt, /Aria Prime/);
+  assert.match(singlePrompt, /dedicated personal AI assistant/i);
+  assert.ok(!singlePrompt.includes('Nova'));
+});
 

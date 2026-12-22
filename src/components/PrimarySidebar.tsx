@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import type { AssistantId, Conversation, Project, ScreenId } from '../types.ts';
 import { groupConversationsByDate } from '../utils/memory.ts';
+import { formatAssistantLabel } from '../utils/assistant.ts';
 import { MOBILE_FOOTER_ITEMS, PRIMARY_NAV_ITEMS } from '../utils/navigation.ts';
 import { ConfirmModal } from './ConfirmModal.tsx';
 
@@ -52,6 +53,7 @@ export interface PrimarySidebarProps {
   screen: ScreenId;
   settingsOpen: boolean;
   activeAssistant: AssistantId;
+  assistantNames?: { jarvisName?: string; haniaName?: string };
   effectiveTheme: 'light' | 'dark';
   userName: string;
   conversations: Conversation[];
@@ -79,6 +81,7 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
   screen,
   settingsOpen,
   activeAssistant,
+  assistantNames,
   effectiveTheme,
   conversations,
   projects,
@@ -220,6 +223,7 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
           >
             <button
               type="button"
+              tabIndex={open ? 0 : -1}
               onClick={() => {
                 onSelectConversation(conv.id);
                 onSelectScreen('home');
@@ -236,6 +240,7 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
             </button>
             <button
               type="button"
+              tabIndex={open ? 0 : -1}
               aria-label={`Actions for ${conv.title}`}
               aria-expanded={isMenuOpen}
               onClick={(e) => {
@@ -354,19 +359,20 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
     );
   };
 
-  if (!open) return null;
-
   return (
     <>
-      {/* Mobile Drawer Backdrop */}
+      {/* Animated Mobile Drawer Backdrop */}
       <div
-        className="fixed inset-0 z-40 bg-black/30 lg:hidden"
+        className={`fixed inset-0 z-40 bg-black/30 backdrop-blur-[1px] transition-opacity duration-300 ease-out lg:hidden ${
+          open ? 'opacity-100' : 'pointer-events-none opacity-0'
+        }`}
         onClick={onCloseSidebar}
         aria-hidden="true"
       />
 
       <aside
         aria-label="Primary sidebar"
+        aria-hidden={!open}
         onTouchStart={(e) => {
           const t = e.touches[0];
           if (t) drawerTouchRef.current = { x: t.clientX, y: t.clientY };
@@ -382,45 +388,56 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
             onCloseSidebar();
           }
         }}
-        className="fixed inset-y-0 left-0 z-50 flex w-[86vw] max-w-[336px] shrink-0 touch-pan-y flex-col border-r lg:static lg:z-auto lg:w-[272px]"
+        className={`fixed inset-y-0 left-0 z-50 flex shrink-0 touch-pan-y flex-col overflow-hidden rounded-r-[28px] border-y border-r transition-[transform,width,margin,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] lg:static lg:z-auto lg:my-2.5 lg:rounded-[24px] ${
+          open
+            ? 'w-[86vw] max-w-[336px] translate-x-0 opacity-100 lg:ml-2.5 lg:w-[272px] lg:border'
+            : 'pointer-events-none w-[86vw] max-w-[336px] -translate-x-full border-transparent opacity-0 lg:ml-0 lg:w-0 lg:translate-x-0 lg:border-0 lg:opacity-0'
+        }`}
         style={{
           backgroundColor: sidebarBg,
           borderColor: sidebarBorder,
           color: textMain,
-          boxShadow: '8px 0 30px rgba(0, 0, 0, 0.12)',
+          boxShadow: open
+            ? isDarkUi
+              ? '0 8px 30px rgba(0, 0, 0, 0.45)'
+              : '0 4px 22px rgba(42, 31, 23, 0.08)'
+            : 'none',
         }}
       >
-        {/* Claude-Matched Editorial Header */}
-        <div className="flex shrink-0 items-center justify-between px-5 pt-4 pb-2.5">
-          <button
-            type="button"
-            onClick={() => {
-              onSelectScreen('home');
-              closeOnMobile();
-            }}
-            className="jv-focus font-serif-display border-0 bg-transparent p-0 text-left text-[26px] leading-none font-medium tracking-[-0.02em]"
-            style={{ color: textMain }}
-          >
-            {activeAssistant === 'hania' ? 'Hania' : 'Jarvis'}
-          </button>
+        <div className="flex h-full w-[86vw] max-w-[336px] shrink-0 flex-col lg:w-[272px]">
+          {/* Claude-Matched Editorial Header */}
+          <div className="flex shrink-0 items-center justify-between px-5 pt-4 pb-2.5">
+            <button
+              type="button"
+              tabIndex={open ? 0 : -1}
+              onClick={() => {
+                onSelectScreen('home');
+                closeOnMobile();
+              }}
+              className="jv-focus font-serif-display border-0 bg-transparent p-0 text-left text-[26px] leading-none font-medium tracking-[-0.02em]"
+              style={{ color: textMain }}
+            >
+              {formatAssistantLabel(activeAssistant, assistantNames)}
+            </button>
 
-          <button
-            type="button"
-            onClick={onCloseSidebar}
-            aria-label="Collapse sidebar"
-            title="Collapse sidebar (Ctrl+B)"
-            className="jv-hover jv-focus flex h-10 w-10 items-center justify-center rounded-full border-0 bg-transparent lg:h-8 lg:w-8"
-            style={{ color: textMuted }}
-          >
-            <PanelLeftClose size={17} className="hidden lg:block" />
-            <X size={18} className="lg:hidden" />
-          </button>
-        </div>
+            <button
+              type="button"
+              tabIndex={open ? 0 : -1}
+              onClick={onCloseSidebar}
+              aria-label="Collapse sidebar"
+              title="Collapse sidebar (Ctrl+B)"
+              className="jv-hover jv-focus flex h-10 w-10 items-center justify-center rounded-full border-0 bg-transparent lg:h-8 lg:w-8"
+              style={{ color: textMuted }}
+            >
+              <PanelLeftClose size={17} className="hidden lg:block" />
+              <X size={18} className="lg:hidden" />
+            </button>
+          </div>
 
-        {/* Desktop-only Quick Workspace Tabs (hidden on mobile where bottom icons handle navigation) */}
+        {/* Workspace Quick Navigation Tabs (visible on tablet and desktop) */}
         <nav
           aria-label="Workspace"
-          className="hidden shrink-0 grid-cols-4 gap-1 px-4 pb-2 lg:grid"
+          className="grid shrink-0 grid-cols-6 gap-0.5 px-2.5 pb-2"
         >
           {PRIMARY_NAV_ITEMS.map((item) => {
             const Icon = NAV_ICONS[item.id];
@@ -588,6 +605,7 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
             <SquarePen size={18} strokeWidth={2} />
           </button>
         </div>
+      </div>
       </aside>
 
       <ConfirmModal

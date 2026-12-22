@@ -11,7 +11,11 @@ import {
   X,
 } from 'lucide-react';
 import type { AppSettings, AssistantId, ChatMessage, MemoryItem } from '../types.ts';
-import { ASSISTANT_PROFILES, getVoiceForAssistant } from '../utils/assistant.ts';
+import {
+  formatAssistantLabel,
+  getVoiceForAssistant,
+  resolveAssistantDisplayName,
+} from '../utils/assistant.ts';
 import { MiniOrbDot } from './JarvisLogo.tsx';
 import { HologramCanvas } from './HologramCanvas.tsx';
 
@@ -109,7 +113,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
       id: 'sys_start',
       role: 'sys',
       via: 'voice',
-      text: `Live voice · ${ASSISTANT_PROFILES[activeAssistant].name}`,
+      text: `Live voice · ${resolveAssistantDisplayName(activeAssistant, settings)}`,
     },
   ]);
 
@@ -138,7 +142,8 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
   connRef.current = conn;
 
   const isHania = activeAssistant === 'hania';
-  const profile = ASSISTANT_PROFILES[activeAssistant];
+  const assistantDisplayName = resolveAssistantDisplayName(activeAssistant, settings);
+  const assistantDisplayLabel = formatAssistantLabel(activeAssistant, settings);
 
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -439,6 +444,9 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
           replyLanguage: settings.ai.replyLanguage,
           memories: settings.ai.useMemoryInReplies ? memories : [],
           useMemory: settings.ai.useMemoryInReplies,
+          jarvisName: settings.ai.jarvisName,
+          haniaName: settings.ai.haniaName,
+          assistantAccess: settings.ai.assistantAccess,
           historySummary,
         }),
       );
@@ -462,7 +470,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
             id: `sys_${Date.now()}`,
             role: 'sys',
             via: 'voice',
-            text: `Connected to ${ASSISTANT_PROFILES[assistantRef.current].name}`,
+            text: `Connected to ${resolveAssistantDisplayName(assistantRef.current, settings)}`,
           },
         ]);
       } else if (msg.type === 'audio' && typeof msg.audio === 'string') {
@@ -570,6 +578,9 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
           memories: settings.ai.useMemoryInReplies ? memories : [],
           useMemory: settings.ai.useMemoryInReplies,
           webSearchEnabled: settings.ai.webSearchEnabled,
+          jarvisName: settings.ai.jarvisName,
+          haniaName: settings.ai.haniaName,
+          assistantAccess: settings.ai.assistantAccess,
           history: sharedMessages.slice(-10).map((m) => ({
             role: m.role,
             assistantId: m.assistantId,
@@ -670,13 +681,13 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
   const lastUser = [...items].reverse().find((m) => m.role === 'user');
   const lastAssistant = [...items].reverse().find((m) => m.role === 'assistant');
 
-  let capMain = `Talk to ${profile.name}`;
+  let capMain = `Talk to ${assistantDisplayName}`;
   let capSub = 'Tap Start live voice to speak hands-free, or test hologram visualization.';
   if (previewPlaying) {
-    capMain = `${profile.name} vocal waveform active`;
+    capMain = `${assistantDisplayName} vocal waveform active`;
     capSub = 'Real-time frequency and time-domain modulation driving the 3D hologram.';
   } else if (conn === 'connecting') {
-    capMain = `Waking up ${profile.name}…`;
+    capMain = `Waking up ${assistantDisplayName}…`;
     capSub = 'Opening a live audio session.';
   } else if (conn === 'error') {
     capMain = 'Voice session interrupted';
@@ -685,7 +696,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
     capMain = 'Thinking…';
     capSub = lastUser?.text || '';
   } else if (orbState === 'speaking') {
-    capMain = lastAssistant?.text || `${profile.name} is speaking…`;
+    capMain = lastAssistant?.text || `${assistantDisplayName} is speaking…`;
     capSub = lastUser?.text || '';
   } else if (conn === 'live' && muted && mode === 'listening') {
     capMain = 'Your mic is muted';
@@ -710,6 +721,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
         <div className="relative flex shrink-0 flex-col items-center justify-center">
           <HologramCanvas
             assistant={activeAssistant}
+            assistantLabel={assistantDisplayLabel}
             state={orbState}
             micLevel={micLevel}
             muted={muted}
@@ -877,7 +889,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
       {chatOpen && (
         <aside
           aria-label="Conversation"
-          className="fixed inset-y-0 right-0 z-40 flex w-full max-w-[380px] shrink-0 flex-col border-l sm:static sm:z-auto"
+          className="fixed inset-y-0 right-0 z-40 flex w-full max-w-[380px] shrink-0 flex-col overflow-hidden rounded-l-[28px] border-y border-l sm:static sm:z-auto sm:my-2 sm:mr-2 sm:rounded-[22px] sm:border"
           style={{
             backgroundColor: isHania ? '#0B0609' : '#090705',
             borderColor: '#261A10',
@@ -943,7 +955,8 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
                       {item.text || '…'}
                     </div>
                     <div className="mt-1 flex items-center gap-1 text-[11px] font-bold text-[#A89378]">
-                      <Mic size={11} /> Voice · {ASSISTANT_PROFILES[item.assistantId ?? activeAssistant].name}
+                      <Mic size={11} /> Voice ·{' '}
+                      {resolveAssistantDisplayName(item.assistantId ?? activeAssistant, settings)}
                     </div>
                   </div>
                 </div>
@@ -968,7 +981,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
                 onChange={(e) => setDraft(e.target.value)}
                 onFocus={() => setTranscriptFocused(true)}
                 onBlur={() => setTranscriptFocused(false)}
-                placeholder={`Ask ${profile.name}`}
+                placeholder={`Ask ${assistantDisplayName}`}
                 className="h-8 min-w-0 flex-1 border-0 bg-transparent text-[13.5px] text-[#FFF3DC] outline-none"
               />
               <button

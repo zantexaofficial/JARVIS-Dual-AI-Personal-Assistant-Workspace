@@ -23,7 +23,11 @@ import type {
   MemoryItem,
   Project,
 } from '../types.ts';
-import { ASSISTANT_PROFILES } from '../utils/assistant.ts';
+import {
+  ASSISTANT_PROFILES,
+  formatAssistantLabel,
+  resolveAssistantDisplayName,
+} from '../utils/assistant.ts';
 import {
   buildProjectPreviewHtml,
   buildSortedTreeRows,
@@ -145,6 +149,8 @@ export const IdeView: React.FC<IdeViewProps> = ({
   const aiEndRef = useRef<HTMLDivElement>(null);
 
   const profile = ASSISTANT_PROFILES[activeAssistant];
+  const assistantDisplayName = resolveAssistantDisplayName(activeAssistant, settings);
+  const assistantDisplayLabel = formatAssistantLabel(activeAssistant, settings);
 
   // Reset active tabs when switching projects
   useEffect(() => {
@@ -396,6 +402,9 @@ export const IdeView: React.FC<IdeViewProps> = ({
           addressMeAs: settings.general.addressMeAs,
           memories: settings.ai.useMemoryInReplies ? memories : [],
           useMemory: settings.ai.useMemoryInReplies,
+          jarvisName: settings.ai.jarvisName,
+          haniaName: settings.ai.haniaName,
+          assistantAccess: settings.ai.assistantAccess,
         }),
       });
       const data = (await resp.json()) as {
@@ -1028,7 +1037,7 @@ export const IdeView: React.FC<IdeViewProps> = ({
                     <div>[workspace] opened {project.name}</div>
                     <div>[workspace] {project.files.filter((f) => f.type === 'file').length} files indexed</div>
                     <div style={{ color: 'var(--status-ok-text)' }}>
-                      [{activeAssistant}] ready for code assistance
+                      [{assistantDisplayLabel}] ready for code assistance
                     </div>
                   </div>
                 )}
@@ -1041,7 +1050,7 @@ export const IdeView: React.FC<IdeViewProps> = ({
         {rightOpen && (
           <aside
             aria-label="AI coding assistant"
-            className="aura-panel-glow fixed inset-y-0 right-0 z-40 flex w-[min(360px,92vw)] shrink-0 flex-col border-l xl:static xl:z-auto xl:w-[350px]"
+            className="aura-panel-glow fixed inset-y-0 right-0 z-40 flex w-[min(360px,92vw)] shrink-0 flex-col overflow-hidden rounded-l-[28px] border-y border-l xl:static xl:z-auto xl:my-2 xl:mr-2 xl:w-[350px] xl:rounded-[22px] xl:border"
             style={{ borderColor: 'var(--border-main)' }}
           >
             <div className="flex h-12 shrink-0 items-center justify-between px-4">
@@ -1052,7 +1061,7 @@ export const IdeView: React.FC<IdeViewProps> = ({
                   size="sm"
                 />
                 <div>
-                  <div className="text-[13.5px] leading-none font-bold">{profile.name}</div>
+                  <div className="text-[13.5px] leading-none font-bold">{assistantDisplayName}</div>
                   <div
                     className="mt-0.5 text-[11px] font-medium"
                     style={{ color: 'var(--text-muted)' }}
@@ -1232,7 +1241,7 @@ export const IdeView: React.FC<IdeViewProps> = ({
                     className="pulse-soft h-2 w-2 rounded-full"
                     style={{ backgroundColor: profile.accentHex }}
                   />
-                  {profile.name} is analyzing your code…
+                  {assistantDisplayName} is analyzing your code…
                 </div>
               )}
 
@@ -1301,7 +1310,7 @@ export const IdeView: React.FC<IdeViewProps> = ({
                       handleRunAssist('chat');
                     }
                   }}
-                  placeholder={`Ask ${profile.name} to edit, explain, or debug...`}
+                  placeholder={`Ask ${assistantDisplayLabel} to edit, explain, or debug...`}
                   className="w-full resize-none border-0 bg-transparent text-[13px] leading-snug outline-none"
                   style={{ color: 'var(--text-primary)' }}
                 />
@@ -1360,7 +1369,7 @@ export const IdeView: React.FC<IdeViewProps> = ({
           <span>{activeLang}</span>
           <span className="flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full bg-[#7CE0AE]" />
-            {profile.name} ready
+            {assistantDisplayName} ready
           </span>
         </div>
       </footer>

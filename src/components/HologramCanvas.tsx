@@ -10,6 +10,7 @@ import {
 
 interface HologramCanvasProps {
   assistant: AssistantId;
+  assistantLabel?: string;
   state: HologramState;
   micLevel: number;
   muted?: boolean;
@@ -53,6 +54,7 @@ function readAnalyserPeak(
 
 export const HologramCanvas: React.FC<HologramCanvasProps> = ({
   assistant,
+  assistantLabel,
   state,
   micLevel,
   muted = false,
@@ -565,7 +567,7 @@ export const HologramCanvas: React.FC<HologramCanvasProps> = ({
     <button
       type="button"
       onClick={onClick}
-      aria-label={`Interactive ${assistant === 'hania' ? 'Hania' : 'Jarvis'} hologram`}
+      aria-label={`Interactive ${assistantLabel || (assistant === 'hania' ? 'Hania' : 'Jarvis')} hologram`}
       className="jv-focus relative flex h-[300px] w-[300px] cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 sm:h-[390px] sm:w-[390px]"
     >
       <canvas

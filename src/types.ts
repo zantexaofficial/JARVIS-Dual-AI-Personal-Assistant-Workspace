@@ -121,8 +121,13 @@ export interface AppearanceSettings {
   reduceMotion: boolean;
 }
 
+export type AssistantAccessMode = 'both' | 'jarvis-only' | 'hania-only';
+
 export interface AiSettings {
   defaultAssistant: AssistantId;
+  assistantAccess: AssistantAccessMode;
+  jarvisName: string;
+  haniaName: string;
   responseStyle: ResponseStyle;
   replyLanguage: string;
   askBeforeRiskyActions: boolean;

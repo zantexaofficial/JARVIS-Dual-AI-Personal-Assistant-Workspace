@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>J.A.R.V.I.S. 3D Hologram Interface</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Three.js Library -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- Google Fonts: Orbitron & Inter -->
+    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500;700;900&family=Inter:wght@300;400;600&display=swap" rel="stylesheet">
+    <style>
+        /* Custom styling for sci-fi HUD feel */
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #02060c;
+            font-family: 'Inter', sans-serif;
+            color: #00f3ff;
+        }
+        .font-orbitron {
+            font-family: 'Orbitron', sans-serif;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+        /* Subtle CRT scanline overlay */
+        .scanlines {
+            background: linear-gradient(
+                to bottom,
+                rgba(255,255,255,0),
+                rgba(255,255,255,0) 50%,
+                rgba(0, 243, 255, 0.02) 50%,
+                rgba(0, 243, 255, 0.02)
+            );
+            background-size: 100% 3px;
+            pointer-events: none;
+        }
+        /* Minimalist professional HUD buttons */
+        .hud-btn {
+            background: rgba(2, 12, 24, 0.55);
+            border: 1px solid rgba(0, 243, 255, 0.25);
+            backdrop-filter: blur(12px);
+            transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+        .hud-btn:hover {
+            background: rgba(0, 243, 255, 0.14);
+            border-color: rgba(0, 243, 255, 0.75);
+            box-shadow: 0 0 18px rgba(0, 243, 255, 0.25);
+        }
+        .hud-btn.active {
+            background: rgba(0, 243, 255, 0.22);
+            border-color: #00f3ff;
+            box-shadow: 0 0 22px rgba(0, 243, 255, 0.45);
+        }
+        .pulse-dot {
+            animation: pulse-glow 1.8s infinite;
+        }
+        @keyframes pulse-glow {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.35; transform: scale(0.8); }
+        }
+    </style>
+</head>
+<body class="relative select-none">
+
+    <!-- 3D WebGL Canvas Container -->
+    <div id="canvas-container" class="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing"></div>
+
+    <!-- Subtle Scanline Overlay -->
+    <div class="scanlines absolute inset-0 w-full h-full z-10"></div>
+
+    <!-- Vignette Overlay -->
+    <div class="pointer-events-none absolute inset-0 z-10" style="background: radial-gradient(circle at center, transparent 35%, rgba(1, 4, 10, 0.92) 100%);"></div>
+
+    <!-- Minimalist Professional HUD Overlay -->
+    <div class="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between p-5 sm:p-7">
+        
+        <!-- Slim Top Header -->
+        <div class="flex items-center justify-between w-full">
+            <div class="flex items-center space-x-2.5">
+                <span id="status-dot" class="w-2 h-2 rounded-full bg-cyan-400 pulse-dot"></span>
+                <span class="font-orbitron text-sm sm:text-base font-bold tracking-[0.25em] text-cyan-200">
+                    J.A.R.V.I.S.
+                </span>
+                <span class="text-cyan-700/80 text-xs">|</span>
+                <span id="system-status" class="text-[10px] tracking-[0.2em] text-cyan-400/80 uppercase">
+                    STANDBY
+                </span>
+            </div>
+
+            <!-- Compact Telemetry -->
+            <div class="hidden sm:flex items-center space-x-5 font-orbitron text-[10px] text-cyan-400/75 tracking-widest">
+                <div>FREQ <span id="readout-freq" class="text-cyan-100 ml-1">0.0 Hz</span></div>
+                <div>AMP <span id="readout-amp" class="text-cyan-100 ml-1">0%</span></div>
+            </div>
+        </div>
+
+        <!-- Custom Message Box (Replaces alert) -->
+        <div id="msg-box" class="hidden pointer-events-auto self-center max-w-sm w-full bg-slate-950/90 border border-cyan-500/40 rounded-lg p-4 shadow-2xl backdrop-blur-xl text-center">
+            <p id="msg-text" class="text-xs text-cyan-200 mb-3 leading-relaxed"></p>
+            <button id="msg-close" class="hud-btn px-4 py-1.5 rounded text-[10px] font-orbitron tracking-widest text-cyan-100 uppercase">
+                Dismiss
+            </button>
+        </div>
+
+        <!-- Sleek Bottom Control Bar -->
+        <div class="flex flex-col items-center space-y-2.5 w-full">
+            <!-- Thin Voice Level Bar -->
+            <div class="w-36 sm:w-48 h-[2px] bg-cyan-950/80 rounded-full overflow-hidden">
+                <div id="audio-meter" class="h-full w-0 bg-gradient-to-r from-sky-500 via-cyan-300 to-white transition-all duration-75 shadow-[0_0_8px_#00f3ff]"></div>
+            </div>
+
+            <!-- Compact Action Pill -->
+            <div class="pointer-events-auto flex items-center space-x-2">
+                <button id="btn-mic" class="hud-btn px-4 py-2 rounded-full font-orbitron text-[10px] sm:text-xs font-medium tracking-[0.15em] text-cyan-100 flex items-center space-x-2">
+                    <svg class="w-3.5 h-3.5 text-cyan-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"></path>
+                    </svg>
+                    <span id="btn-mic-text">VOICE</span>
+                </button>
+
+                <button id="btn-sim" class="hud-btn px-4 py-2 rounded-full font-orbitron text-[10px] sm:text-xs font-medium tracking-[0.15em] text-cyan-200 flex items-center space-x-2">
+                    <svg class="w-3.5 h-3.5 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path>
+                    </svg>
+                    <span id="btn-sim-text">SIMULATE</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- Global Variables & State ---
+        let scene, camera, renderer;
+        let hologramGroup, coreMesh, innerLattice, innerEnergy, innerAuraSprite, glowSprite, particleSystem, sparkSystem;
+        let coreFilaments = [];
+        let originalParticlePositions = [];
+        let sparkVelocities = [];
+        
+        // Audio Visualization State
+        let audioContext, analyser, microphone, dataArray;
+        let isMicActive = false;
+        let isSimActive = false;
+        let simPhase = 0;
+
+        // Interactive Camera Orbit State
+        let isDragging = false;
+        let previousMousePosition = { x: 0, y: 0 };
+        let targetRotationX = 0.2;
+        let targetRotationY = 0;
+        let targetCameraZ = 7.8;
+
+        // UI Elements
+        const btnMic = document.getElementById('btn-mic');
+        const btnMicText = document.getElementById('btn-mic-text');
+        const btnSim = document.getElementById('btn-sim');
+        const btnSimText = document.getElementById('btn-sim-text');
+        const statusDot = document.getElementById('status-dot');
+        const systemStatus = document.getElementById('system-status');
+        const audioMeter = document.getElementById('audio-meter');
+        const readoutFreq = document.getElementById('readout-freq');
+        const readoutAmp = document.getElementById('readout-amp');
+        const msgBox = document.getElementById('msg-box');
+        const msgText = document.getElementById('msg-text');
+        const msgClose = document.getElementById('msg-close');
+
+        function showMessage(text) {
+            msgText.textContent = text;
+            msgBox.classList.remove('hidden');
+        }
+        msgClose.addEventListener('click', () => msgBox.classList.add('hidden'));
+
+        // Helper: Generate soft radial glow texture for volumetric energy look
+        function createGlowTexture(innerColor, outerColor) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 128;
+            canvas.height = 128;
+            const ctx = canvas.getContext('2d');
+            const gradient = ctx.createRadialGradient(64, 64, 4, 64, 64, 64);
+            gradient.addColorStop(0, innerColor);
+            gradient.addColorStop(0.25, 'rgba(0, 243, 255, 0.55)');
+            gradient.addColorStop(0.55, outerColor);
+            gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
+            ctx.fillStyle = gradient;
+            ctx.fillRect(0, 0, 128, 128);
+            return new THREE.CanvasTexture(canvas);
+        }
+
+        // --- Initialize Three.js Scene ---
+        function initScene() {
+            const container = document.getElementById('canvas-container');
+            
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x01040a, 0.055);
+
+            camera = new THREE.PerspectiveCamera(
+                52,
+                container.clientWidth / container.clientHeight,
+                0.1,
+                1000
+            );
+            camera.position.z = targetCameraZ;
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setSize(container.clientWidth, container.clientHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            container.appendChild(renderer.domElement);
+
+            // Root group for the entire hologram
+            hologramGroup = new THREE.Group();
+            scene.add(hologramGroup);
+
+            // 1. Volumetric Energy Glow Sprite (Core Aura)
+            const glowTex = createGlowTexture('rgba(220, 252, 255, 1)', 'rgba(0, 130, 255, 0.14)');
+            const glowMat = new THREE.SpriteMaterial({
+                map: glowTex,
+                color: 0x00f3ff,
+                transparent: true,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false
+            });
+            glowSprite = new THREE.Sprite(glowMat);
+            glowSprite.scale.set(5.4, 5.4, 1);
+            hologramGroup.add(glowSprite);
+
+            // Secondary intense hot-white inner plasma halo
+            const innerAuraTex = createGlowTexture('rgba(255, 255, 255, 1)', 'rgba(56, 189, 248, 0.25)');
+            const innerAuraMat = new THREE.SpriteMaterial({
+                map: innerAuraTex,
+                color: 0xe0f2fe,
+                transparent: true,
+                opacity: 0.9,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false
+            });
+            innerAuraSprite = new THREE.Sprite(innerAuraMat);
+            innerAuraSprite.scale.set(2.4, 2.4, 1);
+            hologramGroup.add(innerAuraSprite);
+
+            // 2. Central Energetic Icosahedron Core (High-res wireframe mesh)
+            const coreGeo = new THREE.IcosahedronGeometry(1.12, 4);
+            const coreMat = new THREE.MeshBasicMaterial({
+                color: 0x38bdf8,
+                wireframe: true,
+                transparent: true,
+                opacity: 0.34,
+                blending: THREE.AdditiveBlending
+            });
+            coreMesh = new THREE.Mesh(coreGeo, coreMat);
+            hologramGroup.add(coreMesh);
+
+            // Secondary Counter-Rotating Inner Neural Lattice
+            const latticeGeo = new THREE.IcosahedronGeometry(0.86, 2);
+            const latticeMat = new THREE.MeshBasicMaterial({
+                color: 0xbae6fd,
+                wireframe: true,
+                transparent: true,
+                opacity: 0.55,
+                blending: THREE.AdditiveBlending
+            });
+            innerLattice = new THREE.Mesh(latticeGeo, latticeMat);
+            hologramGroup.add(innerLattice);
+
+            // Intense inner plasma sphere
+            const innerCoreGeo = new THREE.IcosahedronGeometry(0.48, 3);
+            const innerCoreMat = new THREE.MeshBasicMaterial({
+                color: 0xffffff,
+                transparent: true,
+                opacity: 0.95,
+                blending: THREE.AdditiveBlending
+            });
+            innerEnergy = new THREE.Mesh(innerCoreGeo, innerCoreMat);
+            innerLattice.add(innerEnergy);
+
+            // Organic Internal Energy Filaments (curved neural arcs inside the core)
+            for (let i = 0; i < 6; i++) {
+                const curvePoints = [];
+                const segments = 24;
+                const baseRadius = 0.52 + Math.random() * 0.42;
+                const angleOffset = (i / 6) * Math.PI * 2;
+                const tilt = (Math.random() - 0.5) * Math.PI;
+                for (let j = 0; j <= segments; j++) {
+                    const t = (j / segments) * Math.PI * 2;
+                    const wave = Math.sin(t * 3 + i) * 0.12;
+                    const r = baseRadius + wave;
+                    const x = r * Math.cos(t + angleOffset);
+                    const y = r * Math.sin(t + angleOffset) * Math.cos(tilt);
+                    const z = r * Math.sin(t + angleOffset) * Math.sin(tilt);
+                    curvePoints.push(new THREE.Vector3(x, y, z));
+                }
+                const fGeo = new THREE.BufferGeometry().setFromPoints(curvePoints);
+                const fMat = new THREE.LineBasicMaterial({
+                    color: i % 2 === 0 ? 0xe0f2fe : 0x00f3ff,
+                    transparent: true,
+                    opacity: 0.45,
+                    blending: THREE.AdditiveBlending
+                });
+                const filament = new THREE.Line(fGeo, fMat);
+                filament.userData = { speedX: (Math.random() - 0.5) * 0.025, speedY: 0.012 + Math.random() * 0.02 };
+                hologramGroup.add(filament);
+                coreFilaments.push(filament);
+            }
+
+            // 3. High-Density Voice-Reactive Particle Sphere (2,800 particles)
+            const particleCount = 2800;
+            const particleGeo = new THREE.BufferGeometry();
+            const positions = new Float32Array(particleCount * 3);
+            originalParticlePositions = [];
+
+            for (let i = 0; i < particleCount; i++) {
+                // Fibonacci-like organic spherical shell distribution with slight depth variance
+                const radius = 1.48 + (Math.random() - 0.5) * 0.24;
+                const theta = Math.random() * Math.PI * 2;
+                const phi = Math.acos((Math.random() * 2) - 1);
+
+                const x = radius * Math.sin(phi) * Math.cos(theta);
+                const y = radius * Math.sin(phi) * Math.sin(theta);
+                const z = radius * Math.cos(phi);
+
+                positions[i * 3] = x;
+                positions[i * 3 + 1] = y;
+                positions[i * 3 + 2] = z;
+
+                originalParticlePositions.push({ x, y, z });
+            }
+
+            particleGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            const particleMat = new THREE.PointsMaterial({
+                color: 0x38bdf8,
+                size: 0.032,
+                transparent: true,
+                opacity: 0.88,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false
+            });
+            particleSystem = new THREE.Points(particleGeo, particleMat);
+            hologramGroup.add(particleSystem);
+
+            // 4. Ambient Orbiting Energy Sparks
+            const sparkCount = 320;
+            const sparkGeo = new THREE.BufferGeometry();
+            const sparkPos = new Float32Array(sparkCount * 3);
+            for (let i = 0; i < sparkCount; i++) {
+                const r = 1.9 + Math.random() * 2.4;
+                const t = Math.random() * Math.PI * 2;
+                const p = Math.acos((Math.random() * 2) - 1);
+                sparkPos[i * 3] = r * Math.sin(p) * Math.cos(t);
+                sparkPos[i * 3 + 1] = r * Math.sin(p) * Math.sin(t);
+                sparkPos[i * 3 + 2] = r * Math.cos(p);
+                sparkVelocities.push(0.002 + Math.random() * 0.006);
+            }
+            sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
+            const sparkMat = new THREE.PointsMaterial({
+                color: 0xe0f2fe,
+                size: 0.024,
+                transparent: true,
+                opacity: 0.52,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false
+            });
+            sparkSystem = new THREE.Points(sparkGeo, sparkMat);
+            hologramGroup.add(sparkSystem);
+
+            // Event Listeners
+            window.addEventListener('resize', onWindowResize);
+            setupInteraction(container);
+        }
+
+        // --- Mouse & Touch Camera Controls ---
+        function setupInteraction(container) {
+            const onStart = (x, y) => {
+                isDragging = true;
+                previousMousePosition = { x, y };
+            };
+            const onMove = (x, y) => {
+                if (!isDragging) return;
+                const deltaX = x - previousMousePosition.x;
+                const deltaY = y - previousMousePosition.y;
+                targetRotationY += deltaX * 0.008;
+                targetRotationX += deltaY * 0.008;
+                previousMousePosition = { x, y };
+            };
+            const onEnd = () => { isDragging = false; };
+
+            container.addEventListener('mousedown', (e) => onStart(e.clientX, e.clientY));
+            window.addEventListener('mousemove', (e) => onMove(e.clientX, e.clientY));
+            window.addEventListener('mouseup', onEnd);
+
+            container.addEventListener('touchstart', (e) => {
+                if (e.touches.length === 1) onStart(e.touches[0].clientX, e.touches[0].clientY);
+            }, { passive: true });
+            window.addEventListener('touchmove', (e) => {
+                if (e.touches.length === 1) onMove(e.touches[0].clientX, e.touches[0].clientY);
+            }, { passive: true });
+            window.addEventListener('touchend', onEnd);
+
+            container.addEventListener('wheel', (e) => {
+                targetCameraZ += e.deltaY * 0.005;
+                targetCameraZ = Math.max(4.0, Math.min(13, targetCameraZ));
+            }, { passive: true });
+        }
+
+        function onWindowResize() {
+            const container = document.getElementById('canvas-container');
+            camera.aspect = container.clientWidth / container.clientHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(container.clientWidth, container.clientHeight);
+        }
+
+        // --- Real-Time Microphone Setup ---
+        async function toggleMicrophone() {
+            if (isMicActive) {
+                stopMicrophone();
+                return;
+            }
+            try {
+                if (isSimActive) toggleSimulation();
+
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                analyser = audioContext.createAnalyser();
+                analyser.fftSize = 256;
+                microphone = audioContext.createMediaStreamSource(stream);
+                microphone.connect(analyser);
+                dataArray = new Uint8Array(analyser.frequencyBinCount);
+
+                isMicActive = true;
+                btnMic.classList.add('active');
+                btnMicText.textContent = 'LIVE';
+                systemStatus.textContent = 'LISTENING';
+                statusDot.className = 'w-2 h-2 rounded-full bg-emerald-400 pulse-dot';
+            } catch (err) {
+                showMessage('Microphone access unavailable. Use "SIMULATE" to preview the energetic voice visualization.');
+            }
+        }
+
+        function stopMicrophone() {
+            if (microphone && microphone.mediaStream) {
+                microphone.mediaStream.getTracks().forEach(track => track.stop());
+            }
+            if (audioContext) {
+                audioContext.close();
+            }
+            isMicActive = false;
+            btnMic.classList.remove('active');
+            btnMicText.textContent = 'VOICE';
+            systemStatus.textContent = 'STANDBY';
+            statusDot.className = 'w-2 h-2 rounded-full bg-cyan-400 pulse-dot';
+        }
+
+        // --- AI Speech Simulation Mode ---
+        function toggleSimulation() {
+            if (isMicActive) stopMicrophone();
+            isSimActive = !isSimActive;
+            if (isSimActive) {
+                btnSim.classList.add('active');
+                btnSimText.textContent = 'STOP';
+                systemStatus.textContent = 'SYNTHESIS';
+                statusDot.className = 'w-2 h-2 rounded-full bg-sky-300 pulse-dot';
+            } else {
+                btnSim.classList.remove('active');
+                btnSimText.textContent = 'SIMULATE';
+                systemStatus.textContent = 'STANDBY';
+                statusDot.className = 'w-2 h-2 rounded-full bg-cyan-400 pulse-dot';
+            }
+        }
+
+        btnMic.addEventListener('click', toggleMicrophone);
+        btnSim.addEventListener('click', toggleSimulation);
+
+        // --- Main Animation Loop ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const time = performance.now() * 0.001;
+
+            // Smooth camera zoom and group rotation
+            camera.position.z += (targetCameraZ - camera.position.z) * 0.08;
+            if (!isDragging) {
+                targetRotationY += 0.003;
+            }
+            hologramGroup.rotation.x += (targetRotationX - hologramGroup.rotation.x) * 0.06;
+            hologramGroup.rotation.y += (targetRotationY - hologramGroup.rotation.y) * 0.06;
+
+            // Compute audio energy level (0.0 to 1.0)
+            let avgEnergy = 0;
+            let peakFreqBin = 0;
+
+            if (isMicActive && analyser && dataArray) {
+                analyser.getByteFrequencyData(dataArray);
+                let sum = 0;
+                let maxVal = 0;
+                for (let i = 0; i < dataArray.length; i++) {
+                    sum += dataArray[i];
+                    if (dataArray[i] > maxVal) {
+                        maxVal = dataArray[i];
+                        peakFreqBin = i;
+                    }
+                }
+                avgEnergy = (sum / dataArray.length) / 255;
+            } else if (isSimActive) {
+                simPhase += 0.095;
+                const speechWave = Math.sin(simPhase) * Math.sin(simPhase * 2.4) * Math.cos(simPhase * 0.55);
+                avgEnergy = Math.max(0.08, Math.abs(speechWave) * 0.9);
+                peakFreqBin = Math.floor(24 + Math.abs(Math.sin(simPhase * 1.4)) * 65);
+            }
+
+            // Update Slim HUD Telemetry
+            const ampPercent = Math.min(100, Math.round(avgEnergy * 190));
+            audioMeter.style.width = `${ampPercent}%`;
+            readoutAmp.textContent = `${ampPercent}%`;
+            readoutFreq.textContent = `${(peakFreqBin * 42.5).toFixed(1)} Hz`;
+
+            // Animate Energetic Core & Volumetric Glow
+            const idlePulse = Math.sin(time * 2.5) * 0.04;
+            const scalePulse = 1 + idlePulse + avgEnergy * 0.62;
+            coreMesh.scale.set(scalePulse, scalePulse, scalePulse);
+            coreMesh.rotation.y += 0.01 + avgEnergy * 0.06;
+            coreMesh.rotation.z += 0.006 + avgEnergy * 0.04;
+
+            // Counter-rotating inner lattice
+            const latticeScale = 1 + Math.sin(time * 4) * 0.05 + avgEnergy * 0.48;
+            innerLattice.scale.set(latticeScale, latticeScale, latticeScale);
+            innerLattice.rotation.y -= 0.018 + avgEnergy * 0.09;
+            innerLattice.rotation.x += 0.01 + avgEnergy * 0.05;
+
+            // Animate organic internal energy filaments
+            for (let i = 0; i < coreFilaments.length; i++) {
+                const fil = coreFilaments[i];
+                fil.rotation.x += fil.userData.speedX * (1 + avgEnergy * 5);
+                fil.rotation.y += fil.userData.speedY * (1 + avgEnergy * 5);
+                const fScale = 1 + avgEnergy * 0.45;
+                fil.scale.set(fScale, fScale, fScale);
+                fil.material.opacity = 0.35 + avgEnergy * 0.65;
+            }
+
+            const innerScale = 0.88 + Math.sin(time * 7) * 0.1 + avgEnergy * 0.45;
+            innerEnergy.scale.set(innerScale, innerScale, innerScale);
+
+            const innerAuraScale = 2.3 + Math.sin(time * 4.5) * 0.25 + avgEnergy * 1.9;
+            innerAuraSprite.scale.set(innerAuraScale, innerAuraScale, 1);
+
+            const glowScale = 5.0 + Math.sin(time * 3) * 0.35 + avgEnergy * 3.2;
+            glowSprite.scale.set(glowScale, glowScale, 1);
+
+            // Animate High-Density Organic Particle Shell
+            const positions = particleSystem.geometry.attributes.position.array;
+            for (let i = 0; i < originalParticlePositions.length; i++) {
+                const orig = originalParticlePositions[i];
+                let audioBoost = 0;
+                if (isMicActive && dataArray) {
+                    const binIndex = i % dataArray.length;
+                    audioBoost = (dataArray[binIndex] / 255) * 0.95;
+                } else if (isSimActive) {
+                    audioBoost = avgEnergy * (0.4 + 0.55 * Math.sin(i * 0.08 + simPhase * 2.2));
+                } else {
+                    audioBoost = Math.sin(time * 2 + i * 0.05) * 0.035;
+                }
+
+                const targetScale = 1 + audioBoost;
+                positions[i * 3] = orig.x * targetScale;
+                positions[i * 3 + 1] = orig.y * targetScale;
+                positions[i * 3 + 2] = orig.z * targetScale;
+            }
+            particleSystem.geometry.attributes.position.needsUpdate = true;
+            particleSystem.rotation.y -= 0.004 + avgEnergy * 0.015;
+
+            // Rotate ambient energy sparks
+            sparkSystem.rotation.y += 0.002 + avgEnergy * 0.01;
+            sparkSystem.rotation.x -= 0.001;
+
+            renderer.render(scene, camera);
+        }
+
+        window.onload = function () {
+            initScene();
+            animate();
+        };
+    </script>
+</body>
+</html>

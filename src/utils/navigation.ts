@@ -43,7 +43,22 @@ export const SETTINGS_CATEGORIES: SettingsCategoryConfig[] = [
   {
     id: 'assistant',
     label: 'AI Preferences',
-    keywords: ['jarvis', 'hania', 'default', 'style', 'reply', 'risky', 'agent', 'steps'],
+    keywords: [
+      'jarvis',
+      'hania',
+      'default',
+      'style',
+      'reply',
+      'risky',
+      'agent',
+      'steps',
+      'rename',
+      'custom',
+      'name',
+      'access',
+      'only',
+      'single',
+    ],
   },
   {
     id: 'voice',
