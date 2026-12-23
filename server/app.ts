@@ -88,7 +88,7 @@ async function runInteractionAttempt(params: {
   try {
     const client = new GoogleGenAI({
       apiKey: params.apiKey,
-      apiVersion: params.apiVersion,
+      ...(params.apiVersion ? { apiVersion: params.apiVersion } : {}),
       httpOptions: {
         timeout: params.timeoutMs,
         headers: { 'User-Agent': 'aistudio-build' },
@@ -190,7 +190,7 @@ export async function createInteractionWithFallback(params: {
     attempts += 1;
 
     try {
-      const { preferFallback: _pf, tools: _tools, ...sdkParams } = params;
+      const { preferFallback: _pf, tools: _tools, apiVersion: _apiVersion, ...sdkParams } = params;
       const requestPayload: Record<string, unknown> = {
         ...sdkParams,
         model: cand.model,
