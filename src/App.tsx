@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { Tooltip } from './components/Tooltip.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
+import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import type {
   AppSettings,
   AssistantId,
@@ -1628,6 +1629,7 @@ export default function App() {
           </div>
         </div>
       )}
+      <OfflineIndicator />
     </div>
   );
 }

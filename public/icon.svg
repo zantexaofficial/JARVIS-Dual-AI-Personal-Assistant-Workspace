@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bgGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#2B1606" />
+      <stop offset="70%" stop-color="#0D0704" />
+      <stop offset="100%" stop-color="#030202" />
+    </radialGradient>
+    <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="35%" stop-color="#FFE199" />
+      <stop offset="70%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#F07B18" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFE39E" />
+      <stop offset="50%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#E05A14" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bgGlow)" />
+  <circle cx="256" cy="256" r="196" fill="url(#coreGlow)" opacity="0.26" />
+  <circle cx="256" cy="256" r="170" fill="none" stroke="url(#ringGrad)" stroke-width="6" stroke-dasharray="36 14 12 14" opacity="0.85" />
+  <circle cx="256" cy="256" r="136" fill="none" stroke="#FBBF24" stroke-width="3" opacity="0.65" />
+  <ellipse cx="256" cy="256" rx="158" ry="68" transform="rotate(-28 256 256)" fill="none" stroke="#FDE68A" stroke-width="4" opacity="0.72" />
+  <ellipse cx="256" cy="256" rx="158" ry="68" transform="rotate(28 256 256)" fill="none" stroke="#F59E0B" stroke-width="4" opacity="0.72" />
+  <circle cx="256" cy="256" r="72" fill="url(#coreGlow)" />
+  <circle cx="256" cy="256" r="34" fill="#FFFBEB" />
+</svg>

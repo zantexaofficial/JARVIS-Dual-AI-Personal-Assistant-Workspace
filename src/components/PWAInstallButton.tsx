@@ -69,6 +69,7 @@ export const PWAInstallButton: React.FC = () => {
                 <h3 className="text-base font-extrabold">Install on iPhone / iPad</h3>
                 <button
                   type="button"
+                  aria-label="Close"
                   onClick={() => setShowIOSGuide(false)}
                   className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
                 >
