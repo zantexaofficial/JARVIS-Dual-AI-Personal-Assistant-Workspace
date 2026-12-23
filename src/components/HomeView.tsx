@@ -89,6 +89,7 @@ interface HomeViewProps {
   ) => void;
   onStopGeneration: () => void;
   onRegenerateLast: () => void;
+  onRetryWithFallback: (failedMsgId?: string) => void;
   onUpdateAiSetting: <K extends keyof AppSettings['ai']>(key: K, value: AppSettings['ai'][K]) => void;
   onUpdateVoiceSetting: <K extends keyof AppSettings['voice']>(
     key: K,
@@ -124,7 +125,7 @@ const PROMPT_ITEMS: Array<{
   },
   {
     label: 'Brainstorm ideas',
-    prompt: 'Brainstorm 5 useful features to add to a modern multi-vendor marketplace.',
+    prompt: 'Brainstorm 5 practical feature ideas for a web or mobile project I want to build.',
     icon: Lightbulb,
   },
 ];
@@ -231,6 +232,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onSendMessage,
   onStopGeneration,
   onRegenerateLast,
+  onRetryWithFallback,
   onUpdateAiSetting,
   onUpdateVoiceSetting,
   onOpenLiveVoice,
@@ -783,14 +785,28 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
                         {msg.status === 'error' && msg.error && (
                           <div
-                            className="mt-2.5 rounded-xl border px-3.5 py-2 text-[13px] font-medium"
+                            role="alert"
+                            className="mt-2.5 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-[13px] font-medium"
                             style={{
                               backgroundColor: 'var(--status-danger-bg)',
                               borderColor: 'var(--status-danger-border)',
                               color: 'var(--status-danger)',
                             }}
                           >
-                            {msg.error}
+                            <span className="min-w-0 flex-1 leading-snug">{msg.error}</span>
+                            <button
+                              type="button"
+                              onClick={() => onRetryWithFallback(msg.id)}
+                              disabled={isStreaming}
+                              data-testid="retry-with-fallback-inline"
+                              className="jv-press jv-focus inline-flex shrink-0 items-center gap-1.5 rounded-lg border-0 px-3 py-1.5 text-[12px] font-bold text-white shadow-sm transition-opacity disabled:opacity-50"
+                              style={{
+                                backgroundColor: 'var(--status-danger)',
+                              }}
+                            >
+                              <RefreshCw size={12.5} />
+                              <span>Retry with Fallback</span>
+                            </button>
                           </div>
                         )}
 
@@ -863,23 +879,39 @@ export const HomeView: React.FC<HomeViewProps> = ({
         {errorBanner && (
           <div className="w-full max-w-[720px] shrink-0 px-4 pb-2 sm:px-6">
             <div
-              className="flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2 text-[13px] font-medium"
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-[13px] font-medium shadow-sm"
               style={{
                 backgroundColor: 'var(--status-danger-bg)',
                 borderColor: 'var(--status-danger-border)',
                 color: 'var(--status-danger)',
               }}
             >
-              <span className="min-w-0 flex-1">{errorBanner}</span>
-              <button
-                type="button"
-                onClick={onDismissError}
-                aria-label="Dismiss error"
-                className="shrink-0 rounded-md border-0 bg-transparent p-1"
-                style={{ color: 'var(--status-danger)' }}
-              >
-                <X size={14} />
-              </button>
+              <span className="min-w-0 flex-1 leading-snug">{errorBanner}</span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onRetryWithFallback()}
+                  disabled={isStreaming}
+                  data-testid="retry-with-fallback-banner"
+                  className="jv-press jv-focus inline-flex items-center gap-1.5 rounded-lg border-0 px-3 py-1.5 text-[12px] font-bold text-white shadow-sm transition-opacity disabled:opacity-50"
+                  style={{
+                    backgroundColor: 'var(--status-danger)',
+                  }}
+                >
+                  <RefreshCw size={12.5} />
+                  <span>Retry with Fallback</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onDismissError}
+                  aria-label="Dismiss error"
+                  className="jv-hover jv-focus shrink-0 rounded-lg border-0 bg-transparent p-1.5"
+                  style={{ color: 'var(--status-danger)' }}
+                >
+                  <X size={14} />
+                </button>
+              </div>
             </div>
           </div>
         )}

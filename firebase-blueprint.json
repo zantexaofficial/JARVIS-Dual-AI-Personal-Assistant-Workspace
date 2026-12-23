@@ -1,0 +1,275 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile, onboarding state, and synchronized workspace preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "preferredName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "interests": {
+          "type": "array",
+          "description": "User interests collected during onboarding."
+        },
+        "onboardingCompleted": {
+          "type": "boolean"
+        },
+        "activeAssistant": {
+          "type": "string",
+          "enum": ["jarvis", "hania"]
+        },
+        "settings": {
+          "type": "object",
+          "description": "Normalized general, appearance, ai, and voice settings."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "preferredName",
+        "interests",
+        "onboardingCompleted",
+        "activeAssistant",
+        "settings",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MemoryItem": {
+      "title": "MemoryItem",
+      "description": "Durable long-term memory fact shared by JARVIS and HANIA.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 320
+        },
+        "category": {
+          "type": "string",
+          "enum": ["preference", "project", "fact", "workflow"]
+        },
+        "sourceAssistant": {
+          "type": "string",
+          "enum": ["jarvis", "hania"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "content",
+        "category",
+        "sourceAssistant",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "User chat session with messages and follow-up tasks.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "archived": {
+          "type": "boolean"
+        },
+        "projectId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "messages": {
+          "type": "array",
+          "description": "Bounded conversation message history."
+        },
+        "tasks": {
+          "type": "array",
+          "description": "Bounded follow-up tasks extracted for this conversation."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "pinned",
+        "archived",
+        "messages",
+        "tasks",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "User code project in the Projects Hub and IDE.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["product", "client", "personal"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "review", "completed"]
+        },
+        "stack": {
+          "type": "array"
+        },
+        "tileGradient": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "lastFile": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "files": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "description",
+        "kind",
+        "status",
+        "stack",
+        "tileGradient",
+        "files",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "User-owned profile, onboarding status, and workspace settings (PII restricted to owner)."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": {
+        "$ref": "#/entities/MemoryItem"
+      },
+      "description": "Durable long-term facts remembered by JARVIS & HANIA for this user."
+    },
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": {
+        "$ref": "#/entities/Conversation"
+      },
+      "description": "Synchronized user chat conversations and follow-up tasks."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": {
+        "$ref": "#/entities/Project"
+      },
+      "description": "Synchronized user IDE projects and file trees."
+    }
+  }
+}

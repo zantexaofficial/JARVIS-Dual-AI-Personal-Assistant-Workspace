@@ -1,13 +1,32 @@
 import type { AssistantId, Conversation, MemoryItem } from '../types.ts';
 
+const SENSITIVE_PII_PATTERNS: RegExp[] = [
+  /\b(?:password|passcode|pin\s*code|secret\s*key|api\s*key|cvv|cvc)\b/i,
+  /\b\d{5}-\d{7}-\d\b/, // Pakistani CNIC
+  /\b(?:cnic|national\s*id|id\s*card\s*no|nicop)\s*[:#-]?\s*\d{6,}/i,
+  /\b(?:[A-Z]{2}\d{2}[A-Z0-9]{10,30})\b/, // IBAN
+  /\b(?:bank\s*account|account\s*(?:no|number)|routing\s*number|card\s*(?:no|number))\b/i,
+  /\b(?:\d[ -]?){13,19}\b/, // Credit/debit card or long account digits
+];
+
+/**
+ * Blocks passwords, card numbers, CNIC/national IDs, and bank account details
+ * from ever being persisted into long-term memory.
+ */
+export function isSafeDurableMemory(text: string): boolean {
+  const cleaned = text.trim();
+  if (cleaned.length < 3) return false;
+  return !SENSITIVE_PII_PATTERNS.some((pattern) => pattern.test(cleaned));
+}
+
 export function addMemoryItem(
   existing: MemoryItem[],
   content: string,
   category: MemoryItem['category'],
   sourceAssistant: AssistantId,
 ): MemoryItem[] {
-  const trimmed = content.trim();
-  if (!trimmed) return existing;
+  const trimmed = content.trim().replace(/\s+/g, ' ').slice(0, 320);
+  if (!trimmed || !isSafeDurableMemory(trimmed)) return existing;
   // Avoid exact case-insensitive duplicates
   if (existing.some((m) => m.content.trim().toLowerCase() === trimmed.toLowerCase())) {
     return existing;
@@ -27,9 +46,76 @@ export function addMemoryItem(
 }
 
 export function extractMemoryCandidateFromMessage(text: string): string | null {
-  const m = text.match(/^(?:remember that|please remember|note that|yaad rakhna)\s+(.{4,240})$/i);
+  const m = text.match(/^(?:remember that|please remember|note that|yaad rakhna|yaad rakho)\s+(.{4,240})$/i);
   if (!m) return null;
-  return m[1].trim().replace(/[.]+$/, '');
+  const candidate = m[1].trim().replace(/[.]+$/, '');
+  return isSafeDurableMemory(candidate) ? candidate : null;
+}
+
+export interface ForgetIntent {
+  isForgetAll: boolean;
+  topicQuery: string;
+}
+
+const STOP_WORDS = new Set([
+  'ye', 'yeh', 'wo', 'woh', 'bhool', 'jao', 'jaao', 'bhul', 'please', 'plz',
+  'forget', 'remove', 'delete', 'clear', 'erase', 'about', 'that', 'this',
+  'meri', 'mere', 'mera', 'memory', 'se', 'ko', 'ka', 'ki', 'ke', 'mein',
+  'from', 'my', 'the', 'fact', 'item', 'yaad', 'mat', 'rakhna', 'rakho',
+]);
+
+/**
+ * Detects explicit user privacy commands like "ye bhool jao", "forget React",
+ * or "forget everything about me".
+ */
+export function detectForgetIntent(text: string): ForgetIntent | null {
+  const clean = text.trim();
+  if (!clean) return null;
+
+  if (
+    /\b(?:sab\s+(?:kuch\s+)?bhool\s+jao|everything\s+(?:you\s+remember|in\s+memory)|forget\s+(?:everything|all\s+memories)|clear\s+(?:all\s+)?(?:my\s+)?memor(?:y|ies))\b/i.test(
+      clean,
+    )
+  ) {
+    return { isForgetAll: true, topicQuery: '' };
+  }
+
+  const forgetVerb =
+    /\b(?:ye\s+bhool\s+jao|bhool\s+jao|bhul\s+jao|forget\s+(?:that|this|my|about)?|remove\s+from\s+memory|delete\s+from\s+memory|yaad\s+mat\s+rakhna)\b/i;
+  if (!forgetVerb.test(clean)) return null;
+
+  const remainder = clean
+    .replace(/\b(?:ye|yeh|please|plz)\b/gi, ' ')
+    .replace(/\b(?:bhool\s+jao|bhul\s+jao|forget|remove\s+from\s+memory|delete\s+from\s+memory|yaad\s+mat\s+rakhna)\b/gi, ' ')
+    .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return { isForgetAll: false, topicQuery: remainder };
+}
+
+/**
+ * Matches saved memories against explicit forget targets or topic query.
+ */
+export function findMemoriesToForget(
+  memories: MemoryItem[],
+  queryTokens: string[],
+  fallbackToLatest = false,
+): MemoryItem[] {
+  if (memories.length === 0) return [];
+  const normalizedTokens = queryTokens
+    .flatMap((q) => q.toLowerCase().split(/\s+/))
+    .map((w) => w.replace(/[^\p{L}\p{N}-]/gu, ''))
+    .filter((w) => w.length >= 2 && !STOP_WORDS.has(w));
+
+  if (normalizedTokens.length === 0) {
+    return fallbackToLatest ? [memories[0]] : [];
+  }
+
+  return memories.filter((mem) => {
+    const lower = mem.content.toLowerCase();
+    return normalizedTokens.some((tok) => lower.includes(tok));
+  });
 }
 
 export function groupConversationsByDate(

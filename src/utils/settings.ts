@@ -5,7 +5,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     language: 'English',
     startupScreen: 'home',
     notifications: true,
-    addressMeAs: 'Boss',
+    addressMeAs: '',
     quietHours: '10 pm to 7 am',
     dailyBriefing: true,
     briefingTime: '8:00 am',

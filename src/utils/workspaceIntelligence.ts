@@ -7,6 +7,7 @@ import type {
   MemoryItem,
   Project,
 } from '../types.ts';
+import { isSafeDurableMemory } from './memory.ts';
 
 export interface CrossChatTaskItem {
   conversationId: string;
@@ -291,7 +292,7 @@ export function mergeExtractedMemories(
 
   for (const item of candidates) {
     const clean = item.content.trim().replace(/\s+/g, ' ').slice(0, 220);
-    if (clean.length < 8) continue;
+    if (clean.length < 8 || !isSafeDurableMemory(clean)) continue;
     const key = norm(clean);
     if (!key || seen.has(key)) continue;
     // Also skip trivial substring duplicates of already stored facts

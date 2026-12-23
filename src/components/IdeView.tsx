@@ -9,6 +9,7 @@ import {
   Folder,
   FolderPlus,
   Play,
+  RefreshCw,
   Save,
   Send,
   Sparkles,
@@ -142,6 +143,7 @@ export const IdeView: React.FC<IdeViewProps> = ({
   const [aiBusy, setAiBusy] = useState(false);
   const [aiEntries, setAiEntries] = useState<IdeChatEntry[]>([]);
   const [aiError, setAiError] = useState<string | null>(null);
+  const lastFailedIdeRef = useRef<{ action: IdeAssistAction; prompt: string } | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const highlightRef = useRef<HTMLPreElement>(null);
@@ -353,7 +355,11 @@ export const IdeView: React.FC<IdeViewProps> = ({
     setSelectionText(end > start ? el.value.slice(start, end) : '');
   };
 
-  const handleRunAssist = async (action: IdeAssistAction, customPrompt?: string) => {
+  const handleRunAssist = async (
+    action: IdeAssistAction,
+    customPrompt?: string,
+    preferFallback = false,
+  ) => {
     if (!project || aiBusy) return;
     const prompt = (customPrompt ?? aiPrompt).trim();
     if (!prompt && action === 'chat') return;
@@ -372,19 +378,22 @@ export const IdeView: React.FC<IdeViewProps> = ({
               ? `Suggest improvements for ${activeFile?.name || 'this file'}.`
               : `Generate code for ${activeFile?.name || project.name}.`);
 
-    setAiEntries((prev) => [
-      ...prev,
-      {
-        id: `u_${Date.now()}`,
-        role: 'user',
-        content: displayPrompt,
-        timestamp: new Date().toISOString(),
-        action,
-      },
-    ]);
-    if (!customPrompt) setAiPrompt('');
+    if (!preferFallback) {
+      setAiEntries((prev) => [
+        ...prev,
+        {
+          id: `u_${Date.now()}`,
+          role: 'user',
+          content: displayPrompt,
+          timestamp: new Date().toISOString(),
+          action,
+        },
+      ]);
+      if (!customPrompt) setAiPrompt('');
+    }
     setAiBusy(true);
     setAiError(null);
+    lastFailedIdeRef.current = null;
 
     try {
       const resp = await fetch('/api/ide/assist', {
@@ -405,6 +414,7 @@ export const IdeView: React.FC<IdeViewProps> = ({
           jarvisName: settings.ai.jarvisName,
           haniaName: settings.ai.haniaName,
           assistantAccess: settings.ai.assistantAccess,
+          preferFallback,
         }),
       });
       const data = (await resp.json()) as {
@@ -452,6 +462,7 @@ export const IdeView: React.FC<IdeViewProps> = ({
         },
       ]);
     } catch (err) {
+      lastFailedIdeRef.current = { action, prompt: displayPrompt };
       setAiError(err instanceof Error ? err.message : 'Unable to reach AI coding assistant.');
     } finally {
       setAiBusy(false);
@@ -1247,14 +1258,30 @@ export const IdeView: React.FC<IdeViewProps> = ({
 
               {aiError && (
                 <div
-                  className="rounded-xl border p-2.5 text-[12px] font-semibold"
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border p-2.5 text-[12px] font-semibold"
                   style={{
                     backgroundColor: 'var(--status-danger-bg)',
                     borderColor: 'var(--status-danger-border)',
                     color: 'var(--status-danger)',
                   }}
                 >
-                  {aiError}
+                  <span className="min-w-0 flex-1 leading-snug">{aiError}</span>
+                  {lastFailedIdeRef.current && (
+                    <button
+                      type="button"
+                      disabled={aiBusy}
+                      onClick={() => {
+                        const failed = lastFailedIdeRef.current;
+                        if (failed) void handleRunAssist(failed.action, failed.prompt, true);
+                      }}
+                      className="jv-press jv-focus inline-flex shrink-0 items-center gap-1 rounded-lg border-0 px-2.5 py-1 text-[11.5px] font-bold text-white"
+                      style={{ backgroundColor: 'var(--status-danger)' }}
+                    >
+                      <RefreshCw size={11.5} />
+                      <span>Retry with Fallback</span>
+                    </button>
+                  )}
                 </div>
               )}
               <div ref={aiEndRef} />

@@ -176,3 +176,17 @@ export interface IdeChatEntry {
   steps?: string[];
   diff?: IdeDiffSuggestion;
 }
+
+export interface UserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  preferredName: string;
+  interests: string[];
+  onboardingCompleted: boolean;
+  activeAssistant: AssistantId;
+  settings: AppSettings;
+  createdAt?: string;
+  updatedAt?: string;
+}
+

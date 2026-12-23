@@ -6,6 +6,7 @@ import {
   ASSISTANT_PROFILES,
   resolveAssistantDisplayName,
 } from '../src/utils/assistant.ts';
+import { isSafeDurableMemory } from '../src/utils/memory.ts';
 import type {
   AssistantAccessMode,
   AssistantId,
@@ -48,17 +49,25 @@ export async function createInteractionWithFallback(params: {
   response_format?: unknown;
   generation_config?: unknown;
   apiVersion?: string;
+  preferFallback?: boolean;
 }) {
-  const keys = getApiKeys();
-  if (keys.length === 0) {
+  const rawKeys = getApiKeys();
+  if (rawKeys.length === 0) {
     throw new Error('Server AI credentials are not configured yet. Please configure GEMINI_API_KEY in Vercel environment variables.');
   }
+
+  const keys =
+    params.preferFallback && rawKeys.length > 1
+      ? [...rawKeys.slice(1), rawKeys[0]]
+      : rawKeys;
 
   const requestedModel = params.model || 'gemini-3.5-flash-lite';
   const isTts = requestedModel.includes('tts');
   const modelCandidates = isTts
     ? Array.from(new Set([requestedModel, 'gemini-3.8-flash-tts']))
-    : Array.from(new Set([requestedModel, 'gemini-3.5-flash-lite', 'gemini-helium']));
+    : params.preferFallback
+      ? Array.from(new Set(['gemini-3.5-flash-lite', 'gemini-helium', requestedModel]))
+      : Array.from(new Set([requestedModel, 'gemini-3.5-flash-lite', 'gemini-helium']));
 
   let lastError: unknown = null;
   // Fail over across all configured API keys (1 -> 2 -> 3 -> 4 -> 5) on the primary model first
@@ -73,8 +82,9 @@ export async function createInteractionWithFallback(params: {
             headers: { 'User-Agent': 'aistudio-build' },
           },
         });
+        const { preferFallback: _pf, ...sdkParams } = params;
         const requestPayload: Record<string, unknown> = {
-          ...params,
+          ...sdkParams,
           model,
         };
         if (model === 'gemini-helium' && !isTts && !params.generation_config) {
@@ -276,7 +286,7 @@ app.post('/api/chat', async (req, res) => {
   const assistantAccess = safeAssistantAccess(body.assistantAccess);
   const customNames = safeCustomNames(body);
   const activeDisplayName = resolveAssistantDisplayName(assistantId, customNames);
-  const addressMeAs = typeof body.addressMeAs === 'string' ? body.addressMeAs.slice(0, 40) : 'Boss';
+  const addressMeAs = typeof body.addressMeAs === 'string' ? body.addressMeAs.slice(0, 40) : '';
   const responseStyle = safeResponseStyle(body.responseStyle);
   const replyLanguage =
     typeof body.replyLanguage === 'string' ? body.replyLanguage.slice(0, 40) : 'Match my language';
@@ -345,6 +355,7 @@ app.post('/api/chat', async (req, res) => {
       ...(webSearchEnabled ? { tools: [{ type: 'google_search' }] } : {}),
       stream: true,
       store: false,
+      preferFallback: body.preferFallback === true,
     });
 
     for await (const event of stream as any) {
@@ -439,7 +450,7 @@ app.post('/api/ide/assist', async (req, res) => {
   const systemInstruction = [
     buildAssistantSystemInstruction({
       assistantId,
-      addressMeAs: typeof body.addressMeAs === 'string' ? body.addressMeAs.slice(0, 40) : 'Boss',
+      addressMeAs: typeof body.addressMeAs === 'string' ? body.addressMeAs.slice(0, 40) : '',
       responseStyle: 'direct',
       replyLanguage: 'Match my language',
       memories,
@@ -471,6 +482,7 @@ app.post('/api/ide/assist', async (req, res) => {
       input: userTask,
       system_instruction: systemInstruction,
       store: false,
+      preferFallback: body.preferFallback === true,
     });
 
     const text = (interaction.output_text || '').trim();
@@ -579,14 +591,23 @@ app.post('/api/workspace/analyze', async (req, res) => {
   }
 
   const systemInstruction = [
-    `You are the workspace intelligence analyzer for ${activeDisplayName}.`,
-    'Inspect the conversation turn and return strict JSON with two arrays: "tasks" and "memories".',
+    `You are the strict durable memory and task analyzer for ${activeDisplayName}.`,
+    'Inspect the conversation turn and return strict JSON with three arrays: "tasks", "memories", and "forgetTargets".',
     captureTasks
       ? 'TASKS RULES: Extract ONLY concrete, actionable follow-up tasks or deliverables discussed or committed to in this conversation (max 3). Skip vague ideas or items already in Existing Tasks. Keep each task under 95 characters starting with a verb.'
       : 'TASKS RULES: Return an empty "tasks" array.',
     captureMemory
-      ? 'MEMORIES RULES: Extract ONLY genuinely useful, durable long-term facts, user preferences, active project details, or recurring workflows that will help in future conversations (max 2). DO NOT save greetings, small talk, temporary questions, generic trivia, or anything already covered by Existing Memories. When nothing durable was shared, return an empty array.'
-      : 'MEMORIES RULES: Return an empty "memories" array.',
+      ? [
+          'DURABLE MEMORY RULES (STRICT — FOLLOW EVERY RULE):',
+          '- Save ONLY facts the user explicitly stated that remain true tomorrow (name, work/profession, skills, likes/interests, active project, goals, preferences) (max 2).',
+          '- ZERO INFERENCE: Never assume or deduce unstated labels. If the user says "mujhe React pasand hai", save "User likes React" or "User React ko pasand karta hai" — NEVER "User is a frontend developer".',
+          '- NO TEMPORARY STATE: Never save today\'s mood, tomorrow\'s meeting, one-off questions, greetings, or small talk.',
+          '- SENSITIVE TOPICS: Save health, religion, political opinions, or income ONLY if explicitly stated by the user AND genuinely needed for ongoing assistance.',
+          '- NEVER SAVE SECRETS/PII: Never save passwords, passcodes, PINs, credit/debit card numbers, CVVs, CNIC/national ID numbers, or bank account/IBAN numbers.',
+          '- Skip anything already covered by Existing Memories. Return [] when nothing durable was explicitly shared.',
+          '- FORGET REQUESTS: If the user says "ye bhool jao", "forget ...", or asks to delete a remembered fact, put short topic keywords or exact memory phrases to remove into "forgetTargets" (max 3); otherwise return [].',
+        ].join('\n')
+      : 'DURABLE MEMORY RULES: Return empty "memories" and "forgetTargets" arrays.',
   ].join('\n');
 
   const inputPayload = [
@@ -633,8 +654,12 @@ app.post('/api/workspace/analyze', async (req, res) => {
                 required: ['content', 'category'],
               },
             },
+            forgetTargets: {
+              type: 'array',
+              items: { type: 'string' },
+            },
           },
-          required: ['tasks', 'memories'],
+          required: ['tasks', 'memories', 'forgetTargets'],
         },
       },
       store: false,
@@ -642,11 +667,15 @@ app.post('/api/workspace/analyze', async (req, res) => {
 
     const rawText = (interaction.output_text || '{}').trim();
     const cleanedJson = rawText.replace(/^```(?:json)?\n?/i, '').replace(/\n?```$/i, '').trim();
-    let parsed: { tasks?: unknown[]; memories?: unknown[] } = {};
+    let parsed: { tasks?: unknown[]; memories?: unknown[]; forgetTargets?: unknown[] } = {};
     try {
-      parsed = JSON.parse(cleanedJson) as { tasks?: unknown[]; memories?: unknown[] };
+      parsed = JSON.parse(cleanedJson) as {
+        tasks?: unknown[];
+        memories?: unknown[];
+        forgetTargets?: unknown[];
+      };
     } catch {
-      parsed = { tasks: [], memories: [] };
+      parsed = { tasks: [], memories: [], forgetTargets: [] };
     }
 
     const tasks = captureTasks && Array.isArray(parsed.tasks)
@@ -676,14 +705,21 @@ app.post('/api/workspace/analyze', async (req, res) => {
               ? m.category
               : 'fact') as MemoryItem['category'],
           }))
-          .filter((m) => m.content.length >= 8)
+          .filter((m) => m.content.length >= 8 && isSafeDurableMemory(m.content))
       : [];
 
-    res.json({ tasks, memories });
+    const forgetTargets = Array.isArray(parsed.forgetTargets)
+      ? parsed.forgetTargets
+          .filter((item): item is string => typeof item === 'string' && item.trim().length >= 2)
+          .slice(0, 3)
+          .map((t) => t.trim().slice(0, 80))
+      : [];
+
+    res.json({ tasks, memories, forgetTargets });
   } catch (err) {
     const errorText = extractReadableError(err);
     console.error('[api/workspace/analyze] error:', err);
-    res.status(502).json({ error: errorText, tasks: [], memories: [] });
+    res.status(502).json({ error: errorText, tasks: [], memories: [], forgetTargets: [] });
   }
 });
 

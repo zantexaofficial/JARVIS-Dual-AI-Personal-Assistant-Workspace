@@ -1,0 +1,645 @@
+import type { User } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  deleteField,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../firebase.ts';
+import type {
+  AppSettings,
+  AssistantId,
+  ChatAttachment,
+  ChatMessage,
+  Conversation,
+  MemoryItem,
+  Project,
+  UserProfile,
+} from '../types.ts';
+import { isSafeDurableMemory } from '../utils/memory.ts';
+import { DEFAULT_SETTINGS, normalizeSettings } from '../utils/settings.ts';
+
+const VALID_ID_RE = /^[a-zA-Z0-9_-]+$/;
+
+function sanitizeFirestoreId(raw: string, prefix: string): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+  if (cleaned && VALID_ID_RE.test(cleaned)) return cleaned;
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function toIsoString(val: unknown, fallback = new Date().toISOString()): string {
+  if (val instanceof Timestamp) return val.toDate().toISOString();
+  if (val && typeof val === 'object' && 'toDate' in val && typeof (val as { toDate: unknown }).toDate === 'function') {
+    try {
+      return ((val as { toDate: () => Date }).toDate()).toISOString();
+    } catch {
+      return fallback;
+    }
+  }
+  if (typeof val === 'string' && val.trim()) return val;
+  return fallback;
+}
+
+function sanitizeAttachmentsForFirestore(
+  attachments: ChatAttachment[] | undefined,
+): ChatAttachment[] | undefined {
+  if (!attachments || attachments.length === 0) return undefined;
+  return attachments.slice(0, 4).map((att) => {
+    const clean: ChatAttachment = {
+      id: String(att.id || '').slice(0, 80),
+      kind: att.kind === 'image' ? 'image' : 'file',
+      name: String(att.name || 'file').slice(0, 120),
+      mimeType: String(att.mimeType || 'application/octet-stream').slice(0, 80),
+    };
+    // Avoid persisting huge base64 image dataUrls to keep conversation docs compact (< 1MB)
+    if (typeof att.textContent === 'string' && att.textContent.length > 0) {
+      clean.textContent = att.textContent.slice(0, 8000);
+    }
+    return clean;
+  });
+}
+
+function sanitizeMessagesForFirestore(messages: ChatMessage[]): Array<Record<string, unknown>> {
+  return messages.slice(-200).map((m) => {
+    const entry: Record<string, unknown> = {
+      id: String(m.id || '').slice(0, 100),
+      role: m.role === 'assistant' || m.role === 'system' ? m.role : 'user',
+      content: String(m.content || '').slice(0, 16000),
+      timestamp: typeof m.timestamp === 'string' ? m.timestamp : new Date().toISOString(),
+    };
+    if (m.assistantId === 'jarvis' || m.assistantId === 'hania') entry.assistantId = m.assistantId;
+    if (m.via === 'typed' || m.via === 'voice') entry.via = m.via;
+    if (m.status) entry.status = m.status;
+    if (m.error) entry.error = String(m.error).slice(0, 300);
+    const atts = sanitizeAttachmentsForFirestore(m.attachments);
+    if (atts && atts.length > 0) entry.attachments = atts;
+    if (Array.isArray(m.skillsUsed) && m.skillsUsed.length > 0) {
+      entry.skillsUsed = m.skillsUsed.slice(0, 8);
+    }
+    return entry;
+  });
+}
+
+export interface RemoteWorkspaceSnapshot {
+  profile: UserProfile | null;
+  memories: MemoryItem[];
+  conversations: Conversation[];
+  projects: Project[];
+  remoteMemoryIds: Set<string>;
+  remoteConversationIds: Set<string>;
+  remoteProjectIds: Set<string>;
+}
+
+export async function loadUserProfile(uid: string): Promise<UserProfile | null> {
+  const path = `users/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Record<string, unknown>;
+    return {
+      uid: typeof data.uid === 'string' ? data.uid : uid,
+      email: typeof data.email === 'string' ? data.email : '',
+      displayName: typeof data.displayName === 'string' ? data.displayName : '',
+      preferredName: typeof data.preferredName === 'string' ? data.preferredName : '',
+      interests: Array.isArray(data.interests)
+        ? data.interests.filter((x): x is string => typeof x === 'string')
+        : [],
+      onboardingCompleted: data.onboardingCompleted === true,
+      activeAssistant: data.activeAssistant === 'hania' ? 'hania' : 'jarvis',
+      settings: normalizeSettings(data.settings as Partial<AppSettings>),
+      createdAt: toIsoString(data.createdAt),
+      updatedAt: toIsoString(data.updatedAt),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function loadUserWorkspace(uid: string): Promise<RemoteWorkspaceSnapshot> {
+  const profile = await loadUserProfile(uid);
+
+  const memPath = `users/${uid}/memories`;
+  const convPath = `users/${uid}/conversations`;
+  const projPath = `users/${uid}/projects`;
+
+  let memories: MemoryItem[] = [];
+  let conversations: Conversation[] = [];
+  let projects: Project[] = [];
+
+  try {
+    const qMem = query(collection(db, memPath), where('ownerId', '==', uid), limit(60));
+    const memSnap = await getDocs(qMem);
+    memories = memSnap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      return {
+        id: d.id,
+        content: typeof data.content === 'string' ? data.content : '',
+        category:
+          data.category === 'preference' ||
+          data.category === 'project' ||
+          data.category === 'workflow' ||
+          data.category === 'fact'
+            ? data.category
+            : 'fact',
+        sourceAssistant: data.sourceAssistant === 'hania' ? 'hania' : 'jarvis',
+        createdAt: toIsoString(data.createdAt),
+        updatedAt: toIsoString(data.updatedAt),
+      };
+    });
+    memories.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, memPath);
+  }
+
+  try {
+    const qConv = query(collection(db, convPath), where('ownerId', '==', uid), limit(50));
+    const convSnap = await getDocs(qConv);
+    conversations = convSnap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      return {
+        id: d.id,
+        title: typeof data.title === 'string' ? data.title : 'New conversation',
+        pinned: data.pinned === true,
+        archived: data.archived === true,
+        projectId: typeof data.projectId === 'string' && data.projectId ? data.projectId : undefined,
+        messages: Array.isArray(data.messages) ? (data.messages as ChatMessage[]) : [],
+        tasks: Array.isArray(data.tasks) ? (data.tasks as Conversation['tasks']) : [],
+        createdAt: toIsoString(data.createdAt),
+        updatedAt: toIsoString(data.updatedAt),
+      };
+    });
+    conversations.sort(
+      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, convPath);
+  }
+
+  try {
+    const qProj = query(collection(db, projPath), where('ownerId', '==', uid), limit(40));
+    const projSnap = await getDocs(qProj);
+    projects = projSnap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      return {
+        id: d.id,
+        name: typeof data.name === 'string' ? data.name : 'Project',
+        description: typeof data.description === 'string' ? data.description : '',
+        kind:
+          data.kind === 'client' || data.kind === 'personal' || data.kind === 'product'
+            ? data.kind
+            : 'product',
+        status:
+          data.status === 'review' || data.status === 'completed' || data.status === 'active'
+            ? data.status
+            : 'active',
+        stack: Array.isArray(data.stack)
+          ? data.stack.filter((s): s is string => typeof s === 'string')
+          : [],
+        tileGradient:
+          typeof data.tileGradient === 'string'
+            ? data.tileGradient
+            : 'linear-gradient(160deg,#F58A4B,#C2511F)',
+        lastFile: typeof data.lastFile === 'string' && data.lastFile ? data.lastFile : undefined,
+        files: Array.isArray(data.files) ? (data.files as Project['files']) : [],
+        createdAt: toIsoString(data.createdAt),
+        updatedAt: toIsoString(data.updatedAt),
+      };
+    });
+    projects.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, projPath);
+  }
+
+  return {
+    profile,
+    memories,
+    conversations,
+    projects,
+    remoteMemoryIds: new Set(memories.map((m) => m.id)),
+    remoteConversationIds: new Set(conversations.map((c) => c.id)),
+    remoteProjectIds: new Set(projects.map((p) => p.id)),
+  };
+}
+
+export async function completeUserOnboarding(params: {
+  user: User;
+  preferredName: string;
+  interests: string[];
+  existingProfile: UserProfile | null;
+  currentSettings: AppSettings;
+}): Promise<{ profile: UserProfile; savedMemories: MemoryItem[] }> {
+  const uid = params.user.uid;
+  const cleanName = params.preferredName.trim().slice(0, 40);
+  const cleanInterests = params.interests
+    .map((i) => i.trim().slice(0, 48))
+    .filter((i) => i.length > 0)
+    .slice(0, 12);
+
+  const nextSettings: AppSettings = normalizeSettings({
+    ...params.currentSettings,
+    general: {
+      ...params.currentSettings.general,
+      addressMeAs: cleanName,
+    },
+  });
+
+  const userPath = `users/${uid}`;
+  const email = (params.user.email || params.existingProfile?.email || 'user@example.com').slice(
+    0,
+    254,
+  );
+  const displayName = (params.user.displayName || cleanName || '').slice(0, 80);
+
+  try {
+    if (!params.existingProfile) {
+      await setDoc(doc(db, 'users', uid), {
+        uid,
+        email,
+        displayName,
+        preferredName: cleanName,
+        interests: cleanInterests,
+        onboardingCompleted: true,
+        activeAssistant: 'jarvis',
+        settings: nextSettings,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(doc(db, 'users', uid), {
+        displayName,
+        preferredName: cleanName,
+        interests: cleanInterests,
+        onboardingCompleted: true,
+        settings: nextSettings,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      params.existingProfile ? OperationType.UPDATE : OperationType.CREATE,
+      userPath,
+    );
+  }
+
+  // Write onboarding facts into real Firestore Memory after parent /users/{uid} exists
+  const nowIso = new Date().toISOString();
+  const candidates: Array<{ id: string; content: string; category: MemoryItem['category'] }> = [];
+  if (cleanName && isSafeDurableMemory(cleanName)) {
+    candidates.push({
+      id: `mem_onboard_name_${Date.now().toString(36)}`,
+      content: `User's preferred name is ${cleanName}.`,
+      category: 'fact',
+    });
+  }
+  if (cleanInterests.length > 0) {
+    const interestsSummary = `User is interested in ${cleanInterests.join(', ')}.`.slice(0, 320);
+    if (isSafeDurableMemory(interestsSummary)) {
+      candidates.push({
+        id: `mem_onboard_int_${Date.now().toString(36)}`,
+        content: interestsSummary,
+        category: 'preference',
+      });
+    }
+  }
+
+  const savedMemories: MemoryItem[] = [];
+  for (const item of candidates) {
+    const mem: MemoryItem = {
+      id: sanitizeFirestoreId(item.id, 'mem'),
+      content: item.content,
+      category: item.category,
+      sourceAssistant: 'jarvis',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    await upsertMemoryDoc(uid, mem, true);
+    savedMemories.push(mem);
+  }
+
+  return {
+    profile: {
+      uid,
+      email,
+      displayName,
+      preferredName: cleanName,
+      interests: cleanInterests,
+      onboardingCompleted: true,
+      activeAssistant: params.existingProfile?.activeAssistant || 'jarvis',
+      settings: nextSettings,
+      createdAt: params.existingProfile?.createdAt || nowIso,
+      updatedAt: nowIso,
+    },
+    savedMemories,
+  };
+}
+
+export async function ensureUserProfileDoc(
+  user: User,
+  seedName = '',
+): Promise<UserProfile> {
+  const existing = await loadUserProfile(user.uid);
+  if (existing) return existing;
+
+  const cleanName = (seedName || user.displayName || '').trim().slice(0, 40);
+  const nextSettings = normalizeSettings({
+    ...DEFAULT_SETTINGS,
+    general: { ...DEFAULT_SETTINGS.general, addressMeAs: cleanName },
+  });
+  const email = (user.email || '').slice(0, 254);
+  const displayName = (user.displayName || cleanName || '').slice(0, 80);
+
+  const path = `users/${user.uid}`;
+  try {
+    await setDoc(doc(db, 'users', user.uid), {
+      uid: user.uid,
+      email,
+      displayName,
+      preferredName: cleanName,
+      interests: [],
+      onboardingCompleted: false,
+      activeAssistant: 'jarvis',
+      settings: nextSettings,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  const nowIso = new Date().toISOString();
+  return {
+    uid: user.uid,
+    email,
+    displayName,
+    preferredName: cleanName,
+    interests: [],
+    onboardingCompleted: false,
+    activeAssistant: 'jarvis',
+    settings: nextSettings,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+export async function syncUserPreferences(
+  uid: string,
+  settings: AppSettings,
+  activeAssistant: AssistantId,
+): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      preferredName: settings.general.addressMeAs.trim().slice(0, 40),
+      activeAssistant,
+      settings: normalizeSettings(settings),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function upsertMemoryDoc(
+  uid: string,
+  memory: MemoryItem,
+  isNew: boolean,
+): Promise<void> {
+  const id = sanitizeFirestoreId(memory.id, 'mem');
+  const path = `users/${uid}/memories/${id}`;
+  const cleanContent = memory.content.trim().slice(0, 320);
+  if (!cleanContent) return;
+
+  try {
+    if (isNew) {
+      await setDoc(doc(db, 'users', uid, 'memories', id), {
+        id,
+        ownerId: uid,
+        content: cleanContent,
+        category: memory.category,
+        sourceAssistant: memory.sourceAssistant,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(doc(db, 'users', uid, 'memories', id), {
+        content: cleanContent,
+        category: memory.category,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteMemoryDoc(uid: string, memoryId: string): Promise<void> {
+  const id = sanitizeFirestoreId(memoryId, 'mem');
+  const path = `users/${uid}/memories/${id}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'memories', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteMemoryDocsBatch(uid: string, memoryIds: string[]): Promise<void> {
+  if (memoryIds.length === 0) return;
+  const path = `users/${uid}/memories`;
+  try {
+    for (let i = 0; i < memoryIds.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const rawId of memoryIds.slice(i, i + 400)) {
+        const id = sanitizeFirestoreId(rawId, 'mem');
+        batch.delete(doc(db, 'users', uid, 'memories', id));
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function upsertConversationDoc(
+  uid: string,
+  conv: Conversation,
+  isNew: boolean,
+): Promise<void> {
+  const id = sanitizeFirestoreId(conv.id, 'conv');
+  const path = `users/${uid}/conversations/${id}`;
+  const cleanTitle = (conv.title.trim() || 'New conversation').slice(0, 120);
+  const cleanMessages = sanitizeMessagesForFirestore(conv.messages);
+  const cleanTasks = conv.tasks.slice(0, 100).map((t) => {
+    const taskObj: Record<string, unknown> = {
+      id: String(t.id || '').slice(0, 80),
+      text: String(t.text || '').slice(0, 200),
+      done: Boolean(t.done),
+    };
+    if (t.meta) taskObj.meta = String(t.meta).slice(0, 60);
+    if (t.source) taskObj.source = t.source;
+    if (t.createdAt) taskObj.createdAt = t.createdAt;
+    return taskObj;
+  });
+
+  try {
+    if (isNew) {
+      const payload: Record<string, unknown> = {
+        id,
+        ownerId: uid,
+        title: cleanTitle,
+        pinned: Boolean(conv.pinned),
+        archived: Boolean(conv.archived),
+        messages: cleanMessages,
+        tasks: cleanTasks,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (conv.projectId && VALID_ID_RE.test(conv.projectId)) {
+        payload.projectId = conv.projectId.slice(0, 128);
+      }
+      await setDoc(doc(db, 'users', uid, 'conversations', id), payload);
+    } else {
+      const payload: Record<string, unknown> = {
+        title: cleanTitle,
+        pinned: Boolean(conv.pinned),
+        archived: Boolean(conv.archived),
+        messages: cleanMessages,
+        tasks: cleanTasks,
+        updatedAt: serverTimestamp(),
+        projectId:
+          conv.projectId && VALID_ID_RE.test(conv.projectId)
+            ? conv.projectId.slice(0, 128)
+            : deleteField(),
+      };
+      await updateDoc(doc(db, 'users', uid, 'conversations', id), payload);
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteConversationDoc(uid: string, convId: string): Promise<void> {
+  const id = sanitizeFirestoreId(convId, 'conv');
+  const path = `users/${uid}/conversations/${id}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'conversations', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteConversationDocsBatch(uid: string, convIds: string[]): Promise<void> {
+  if (convIds.length === 0) return;
+  const path = `users/${uid}/conversations`;
+  try {
+    for (let i = 0; i < convIds.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const rawId of convIds.slice(i, i + 400)) {
+        const id = sanitizeFirestoreId(rawId, 'conv');
+        batch.delete(doc(db, 'users', uid, 'conversations', id));
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function upsertProjectDoc(
+  uid: string,
+  proj: Project,
+  isNew: boolean,
+): Promise<void> {
+  const id = sanitizeFirestoreId(proj.id, 'proj');
+  const path = `users/${uid}/projects/${id}`;
+  const cleanName = (proj.name.trim() || 'Project').slice(0, 80);
+  const cleanDesc = (proj.description || '').slice(0, 500);
+  const cleanStack = proj.stack
+    .map((s) => s.trim().slice(0, 40))
+    .filter(Boolean)
+    .slice(0, 16);
+  const cleanFiles = proj.files.slice(0, 150).map((f) => {
+    const fileObj: Record<string, unknown> = {
+      id: String(f.id || '').slice(0, 80),
+      name: String(f.name || '').slice(0, 120),
+      path: String(f.path || '').slice(0, 240),
+      type: f.type === 'folder' ? 'folder' : 'file',
+      updatedAt: typeof f.updatedAt === 'string' ? f.updatedAt : new Date().toISOString(),
+    };
+    if (typeof f.content === 'string') fileObj.content = f.content.slice(0, 60000);
+    if (typeof f.language === 'string') fileObj.language = f.language.slice(0, 40);
+    if (typeof f.modified === 'boolean') fileObj.modified = f.modified;
+    return fileObj;
+  });
+
+  try {
+    if (isNew) {
+      const payload: Record<string, unknown> = {
+        id,
+        ownerId: uid,
+        name: cleanName,
+        description: cleanDesc,
+        kind: proj.kind,
+        status: proj.status,
+        stack: cleanStack,
+        tileGradient: (proj.tileGradient || 'linear-gradient(160deg,#F58A4B,#C2511F)').slice(0, 140),
+        files: cleanFiles,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (proj.lastFile) payload.lastFile = proj.lastFile.slice(0, 200);
+      await setDoc(doc(db, 'users', uid, 'projects', id), payload);
+    } else {
+      await updateDoc(doc(db, 'users', uid, 'projects', id), {
+        name: cleanName,
+        description: cleanDesc,
+        kind: proj.kind,
+        status: proj.status,
+        stack: cleanStack,
+        tileGradient: (proj.tileGradient || 'linear-gradient(160deg,#F58A4B,#C2511F)').slice(0, 140),
+        lastFile: proj.lastFile ? proj.lastFile.slice(0, 200) : deleteField(),
+        files: cleanFiles,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteProjectDoc(uid: string, projectId: string): Promise<void> {
+  const id = sanitizeFirestoreId(projectId, 'proj');
+  const path = `users/${uid}/projects/${id}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'projects', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteProjectDocsBatch(uid: string, projectIds: string[]): Promise<void> {
+  if (projectIds.length === 0) return;
+  const path = `users/${uid}/projects`;
+  try {
+    for (let i = 0; i < projectIds.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const rawId of projectIds.slice(i, i + 400)) {
+        const id = sanitizeFirestoreId(rawId, 'proj');
+        batch.delete(doc(db, 'users', uid, 'projects', id));
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}

@@ -1,15 +1,33 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
   ArrowLeft,
+  Loader2,
   MessageSquare,
   PanelRight,
   Plus,
   Search,
   X,
 } from 'lucide-react';
+import { auth } from './firebase.ts';
+import {
+  completeUserOnboarding,
+  deleteConversationDocsBatch,
+  deleteMemoryDoc,
+  deleteMemoryDocsBatch,
+  deleteProjectDocsBatch,
+  ensureUserProfileDoc,
+  loadUserWorkspace,
+  syncUserPreferences,
+  upsertConversationDoc,
+  upsertMemoryDoc,
+  upsertProjectDoc,
+} from './services/firestoreService.ts';
 import { Tooltip } from './components/Tooltip.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
+import { AuthView } from './components/AuthView.tsx';
+import { OnboardingView } from './components/OnboardingView.tsx';
 import type {
   AppSettings,
   AssistantId,
@@ -20,22 +38,23 @@ import type {
   ProjectKind,
   ProjectStatus,
   ScreenId,
+  UserProfile,
 } from './types.ts';
 import { INITIAL_STATE } from './data/seedData.ts';
 import {
   buildExportSnapshot,
   clearPersistedState,
-  loadPersistedState,
   parseImportSnapshot,
-  savePersistedState,
   type PersistedState,
 } from './utils/storage.ts';
-import { resolveEffectiveTheme } from './utils/settings.ts';
+import { DEFAULT_SETTINGS, resolveEffectiveTheme } from './utils/settings.ts';
 import {
   addMemoryItem,
   deriveConversationTitle,
+  detectForgetIntent,
   extractMemoryCandidateFromMessage,
   filterConversationsByQuery,
+  findMemoriesToForget,
 } from './utils/memory.ts';
 import {
   deriveTurnSkills,
@@ -51,6 +70,11 @@ import {
   resolveAssistantDisplayName,
 } from './utils/assistant.ts';
 import { resolveHorizontalSwipeAction, shouldHideMobileFooter } from './utils/navigation.ts';
+import {
+  removeFailedAssistantTurn,
+  resolveRetryTarget,
+  type FailedRequestSnapshot,
+} from './utils/chatRetry.ts';
 import { PrimarySidebar, MobileFooterNav } from './components/PrimarySidebar.tsx';
 import { HomeView } from './components/HomeView.tsx';
 import { ProjectsHubView } from './components/ProjectsHubView.tsx';
@@ -74,18 +98,17 @@ function createEmptyConversation(): Conversation {
 }
 
 export default function App() {
-  const [store, setStore] = useState<PersistedState>(() => loadPersistedState(INITIAL_STATE));
-  const [screen, setScreen] = useState<ScreenId>(() => {
-    const loaded = loadPersistedState(INITIAL_STATE);
-    return loaded.settings.general.startupScreen || 'home';
-  });
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [workspaceLoading, setWorkspaceLoading] = useState(false);
+  const [syncNonce, setSyncNonce] = useState(0);
+
+  const [store, setStore] = useState<PersistedState>(INITIAL_STATE);
+  const [screen, setScreen] = useState<ScreenId>('home');
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [activeConversationId, setActiveConversationId] = useState<string>(
-    () => loadPersistedState(INITIAL_STATE).conversations[0]?.id || '',
-  );
-  const [activeProjectId, setActiveProjectId] = useState<string>(
-    () => loadPersistedState(INITIAL_STATE).projects[0]?.id || '',
-  );
+  const [activeConversationId, setActiveConversationId] = useState<string>('');
+  const [activeProjectId, setActiveProjectId] = useState<string>('');
   const [leftOpen, setLeftOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
   );
@@ -110,11 +133,169 @@ export default function App() {
   const storeRef = useRef(store);
   storeRef.current = store;
   const swipeStartRef = useRef<{ x: number; y: number; ignore: boolean } | null>(null);
+  const lastFailedRequestRef = useRef<FailedRequestSnapshot | null>(null);
 
-  // Persist to localStorage on every state update
+  const remoteMemoryIdsRef = useRef<Set<string>>(new Set());
+  const remoteConvIdsRef = useRef<Set<string>>(new Set());
+  const remoteProjectIdsRef = useRef<Set<string>>(new Set());
+  const syncEnabledRef = useRef(false);
+  const prevSyncSnapshotRef = useRef<PersistedState | null>(null);
+
+  // Firebase Auth Gate & Cloud Workspace Hydration
   useEffect(() => {
-    savePersistedState(store);
-  }, [store]);
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      syncEnabledRef.current = false;
+      if (!user) {
+        setFirebaseUser(null);
+        setUserProfile(null);
+        setStore(INITIAL_STATE);
+        setActiveConversationId('');
+        setActiveProjectId('');
+        remoteMemoryIdsRef.current = new Set();
+        remoteConvIdsRef.current = new Set();
+        remoteProjectIdsRef.current = new Set();
+        prevSyncSnapshotRef.current = null;
+        clearPersistedState();
+        setWorkspaceLoading(false);
+        setAuthReady(true);
+        return;
+      }
+
+      setFirebaseUser(user);
+      if (!user.emailVerified) {
+        setUserProfile(null);
+        setWorkspaceLoading(false);
+        setAuthReady(true);
+        return;
+      }
+
+      setWorkspaceLoading(true);
+      setAuthReady(true);
+      try {
+        const snap = await loadUserWorkspace(user.uid);
+        const profile = snap.profile ?? (await ensureUserProfileDoc(user));
+        setUserProfile(profile);
+
+        const hydrated: PersistedState = {
+          version: 1,
+          activeAssistant: profile.activeAssistant || 'jarvis',
+          conversations: snap.conversations,
+          memories: snap.memories,
+          projects: snap.projects,
+          settings: profile.settings,
+        };
+        remoteMemoryIdsRef.current = snap.remoteMemoryIds;
+        remoteConvIdsRef.current = snap.remoteConversationIds;
+        remoteProjectIdsRef.current = snap.remoteProjectIds;
+        prevSyncSnapshotRef.current = hydrated;
+
+        setStore(hydrated);
+        setScreen(profile.settings.general.startupScreen || 'home');
+        setActiveConversationId(snap.conversations[0]?.id || '');
+        setActiveProjectId(snap.projects[0]?.id || '');
+        syncEnabledRef.current = profile.onboardingCompleted;
+      } catch (err) {
+        setErrorBanner(
+          err instanceof Error ? err.message : 'Unable to load your workspace from cloud storage.',
+        );
+      } finally {
+        setWorkspaceLoading(false);
+      }
+    });
+
+    return () => unsubscribe();
+  }, [syncNonce]);
+
+  // Debounced Firestore Cloud Sync (skips mid-stream deltas and no-op writes)
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (
+      !syncEnabledRef.current ||
+      !uid ||
+      !firebaseUser?.emailVerified ||
+      !userProfile?.onboardingCompleted ||
+      isStreaming
+    ) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      const prev = prevSyncSnapshotRef.current;
+      const curr = storeRef.current;
+      if (!prev || prev === curr) return;
+
+      const runSync = async () => {
+        if (prev.settings !== curr.settings || prev.activeAssistant !== curr.activeAssistant) {
+          await syncUserPreferences(uid, curr.settings, curr.activeAssistant);
+        }
+
+        // Sync memories
+        const currMemIds = new Set(curr.memories.map((m) => m.id));
+        const deletedMemIds = Array.from(remoteMemoryIdsRef.current).filter(
+          (id) => !currMemIds.has(id),
+        );
+        if (deletedMemIds.length > 0) {
+          for (const id of deletedMemIds) remoteMemoryIdsRef.current.delete(id);
+          await deleteMemoryDocsBatch(uid, deletedMemIds);
+        }
+        const prevMemMap = new Map(prev.memories.map((m) => [m.id, m]));
+        for (const mem of curr.memories) {
+          const oldMem = prevMemMap.get(mem.id);
+          const isNew = !remoteMemoryIdsRef.current.has(mem.id);
+          if (isNew || oldMem !== mem) {
+            remoteMemoryIdsRef.current.add(mem.id);
+            await upsertMemoryDoc(uid, mem, isNew);
+          }
+        }
+
+        // Sync conversations
+        const currConvIds = new Set(curr.conversations.map((c) => c.id));
+        const deletedConvIds = Array.from(remoteConvIdsRef.current).filter(
+          (id) => !currConvIds.has(id),
+        );
+        if (deletedConvIds.length > 0) {
+          for (const id of deletedConvIds) remoteConvIdsRef.current.delete(id);
+          await deleteConversationDocsBatch(uid, deletedConvIds);
+        }
+        const prevConvMap = new Map(prev.conversations.map((c) => [c.id, c]));
+        for (const conv of curr.conversations) {
+          const oldConv = prevConvMap.get(conv.id);
+          const isNew = !remoteConvIdsRef.current.has(conv.id);
+          if (isNew || oldConv !== conv) {
+            remoteConvIdsRef.current.add(conv.id);
+            await upsertConversationDoc(uid, conv, isNew);
+          }
+        }
+
+        // Sync projects
+        const currProjIds = new Set(curr.projects.map((p) => p.id));
+        const deletedProjIds = Array.from(remoteProjectIdsRef.current).filter(
+          (id) => !currProjIds.has(id),
+        );
+        if (deletedProjIds.length > 0) {
+          for (const id of deletedProjIds) remoteProjectIdsRef.current.delete(id);
+          await deleteProjectDocsBatch(uid, deletedProjIds);
+        }
+        const prevProjMap = new Map(prev.projects.map((p) => [p.id, p]));
+        for (const proj of curr.projects) {
+          const oldProj = prevProjMap.get(proj.id);
+          const isNew = !remoteProjectIdsRef.current.has(proj.id);
+          if (isNew || oldProj !== proj) {
+            remoteProjectIdsRef.current.add(proj.id);
+            await upsertProjectDoc(uid, proj, isNew);
+          }
+        }
+
+        prevSyncSnapshotRef.current = curr;
+      };
+
+      runSync().catch((err) => {
+        console.error('Firestore background sync error:', err);
+      });
+    }, 1100);
+
+    return () => window.clearTimeout(timer);
+  }, [store, isStreaming, firebaseUser, userProfile]);
 
   // Listen to OS color-scheme preference
   useEffect(() => {
@@ -237,37 +418,62 @@ export default function App() {
         const data = (await resp.json()) as {
           tasks?: Array<{ text: string; meta?: string }>;
           memories?: Array<{ content: string; category: MemoryItem['category'] }>;
+          forgetTargets?: string[];
         };
         const extractedTasks = Array.isArray(data.tasks) ? data.tasks : [];
         const extractedMemories = Array.isArray(data.memories) ? data.memories : [];
-        if (extractedTasks.length === 0 && extractedMemories.length === 0) return;
+        const forgetTargets = Array.isArray(data.forgetTargets) ? data.forgetTargets : [];
+        const matchedForget =
+          forgetTargets.length > 0
+            ? findMemoriesToForget(snap.memories, forgetTargets, false)
+            : [];
+        const forgetIds = new Set(matchedForget.map((m) => m.id));
 
-        setStore((prev) => ({
-          ...prev,
-          conversations:
-            extractedTasks.length > 0
-              ? prev.conversations.map((c) =>
-                  c.id === convId
-                    ? {
-                        ...c,
-                        tasks: mergeExtractedTasks(c.tasks, extractedTasks, payload.assistantId),
-                        updatedAt: new Date().toISOString(),
-                      }
-                    : c,
-                )
-              : prev.conversations,
-          memories:
-            captureMemory && extractedMemories.length > 0
-              ? mergeExtractedMemories(prev.memories, extractedMemories, payload.assistantId)
-              : prev.memories,
-        }));
+        if (matchedForget.length > 0 && firebaseUser?.uid) {
+          for (const id of forgetIds) remoteMemoryIdsRef.current.delete(id);
+          void deleteMemoryDocsBatch(firebaseUser.uid, Array.from(forgetIds));
+        }
+
+        if (
+          extractedTasks.length === 0 &&
+          extractedMemories.length === 0 &&
+          forgetIds.size === 0
+        ) {
+          return;
+        }
+
+        setStore((prev) => {
+          const withoutForgotten =
+            forgetIds.size > 0
+              ? prev.memories.filter((m) => !forgetIds.has(m.id))
+              : prev.memories;
+          return {
+            ...prev,
+            conversations:
+              extractedTasks.length > 0
+                ? prev.conversations.map((c) =>
+                    c.id === convId
+                      ? {
+                          ...c,
+                          tasks: mergeExtractedTasks(c.tasks, extractedTasks, payload.assistantId),
+                          updatedAt: new Date().toISOString(),
+                        }
+                      : c,
+                  )
+                : prev.conversations,
+            memories:
+              captureMemory && extractedMemories.length > 0
+                ? mergeExtractedMemories(withoutForgotten, extractedMemories, payload.assistantId)
+                : withoutForgotten,
+          };
+        });
       } catch {
         // Silent fallback if offline or API not configured
       } finally {
         setAnalyzingWorkspace(false);
       }
     },
-    [],
+    [firebaseUser],
   );
 
   const streamAssistantReply = useCallback(
@@ -277,6 +483,7 @@ export default function App() {
       assistantId: AssistantId,
       via: 'typed' | 'voice',
       attachments?: ChatAttachment[],
+      options?: { preferFallback?: boolean },
     ) => {
       abortRef.current?.abort();
       const controller = new AbortController();
@@ -284,14 +491,20 @@ export default function App() {
 
       const snapshot = storeRef.current;
       const targetConv = snapshot.conversations.find((c) => c.id === convId);
-      const history = (targetConv?.messages ?? [])
+      const rawHistory = (targetConv?.messages ?? [])
         .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim())
-        .slice(-18)
-        .map((m) => ({
-          role: m.role as 'user' | 'assistant',
-          assistantId: m.assistantId,
-          content: m.content,
-        }));
+        .slice(-18);
+      const dedupedHistory =
+        rawHistory.length > 0 &&
+        rawHistory[rawHistory.length - 1].role === 'user' &&
+        rawHistory[rawHistory.length - 1].content === promptText
+          ? rawHistory.slice(0, -1)
+          : rawHistory;
+      const history = dedupedHistory.map((m) => ({
+        role: m.role as 'user' | 'assistant',
+        assistantId: m.assistantId,
+        content: m.content,
+      }));
 
       const images = (attachments ?? [])
         .filter((a) => a.kind === 'image' && typeof a.dataUrl === 'string')
@@ -332,6 +545,7 @@ export default function App() {
 
       setIsStreaming(true);
       setErrorBanner(null);
+      lastFailedRequestRef.current = null;
       let accumulated = '';
 
       try {
@@ -351,6 +565,7 @@ export default function App() {
             memories: snapshot.settings.ai.useMemoryInReplies ? snapshot.memories : [],
             useMemory: snapshot.settings.ai.useMemoryInReplies,
             webSearchEnabled: snapshot.settings.ai.webSearchEnabled,
+            preferFallback: options?.preferFallback === true,
             images,
             history,
           }),
@@ -484,6 +699,13 @@ export default function App() {
           }));
         } else {
           const msg = err instanceof Error ? err.message : 'Unable to reach assistant.';
+          lastFailedRequestRef.current = {
+            convId,
+            promptText,
+            via,
+            attachments,
+            assistantMsgId,
+          };
           setErrorBanner(msg);
           setStore((prev) => ({
             ...prev,
@@ -536,10 +758,44 @@ export default function App() {
       skillsUsed: turnSkills,
     };
 
+    const forgetIntent = trimmed ? detectForgetIntent(trimmed) : null;
+    const immediateForgetIds = new Set<string>();
+    if (forgetIntent) {
+      if (forgetIntent.isForgetAll) {
+        for (const m of store.memories) immediateForgetIds.add(m.id);
+      } else {
+        const matches = findMemoriesToForget(
+          store.memories,
+          [forgetIntent.topicQuery],
+          true,
+        );
+        for (const m of matches) immediateForgetIds.add(m.id);
+      }
+      if (immediateForgetIds.size > 0 && firebaseUser?.uid) {
+        for (const id of immediateForgetIds) remoteMemoryIdsRef.current.delete(id);
+        void deleteMemoryDocsBatch(firebaseUser.uid, Array.from(immediateForgetIds));
+      }
+    }
+
     const memCandidate =
-      store.settings.ai.memoryEnabled && trimmed
+      !forgetIntent && store.settings.ai.memoryEnabled && trimmed
         ? extractMemoryCandidateFromMessage(trimmed)
         : null;
+
+    const applyMemoryTransform = (prevMems: MemoryItem[], prevState: PersistedState) => {
+      const base =
+        immediateForgetIds.size > 0
+          ? prevMems.filter((m) => !immediateForgetIds.has(m.id))
+          : prevMems;
+      return memCandidate
+        ? addMemoryItem(
+            base,
+            memCandidate,
+            'fact',
+            resolveAllowedAssistant(prevState.activeAssistant, prevState.settings.ai.assistantAccess),
+          )
+        : base;
+    };
 
     if (!targetConvId) {
       const created = createEmptyConversation();
@@ -551,27 +807,13 @@ export default function App() {
       setStore((prev) => ({
         ...prev,
         conversations: [created, ...prev.conversations],
-        memories: memCandidate
-          ? addMemoryItem(
-              prev.memories,
-              memCandidate,
-              'fact',
-              resolveAllowedAssistant(prev.activeAssistant, prev.settings.ai.assistantAccess),
-            )
-          : prev.memories,
+        memories: applyMemoryTransform(prev.memories, prev),
       }));
       setActiveConversationId(created.id);
     } else {
       setStore((prev) => ({
         ...prev,
-        memories: memCandidate
-          ? addMemoryItem(
-              prev.memories,
-              memCandidate,
-              'fact',
-              resolveAllowedAssistant(prev.activeAssistant, prev.settings.ai.assistantAccess),
-            )
-          : prev.memories,
+        memories: applyMemoryTransform(prev.memories, prev),
         conversations: prev.conversations.map((c) =>
           c.id === targetConvId
             ? {
@@ -609,6 +851,7 @@ export default function App() {
     // Remove trailing assistant message(s) after that last user message
     const lastUserIdx = activeConv.messages.map((m) => m.id).lastIndexOf(lastUser.id);
     const trimmedMsgs = activeConv.messages.slice(0, lastUserIdx + 1);
+    setErrorBanner(null);
     setStore((prev) => ({
       ...prev,
       conversations: prev.conversations.map((c) =>
@@ -621,8 +864,45 @@ export default function App() {
         activeConv.id,
         lastUser.content || 'Describe or help with the attached image.',
         resolveAllowedAssistant(snap.activeAssistant, snap.settings.ai.assistantAccess),
-        'typed',
+        lastUser.via ?? 'typed',
         lastUser.attachments,
+      );
+    }, 0);
+  };
+
+  const handleRetryWithFallback = (failedAssistantMsgId?: string) => {
+    if (isStreaming) return;
+    const snap = storeRef.current;
+    const target = resolveRetryTarget(
+      snap.conversations,
+      activeConv?.id || '',
+      failedAssistantMsgId,
+      lastFailedRequestRef.current,
+    );
+    if (!target) return;
+
+    setErrorBanner(null);
+    setStore((prev) => ({
+      ...prev,
+      conversations: prev.conversations.map((c) =>
+        c.id === target.convId
+          ? {
+              ...c,
+              messages: removeFailedAssistantTurn(c.messages, target.assistantMsgId),
+            }
+          : c,
+      ),
+    }));
+
+    setTimeout(() => {
+      const latest = storeRef.current;
+      streamAssistantReply(
+        target.convId,
+        target.promptText,
+        resolveAllowedAssistant(latest.activeAssistant, latest.settings.ai.assistantAccess),
+        target.via,
+        target.attachments,
+        { preferFallback: true },
       );
     }, 0);
   };
@@ -896,6 +1176,74 @@ export default function App() {
       else setRightOpen(false);
     }
   };
+
+  const handleSignOut = async () => {
+    syncEnabledRef.current = false;
+    await signOut(auth);
+  };
+
+  if (!authReady || workspaceLoading) {
+    return (
+      <div
+        className="aura-stage-bg flex h-full w-full flex-col items-center justify-center gap-3"
+        style={{ color: 'var(--text-primary)' }}
+      >
+        <Loader2 size={28} className="animate-spin" style={{ color: 'var(--accent)' }} />
+        <p className="m-0 text-[14px] font-medium" style={{ color: 'var(--text-muted)' }}>
+          Loading workspace…
+        </p>
+      </div>
+    );
+  }
+
+  if (!firebaseUser || !firebaseUser.emailVerified) {
+    return (
+      <AuthView
+        unverifiedUser={firebaseUser && !firebaseUser.emailVerified ? firebaseUser : null}
+        onVerificationComplete={async () => {
+          setSyncNonce((n) => n + 1);
+        }}
+      />
+    );
+  }
+
+  if (userProfile && !userProfile.onboardingCompleted) {
+    return (
+      <OnboardingView
+        user={firebaseUser}
+        initialName={userProfile.preferredName || firebaseUser.displayName || ''}
+        initialInterests={userProfile.interests}
+        onSignOut={handleSignOut}
+        onComplete={async (preferredName, interests) => {
+          const result = await completeUserOnboarding({
+            user: firebaseUser,
+            preferredName,
+            interests,
+            existingProfile: userProfile,
+            currentSettings: store.settings,
+          });
+          for (const mem of result.savedMemories) {
+            remoteMemoryIdsRef.current.add(mem.id);
+          }
+          setUserProfile(result.profile);
+          setStore((prev) => {
+            const nextState: PersistedState = {
+              ...prev,
+              memories: [...result.savedMemories, ...prev.memories],
+              settings: result.profile.settings,
+            };
+            prevSyncSnapshotRef.current = nextState;
+            return nextState;
+          });
+          syncEnabledRef.current = true;
+        }}
+      />
+    );
+  }
+
+  const providerLabel = firebaseUser.providerData.some((p) => p.providerId === 'google.com')
+    ? 'Google'
+    : 'Email';
 
   return (
     <div
@@ -1261,15 +1609,20 @@ export default function App() {
                   ),
                 }))
               }
-              onDeleteMemory={(id) =>
+              onDeleteMemory={(id) => {
+                if (firebaseUser.uid && remoteMemoryIdsRef.current.has(id)) {
+                  remoteMemoryIdsRef.current.delete(id);
+                  void deleteMemoryDoc(firebaseUser.uid, id);
+                }
                 setStore((prev) => ({
                   ...prev,
                   memories: prev.memories.filter((m) => m.id !== id),
-                }))
-              }
+                }));
+              }}
               onSendMessage={handleSendMessage}
               onStopGeneration={() => abortRef.current?.abort()}
               onRegenerateLast={handleRegenerateLast}
+              onRetryWithFallback={handleRetryWithFallback}
               onUpdateAiSetting={(key, value) =>
                 setStore((prev) => ({
                   ...prev,
@@ -1383,8 +1736,6 @@ export default function App() {
               onInputActiveChange={setComposerInputActive}
               onSwitchAssistant={switchAssistant}
               onAppendSharedMessage={(role, text, via) => {
-                const targetId = activeConv?.id;
-                if (!targetId) return;
                 const now = new Date().toISOString();
                 const voiceSkills = deriveTurnSkills({
                   settings: storeRef.current.settings,
@@ -1393,36 +1744,47 @@ export default function App() {
                   memoryCount: storeRef.current.memories.length,
                   responseContent: text,
                 });
-                setStore((prev) => ({
-                  ...prev,
-                  conversations: prev.conversations.map((c) =>
-                    c.id === targetId
-                      ? {
-                          ...c,
-                          updatedAt: now,
-                          messages: [
-                            ...c.messages,
-                            {
-                              id: `lv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
-                              role,
-                              assistantId:
-                                role === 'assistant'
-                                  ? resolveAllowedAssistant(
-                                      prev.activeAssistant,
-                                      prev.settings.ai.assistantAccess,
-                                    )
-                                  : undefined,
-                              content: text,
-                              timestamp: now,
-                              via,
-                              status: 'done',
-                              skillsUsed: voiceSkills,
-                            },
-                          ],
-                        }
-                      : c,
-                  ),
-                }));
+                let targetId = activeConv?.id;
+                const newMsg = {
+                  id: `lv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+                  role,
+                  assistantId:
+                    role === 'assistant'
+                      ? resolveAllowedAssistant(
+                          storeRef.current.activeAssistant,
+                          storeRef.current.settings.ai.assistantAccess,
+                        )
+                      : undefined,
+                  content: text,
+                  timestamp: now,
+                  via,
+                  status: 'done' as const,
+                  skillsUsed: voiceSkills,
+                };
+                if (!targetId) {
+                  const created = createEmptyConversation();
+                  created.title = deriveConversationTitle(text) || 'Live Voice Session';
+                  created.messages = [newMsg];
+                  targetId = created.id;
+                  setStore((prev) => ({
+                    ...prev,
+                    conversations: [created, ...prev.conversations],
+                  }));
+                  setActiveConversationId(created.id);
+                } else {
+                  setStore((prev) => ({
+                    ...prev,
+                    conversations: prev.conversations.map((c) =>
+                      c.id === targetId
+                        ? {
+                            ...c,
+                            updatedAt: now,
+                            messages: [...c.messages, newMsg],
+                          }
+                        : c,
+                    ),
+                  }));
+                }
                 if (role === 'assistant' && text.trim()) {
                   const convSnap = storeRef.current.conversations.find((c) => c.id === targetId);
                   const lastUser = [...(convSnap?.messages ?? [])]
@@ -1471,6 +1833,14 @@ export default function App() {
         <SettingsView
           settings={store.settings}
           memories={store.memories}
+          userAccount={{
+            email: firebaseUser.email || '',
+            displayName: userProfile?.preferredName || firebaseUser.displayName || '',
+            photoURL: firebaseUser.photoURL,
+            interests: userProfile?.interests || [],
+            providerLabel,
+          }}
+          onSignOut={handleSignOut}
           onSaveSettings={(next: AppSettings) =>
             setStore((prev) => ({
               ...prev,
@@ -1489,14 +1859,30 @@ export default function App() {
               ),
             }))
           }
-          onDeleteMemory={(id) =>
+          onDeleteMemory={(id) => {
+            if (firebaseUser.uid && remoteMemoryIdsRef.current.has(id)) {
+              remoteMemoryIdsRef.current.delete(id);
+              void deleteMemoryDoc(firebaseUser.uid, id);
+            }
             setStore((prev) => ({
               ...prev,
               memories: prev.memories.filter((m) => m.id !== id),
-            }))
-          }
-          onClearMemories={() => setStore((prev) => ({ ...prev, memories: [] }))}
+            }));
+          }}
+          onClearMemories={() => {
+            const ids = Array.from(remoteMemoryIdsRef.current);
+            remoteMemoryIdsRef.current.clear();
+            if (firebaseUser.uid && ids.length > 0) {
+              void deleteMemoryDocsBatch(firebaseUser.uid, ids);
+            }
+            setStore((prev) => ({ ...prev, memories: [] }));
+          }}
           onClearAllHistory={() => {
+            const ids = Array.from(remoteConvIdsRef.current);
+            remoteConvIdsRef.current.clear();
+            if (firebaseUser.uid && ids.length > 0) {
+              void deleteConversationDocsBatch(firebaseUser.uid, ids);
+            }
             const fresh = createEmptyConversation();
             setStore((prev) => ({ ...prev, conversations: [fresh] }));
             setActiveConversationId(fresh.id);
@@ -1511,10 +1897,23 @@ export default function App() {
             return true;
           }}
           onResetAllData={() => {
+            const uid = firebaseUser.uid;
+            const memIds = Array.from(remoteMemoryIdsRef.current);
+            const convIds = Array.from(remoteConvIdsRef.current);
+            const projIds = Array.from(remoteProjectIdsRef.current);
+            remoteMemoryIdsRef.current.clear();
+            remoteConvIdsRef.current.clear();
+            remoteProjectIdsRef.current.clear();
+            if (uid) {
+              void deleteMemoryDocsBatch(uid, memIds);
+              void deleteConversationDocsBatch(uid, convIds);
+              void deleteProjectDocsBatch(uid, projIds);
+              void syncUserPreferences(uid, DEFAULT_SETTINGS, 'jarvis');
+            }
             clearPersistedState();
             setStore(INITIAL_STATE);
-            setActiveConversationId(INITIAL_STATE.conversations[0].id);
-            setActiveProjectId(INITIAL_STATE.projects[0].id);
+            setActiveConversationId('');
+            setActiveProjectId('');
           }}
           onOpenBrand={() => setScreen('brand')}
           onClose={() => setSettingsOpen(false)}

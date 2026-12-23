@@ -631,3 +631,117 @@ test('custom assistant naming and single-assistant access mode normalize and enf
   assert.ok(!singlePrompt.includes('Nova'));
 });
 
+import { removeFailedAssistantTurn, resolveRetryTarget } from '../chatRetry.ts';
+
+test('chatRetry resolves exact failed user prompt and cleans up failed assistant turn', () => {
+  const convs: Conversation[] = [
+    {
+      id: 'c_retry',
+      title: 'Retry Test',
+      pinned: false,
+      archived: false,
+      createdAt: '2026-05-10T10:00:00.000Z',
+      updatedAt: '2026-05-10T10:00:00.000Z',
+      messages: [
+        {
+          id: 'u1',
+          role: 'user',
+          content: 'Explain serverless failover',
+          timestamp: '2026-05-10T10:00:00.000Z',
+          via: 'typed',
+          status: 'done',
+        },
+        {
+          id: 'a1',
+          role: 'assistant',
+          assistantId: 'jarvis',
+          content: '',
+          timestamp: '2026-05-10T10:00:05.000Z',
+          via: 'typed',
+          status: 'error',
+          error: 'Rate limit reached across keys.',
+        },
+      ],
+      tasks: [],
+    },
+  ];
+
+  const byId = resolveRetryTarget(convs, 'c_retry', 'a1');
+  assert.equal(byId?.convId, 'c_retry');
+  assert.equal(byId?.promptText, 'Explain serverless failover');
+  assert.equal(byId?.assistantMsgId, 'a1');
+
+  const fromBanner = resolveRetryTarget(convs, 'c_retry');
+  assert.equal(fromBanner?.promptText, 'Explain serverless failover');
+  assert.equal(fromBanner?.assistantMsgId, 'a1');
+
+  const cleaned = removeFailedAssistantTurn(convs[0].messages, 'a1');
+  assert.equal(cleaned.length, 1);
+  assert.equal(cleaned[0].id, 'u1');
+});
+
+import { INITIAL_STATE, SEED_CONVERSATIONS, SEED_MEMORIES, SEED_PROJECTS } from '../../data/seedData.ts';
+import { detectForgetIntent, findMemoriesToForget, isSafeDurableMemory } from '../memory.ts';
+
+test('workspace starts clean without mock seed projects, chats, or memories', () => {
+  assert.equal(SEED_MEMORIES.length, 0);
+  assert.equal(SEED_PROJECTS.length, 0);
+  assert.equal(SEED_CONVERSATIONS.length, 0);
+  assert.equal(INITIAL_STATE.projects.length, 0);
+  assert.equal(INITIAL_STATE.conversations.length, 0);
+  assert.equal(INITIAL_STATE.memories.length, 0);
+  assert.equal(DEFAULT_SETTINGS.general.addressMeAs, '');
+});
+
+test('Claude-style memory guard blocks sensitive PII and handles ye bhool jao forget requests', () => {
+  assert.equal(isSafeDurableMemory('User React ko pasand karta hai'), true);
+  assert.equal(isSafeDurableMemory('My password is secret123'), false);
+  assert.equal(isSafeDurableMemory('CNIC: 42101-1234567-1'), false);
+  assert.equal(isSafeDurableMemory('Bank account PK36SCBL0000001123456702'), false);
+  assert.equal(isSafeDurableMemory('Card 4532 1234 5678 9010'), false);
+
+  const mems = [
+    {
+      id: 'm1',
+      content: 'User React ko pasand karta hai.',
+      category: 'preference' as const,
+      sourceAssistant: 'jarvis' as const,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+    {
+      id: 'm2',
+      content: 'User is interested in Python.',
+      category: 'fact' as const,
+      sourceAssistant: 'hania' as const,
+      createdAt: '2026-01-02T00:00:00.000Z',
+      updatedAt: '2026-01-02T00:00:00.000Z',
+    },
+  ];
+
+  const genericForget = detectForgetIntent('ye bhool jao');
+  assert.equal(genericForget?.isForgetAll, false);
+  assert.equal(findMemoriesToForget(mems, [genericForget?.topicQuery || ''], true)[0].id, 'm1');
+
+  const topicForget = detectForgetIntent('React bhool jao');
+  const matched = findMemoriesToForget(mems, [topicForget?.topicQuery || ''], false);
+  assert.equal(matched.length, 1);
+  assert.equal(matched[0].id, 'm1');
+
+  const allForget = detectForgetIntent('sab kuch bhool jao');
+  assert.equal(allForget?.isForgetAll, true);
+
+  const prompt = buildAssistantSystemInstruction({
+    assistantId: 'jarvis',
+    addressMeAs: 'Zain',
+    responseStyle: 'direct',
+    replyLanguage: 'Match my language',
+    memories: mems,
+    useMemory: true,
+  });
+  assert.match(prompt, /meri memory ke mutabiq/i);
+  assert.match(prompt, /ye bhool jao/i);
+  assert.match(prompt, /tumhein mere bare mein kya yaad hai/i);
+});
+
+

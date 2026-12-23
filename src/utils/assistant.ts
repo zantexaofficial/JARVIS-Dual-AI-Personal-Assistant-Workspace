@@ -138,12 +138,28 @@ export function buildAssistantSystemInstruction(options: {
   const singleMode =
     options.assistantAccess === 'jarvis-only' || options.assistantAccess === 'hania-only';
 
+  const trimmedAddress = options.addressMeAs.trim();
+  const addressLine = trimmedAddress
+    ? `User's name: "${trimmedAddress}". Use it naturally only when helpful, without repeating it every turn.`
+    : 'If the user name is present in memory, use it naturally; otherwise address the user politely without inventing nicknames.';
+
   const styleLine =
     options.responseStyle === 'detailed'
       ? 'Provide thorough, well-structured answers with examples when helpful.'
       : options.responseStyle === 'friendly'
-        ? 'Keep your tone encouraging, approachable, and conversational.'
-        : 'Be direct, crisp, and practical. Lead with the answer and avoid filler.';
+        ? 'Keep your tone friendly, concise, and approachable—never flatter or use empty praise.'
+        : 'Be direct, friendly, concise, and practical. Lead with the answer and never flatter or use sycophancy.';
+
+  const memoryRules = options.useMemory
+    ? [
+        'MEMORY USAGE & PRIVACY RULES (STRICT):',
+        '- Use saved memory ONLY when a stored fact genuinely improves the specific answer; answer general questions cleanly without pulling in memory.',
+        '- NEVER mention or reference your memory system (never say "Aap ne bataya tha", "meri memory ke mutabiq", "as you told me earlier", or "I remember") unless the user directly asks what you remember. Just use the context seamlessly.',
+        '- Never raise sensitive or personal difficulties unless the user brings them up first.',
+        '- If the user asks what you remember ("tumhein mere bare mein kya yaad hai" / "what do you remember about me"), list the exact saved memory facts below clearly, honestly, and concisely (or say honestly that nothing is saved yet if the list is empty).',
+        '- If the user asks you to forget something ("ye bhool jao" / "forget ..."), acknowledge concisely and honestly that it is removed.',
+      ].join('\n')
+    : 'Memory injection is currently disabled for replies; rely only on the active conversation.';
 
   const parts: string[] = [
     `You are ${activeName}, a ${profile.roleLabel.toLowerCase()}.`,
@@ -151,11 +167,12 @@ export function buildAssistantSystemInstruction(options: {
     singleMode
       ? `You are the user's dedicated personal AI assistant in this workspace with continuous conversation history, project context, and long-term memory.`
       : `You operate inside a unified dual-assistant workspace alongside ${partnerName}. Both you and ${partnerName} share the exact same intelligence, conversation history, project context, and long-term memory. If the user previously spoke with ${partnerName}, treat that history as continuous shared context.`,
-    `Address the user as "${options.addressMeAs.trim() || 'Boss'}" naturally without overdoing it.`,
-    `Style: ${styleLine}`,
+    addressLine,
+    `Tone & Style: ${styleLine} Never compliment or flatter the user unnecessarily.`,
     options.replyLanguage === 'Match my language'
-      ? 'Language: Mirror whichever language the user writes or speaks (English, Urdu, or Roman Urdu).'
+      ? 'Language: Mirror whichever language the user writes or speaks (Roman Urdu, Urdu, or English).'
       : `Language: Reply primarily in ${options.replyLanguage}.`,
+    memoryRules,
   ];
 
   if (options.liveVoice) {
@@ -167,7 +184,11 @@ export function buildAssistantSystemInstruction(options: {
   }
 
   const memBlock = formatMemoryBlock(options.memories, options.useMemory);
-  if (memBlock) parts.push(memBlock);
+  if (memBlock) {
+    parts.push(memBlock);
+  } else if (options.useMemory) {
+    parts.push('Shared long-term memory currently has 0 saved items.');
+  }
 
   return parts.join('\n\n');
 }

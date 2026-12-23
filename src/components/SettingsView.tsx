@@ -6,6 +6,7 @@ import {
   Download,
   Info,
   Keyboard,
+  LogOut,
   Mic,
   Plus,
   Search,
@@ -38,6 +39,14 @@ import { ConfirmModal } from './ConfirmModal.tsx';
 interface SettingsViewProps {
   settings: AppSettings;
   memories: MemoryItem[];
+  userAccount?: {
+    email: string;
+    displayName: string;
+    photoURL?: string | null;
+    interests: string[];
+    providerLabel: string;
+  };
+  onSignOut?: () => Promise<void> | void;
   onSaveSettings: (next: AppSettings) => void;
   onAddMemory: (content: string, category: MemoryItem['category']) => void;
   onDeleteMemory: (id: string) => void;
@@ -124,6 +133,8 @@ const FieldRow: React.FC<{
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   memories,
+  userAccount,
+  onSignOut,
   onSaveSettings,
   onAddMemory,
   onDeleteMemory,
@@ -371,8 +382,54 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div>
                   <h1 className="m-0 text-[22px] font-bold tracking-[-0.02em]">General</h1>
                   <p className="mt-1 mb-5 text-[13.5px]" style={{ color: 'var(--text-muted)' }}>
-                    Your profile, language, and daily workflow preferences.
+                    Your cloud account, profile, language, and daily workflow preferences.
                   </p>
+
+                  {userAccount && (
+                    <div
+                      className="mb-5 flex flex-col gap-3 rounded-xl border p-4 sm:flex-row sm:items-center sm:justify-between"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        borderColor: 'var(--border-main)',
+                      }}
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-[14.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                          {userAccount.displayName || draft.general.addressMeAs || userAccount.email}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
+                          <span className="truncate">{userAccount.email}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{userAccount.providerLabel}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>Cloud synced</span>
+                        </div>
+                        {userAccount.interests.length > 0 && (
+                          <div className="mt-1.5 text-[12px]" style={{ color: 'var(--text-faint)' }}>
+                            Interests: {userAccount.interests.join(', ')}
+                          </div>
+                        )}
+                      </div>
+                      {onSignOut && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            void onSignOut();
+                          }}
+                          className="jv-hover jv-focus flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-semibold whitespace-nowrap"
+                          style={{
+                            backgroundColor: 'var(--bg-card-solid)',
+                            borderColor: 'var(--border-input)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          <LogOut size={14} />
+                          <span>Sign out</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   <FieldRow
                     label="Your display name"
@@ -1205,7 +1262,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                   <FieldRow
                     label="Reset workspace"
-                    desc="Restore starter conversations, projects, and default preferences."
+                    desc="Clear all conversations, projects, memory, and restore default preferences."
                   >
                     <button
                       type="button"
@@ -1224,7 +1281,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div className="mt-6 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px]" style={{ color: 'var(--text-faint)' }}>
                     <span>{assistantSummaryNames}</span>
                     <span aria-hidden="true">·</span>
-                    <span>Stored locally in this browser</span>
+                    <span>Synced with Firebase Firestore</span>
                   </div>
                 </div>
               )}
@@ -1289,7 +1346,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             ? `All saved memories used by ${assistantSummaryNames} will be permanently deleted.`
             : confirmKind === 'history'
               ? 'Every conversation thread will be cleared. Your projects and settings remain intact.'
-              : 'All projects, conversations, memories, and custom settings will be reset to starter defaults.'
+              : 'All projects, conversations, memories, and custom settings will be cleared and reset to defaults.'
         }
         confirmLabel="Confirm"
         onCancel={() => setConfirmKind(null)}
