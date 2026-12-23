@@ -21,6 +21,7 @@ import { HologramCanvas } from './HologramCanvas.tsx';
 
 interface LiveVoiceViewProps {
   activeAssistant: AssistantId;
+  effectiveTheme?: 'light' | 'dark';
   memories: MemoryItem[];
   sharedMessages: ChatMessage[];
   settings: AppSettings;
@@ -82,6 +83,7 @@ function base64ToArrayBuffer(base64: string): ArrayBuffer {
 
 export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
   activeAssistant,
+  effectiveTheme = 'dark',
   memories,
   sharedMessages,
   settings,
@@ -401,7 +403,6 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
     setErrorMsg(null);
     setConn('connecting');
     setMode('listening');
-    setChatOpen(true);
 
     // Unlock output Web Audio context synchronously during click gesture
     ensureOutputAudioReady();
@@ -678,8 +679,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
     speaking: previewPlaying ? 'VOICE ACTIVE' : 'SPEAKING',
   };
 
-  const lastUser = [...items].reverse().find((m) => m.role === 'user');
-  const lastAssistant = [...items].reverse().find((m) => m.role === 'assistant');
+  const isDark = effectiveTheme === 'dark';
 
   let capMain = `Talk to ${assistantDisplayName}`;
   let capSub = 'Tap Start live voice to speak hands-free, or test hologram visualization.';
@@ -687,34 +687,42 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
     capMain = `${assistantDisplayName} vocal waveform active`;
     capSub = 'Real-time frequency and time-domain modulation driving the 3D hologram.';
   } else if (conn === 'connecting') {
-    capMain = `Waking up ${assistantDisplayName}…`;
+    capMain = `Connecting to ${assistantDisplayName}…`;
     capSub = 'Opening a live audio session.';
   } else if (conn === 'error') {
     capMain = 'Voice session interrupted';
     capSub = errorMsg || 'Check microphone permission and try again.';
   } else if (orbState === 'thinking') {
     capMain = 'Thinking…';
-    capSub = lastUser?.text || '';
+    capSub = 'Processing your request…';
   } else if (orbState === 'speaking') {
-    capMain = lastAssistant?.text || `${assistantDisplayName} is speaking…`;
-    capSub = lastUser?.text || '';
+    capMain = `${assistantDisplayName} is speaking…`;
+    capSub = 'Listen on the 3D hologram or open transcript to view chat.';
   } else if (conn === 'live' && muted && mode === 'listening') {
     capMain = 'Your mic is muted';
     capSub = 'Unmute to speak, or type in the conversation drawer.';
   } else if (conn === 'live' && mode === 'listening') {
-    capMain = `Listening, ${settings.general.addressMeAs || 'Boss'}.`;
-    capSub = 'Your voice spectrum modulates the hologram live as you speak.';
+    capMain = `Listening to you…`;
+    capSub = 'Speak naturally, or tap transcript to view chat.';
   }
 
   return (
     <div
-      className="relative flex min-h-0 flex-1 overflow-hidden text-[#FFF3DC]"
-      style={{ backgroundColor: isHania ? '#060305' : '#030202' }}
+      className={`relative flex min-h-0 flex-1 overflow-hidden ${
+        isDark ? 'text-[#FFF3DC]' : 'text-[var(--text-primary)]'
+      }`}
+      style={{
+        backgroundColor: isDark
+          ? isHania
+            ? '#060305'
+            : '#030202'
+          : 'var(--bg-editor)',
+      }}
     >
-      {/* Obsidian Hologram Main Stage */}
+      {/* Hologram Main Stage */}
       <main
         className={`${
-          isHania ? 'lv-stage-bg-hania' : 'lv-stage-bg'
+          isDark ? (isHania ? 'lv-stage-bg-hania' : 'lv-stage-bg') : 'lv-stage-bg-light'
         } relative flex min-w-0 flex-1 flex-col items-center justify-center overflow-hidden pb-24 sm:pb-28`}
       >
         {/* Realistic Golden/Rose-Gold HUD Volumetric Hologram */}
@@ -732,7 +740,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
           />
         </div>
 
-        {/* Clean Unboxed Status & Captions */}
+        {/* Clean Status & Captions */}
         <div className="mt-1 flex min-h-[76px] max-w-[540px] flex-col items-center gap-1.5 px-6 text-center">
           <div
             className="inline-flex items-center gap-2 text-[11px] font-bold tracking-[0.26em]"
@@ -755,16 +763,24 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
             />
             {stateLabels[orbState]}
           </div>
-          <div className="text-[18px] leading-snug font-semibold text-[#FFF4DF] sm:text-[20px]">
+          <div
+            className={`text-[18px] leading-snug font-semibold sm:text-[20px] ${
+              isDark ? 'text-[#FFF4DF]' : 'text-[var(--text-primary)]'
+            }`}
+          >
             {capMain}
           </div>
-          <div className="max-w-[460px] text-[13px] font-medium text-[#A89378]">
+          <div
+            className={`max-w-[460px] text-[13px] font-medium ${
+              isDark ? 'text-[#A89378]' : 'text-[var(--text-muted)]'
+            }`}
+          >
             {capSub}
           </div>
         </div>
 
         {/* Bottom Dock */}
-        <div className="absolute right-0 bottom-[68px] left-0 flex items-center justify-center gap-3 px-4 md:bottom-6">
+        <div className="absolute right-0 bottom-[68px] left-0 flex items-center justify-center gap-3 px-4 lg:bottom-6">
           {(conn === 'idle' || conn === 'error') && (
             <>
               <button
@@ -793,9 +809,12 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
                     ? isHania
                       ? 'rgba(255, 143, 177, 0.2)'
                       : 'rgba(255, 193, 69, 0.2)'
-                    : 'rgba(255, 255, 255, 0.06)',
-                  borderColor: previewPlaying ? accentGold : accentBorder,
-                  color: previewPlaying ? accentGold : '#FFF3DC',
+                    : isDark
+                      ? 'rgba(255, 255, 255, 0.06)'
+                      : 'var(--bg-card-solid)',
+                  borderColor: previewPlaying ? accentGold : isDark ? accentBorder : 'var(--border-card)',
+                  color: previewPlaying ? accentGold : isDark ? '#FFF3DC' : 'var(--text-primary)',
+                  boxShadow: isDark ? 'none' : 'var(--shadow-card)',
                 }}
               >
                 <AudioLines size={20} />
@@ -807,10 +826,12 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
             <button
               type="button"
               disabled
-              className="flex h-13 items-center gap-3 rounded-full border px-8 text-[14.5px] font-extrabold text-[#FFF3DC]"
+              className={`flex h-13 items-center gap-3 rounded-full border px-8 text-[14.5px] font-extrabold ${
+                isDark ? 'text-[#FFF3DC]' : 'text-[var(--text-primary)]'
+              }`}
               style={{
-                backgroundColor: 'rgba(255,255,255,0.06)',
-                borderColor: accentBorder,
+                backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : 'var(--bg-card-solid)',
+                borderColor: isDark ? accentBorder : 'var(--border-card)',
               }}
             >
               Connecting to live voice…
@@ -826,9 +847,14 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
                 aria-pressed={muted}
                 className="jv-focus flex h-[52px] w-[52px] items-center justify-center rounded-full border"
                 style={{
-                  backgroundColor: muted ? 'rgba(217,58,47,0.22)' : 'rgba(255,255,255,0.07)',
-                  borderColor: muted ? '#D93A2F' : accentBorder,
-                  color: muted ? '#FF8F86' : '#FFF3DC',
+                  backgroundColor: muted
+                    ? 'rgba(217,58,47,0.22)'
+                    : isDark
+                      ? 'rgba(255,255,255,0.07)'
+                      : 'var(--bg-card-solid)',
+                  borderColor: muted ? '#D93A2F' : isDark ? accentBorder : 'var(--border-card)',
+                  color: muted ? '#FF8F86' : isDark ? '#FFF3DC' : 'var(--text-primary)',
+                  boxShadow: isDark ? 'none' : 'var(--shadow-card)',
                 }}
               >
                 {muted ? <MicOff size={21} /> : <Mic size={21} />}
@@ -846,9 +872,10 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
                 aria-pressed={speakerOn}
                 className="jv-focus flex h-[52px] w-[52px] items-center justify-center rounded-full border"
                 style={{
-                  backgroundColor: 'rgba(255,255,255,0.07)',
-                  borderColor: accentBorder,
-                  color: '#FFF3DC',
+                  backgroundColor: isDark ? 'rgba(255,255,255,0.07)' : 'var(--bg-card-solid)',
+                  borderColor: isDark ? accentBorder : 'var(--border-card)',
+                  color: isDark ? '#FFF3DC' : 'var(--text-primary)',
+                  boxShadow: isDark ? 'none' : 'var(--shadow-card)',
                 }}
               >
                 {speakerOn ? <Volume2 size={21} /> : <VolumeX size={21} />}
@@ -860,9 +887,14 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
                 aria-label="Toggle conversation"
                 className="jv-focus flex h-[52px] w-[52px] items-center justify-center rounded-full border"
                 style={{
-                  backgroundColor: chatOpen ? 'rgba(255,193,69,0.2)' : 'rgba(255,255,255,0.07)',
-                  borderColor: chatOpen ? accentGold : accentBorder,
-                  color: '#FFF3DC',
+                  backgroundColor: chatOpen
+                    ? 'rgba(255,193,69,0.2)'
+                    : isDark
+                      ? 'rgba(255,255,255,0.07)'
+                      : 'var(--bg-card-solid)',
+                  borderColor: chatOpen ? accentGold : isDark ? accentBorder : 'var(--border-card)',
+                  color: isDark ? '#FFF3DC' : 'var(--text-primary)',
+                  boxShadow: isDark ? 'none' : 'var(--shadow-card)',
                 }}
               >
                 <MessageSquare size={21} />
@@ -891,18 +923,25 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
           aria-label="Conversation"
           className="fixed inset-y-0 right-0 z-40 flex w-full max-w-[380px] shrink-0 flex-col overflow-hidden rounded-l-[28px] border-y border-l sm:static sm:z-auto sm:my-2 sm:mr-2 sm:rounded-[22px] sm:border"
           style={{
-            backgroundColor: isHania ? '#0B0609' : '#090705',
-            borderColor: '#261A10',
+            backgroundColor: isDark ? (isHania ? '#0B0609' : '#090705') : 'var(--bg-card-solid)',
+            borderColor: isDark ? '#261A10' : 'var(--border-card)',
+            boxShadow: isDark ? '0 12px 36px rgba(0,0,0,0.6)' : 'var(--shadow-panel)',
           }}
         >
           <div
             className="flex h-[52px] shrink-0 items-center justify-between border-b px-4"
-            style={{ borderColor: '#261A10' }}
+            style={{ borderColor: isDark ? '#261A10' : 'var(--border-soft)' }}
           >
             <div className="flex items-center gap-2.5">
-              <span className="text-[14px] font-extrabold text-[#FFF3DC]">Conversation</span>
+              <span
+                className={`text-[14px] font-extrabold ${
+                  isDark ? 'text-[#FFF3DC]' : 'text-[var(--text-primary)]'
+                }`}
+              >
+                Conversation
+              </span>
               {conn === 'live' && (
-                <span className="flex items-center gap-1.5 text-[11px] font-extrabold text-[#6FE3A5]">
+                <span className="flex items-center gap-1.5 text-[11px] font-extrabold text-[#4CD08A]">
                   <span className="pulse-soft h-1.5 w-1.5 rounded-full bg-[#4CD08A]" />
                   Live
                 </span>
@@ -912,7 +951,9 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
               type="button"
               onClick={() => setChatOpen(false)}
               aria-label="Close conversation panel"
-              className="jv-focus flex h-8 w-8 items-center justify-center rounded-lg border-0 bg-transparent text-[#FFF3DC] hover:bg-white/10"
+              className={`jv-focus flex h-8 w-8 items-center justify-center rounded-lg border-0 bg-transparent ${
+                isDark ? 'text-[#FFF3DC] hover:bg-white/10' : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)]'
+              }`}
             >
               <X size={15} />
             </button>
@@ -924,21 +965,39 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
                 return (
                   <div
                     key={item.id}
-                    className="flex items-center gap-2.5 text-[11.5px] font-bold text-[#A89378]"
+                    className={`flex items-center gap-2.5 text-[11.5px] font-bold ${
+                      isDark ? 'text-[#A89378]' : 'text-[var(--text-muted)]'
+                    }`}
                   >
-                    <span className="h-px flex-1 bg-[#261A10]" />
+                    <span
+                      className="h-px flex-1"
+                      style={{ backgroundColor: isDark ? '#261A10' : 'var(--border-soft)' }}
+                    />
                     {item.text}
-                    <span className="h-px flex-1 bg-[#261A10]" />
+                    <span
+                      className="h-px flex-1"
+                      style={{ backgroundColor: isDark ? '#261A10' : 'var(--border-soft)' }}
+                    />
                   </div>
                 );
               }
               if (item.role === 'user') {
                 return (
                   <div key={item.id} className="ml-auto max-w-[86%]">
-                    <div className="rounded-[16px_16px_4px_16px] border border-[#4D3014] bg-[#221509] px-3.5 py-2.5 text-[13.5px] leading-relaxed font-semibold text-[#FFF3DC]">
+                    <div
+                      className={`rounded-[16px_16px_4px_16px] border px-3.5 py-2.5 text-[13.5px] leading-relaxed font-semibold ${
+                        isDark
+                          ? 'border-[#4D3014] bg-[#221509] text-[#FFF3DC]'
+                          : 'border-[var(--border-soft)] bg-[var(--bg-active)] text-[var(--text-primary)]'
+                      }`}
+                    >
                       {item.text}
                     </div>
-                    <div className="mt-1 flex items-center justify-end gap-1 text-[11px] font-bold text-[#A89378]">
+                    <div
+                      className={`mt-1 flex items-center justify-end gap-1 text-[11px] font-bold ${
+                        isDark ? 'text-[#A89378]' : 'text-[var(--text-muted)]'
+                      }`}
+                    >
                       {item.via === 'typed' ? <Keyboard size={11} /> : <Mic size={11} />}
                       {item.via === 'typed' ? 'Typed' : 'Voice'}
                     </div>
@@ -951,10 +1010,18 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
                     <MiniOrbDot assistant={item.assistantId ?? activeAssistant} size={22} />
                   </div>
                   <div className="max-w-[86%]">
-                    <div className="text-[13.5px] leading-relaxed font-medium text-[#F5E6D6]">
+                    <div
+                      className={`text-[13.5px] leading-relaxed font-medium ${
+                        isDark ? 'text-[#F5E6D6]' : 'text-[var(--text-primary)]'
+                      }`}
+                    >
                       {item.text || '…'}
                     </div>
-                    <div className="mt-1 flex items-center gap-1 text-[11px] font-bold text-[#A89378]">
+                    <div
+                      className={`mt-1 flex items-center gap-1 text-[11px] font-bold ${
+                        isDark ? 'text-[#A89378]' : 'text-[var(--text-muted)]'
+                      }`}
+                    >
                       <Mic size={11} /> Voice ·{' '}
                       {resolveAssistantDisplayName(item.assistantId ?? activeAssistant, settings)}
                     </div>
@@ -965,8 +1032,12 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
             <div ref={transcriptEndRef} />
           </div>
 
-          <div className="shrink-0 p-3.5 pt-1 pb-[calc(64px+env(safe-area-inset-bottom))] md:pb-3.5">
-            <div className="px-1 pb-2 text-[11.5px] font-semibold text-[#A89378]">
+          <div className="shrink-0 p-3.5 pt-1 pb-[calc(64px+env(safe-area-inset-bottom))] lg:pb-3.5">
+            <div
+              className={`px-1 pb-2 text-[11.5px] font-semibold ${
+                isDark ? 'text-[#A89378]' : 'text-[var(--text-muted)]'
+              }`}
+            >
               Speak or type. Replies speak aloud on the hologram.
             </div>
             <form
@@ -974,7 +1045,11 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
                 e.preventDefault();
                 void handleSendText();
               }}
-              className="flex items-center gap-2 rounded-[18px] border-[1.5px] border-[#3F2914] bg-[#140E08] py-2 pr-2 pl-3.5"
+              className={`flex items-center gap-2 rounded-[18px] border-[1.5px] py-2 pr-2 pl-3.5 ${
+                isDark
+                  ? 'border-[#3F2914] bg-[#140E08]'
+                  : 'border-[var(--border-card)] bg-[var(--bg-card)]'
+              }`}
             >
               <input
                 value={draft}
@@ -982,7 +1057,9 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
                 onFocus={() => setTranscriptFocused(true)}
                 onBlur={() => setTranscriptFocused(false)}
                 placeholder={`Ask ${assistantDisplayName}`}
-                className="h-8 min-w-0 flex-1 border-0 bg-transparent text-[13.5px] text-[#FFF3DC] outline-none"
+                className={`h-8 min-w-0 flex-1 border-0 bg-transparent text-[13.5px] outline-none ${
+                  isDark ? 'text-[#FFF3DC]' : 'text-[var(--text-primary)]'
+                }`}
               />
               <button
                 type="submit"

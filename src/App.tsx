@@ -716,7 +716,7 @@ export default function App() {
     setStore((prev) => ({ ...prev, projects: [project, ...prev.projects] }));
   };
 
-  const isVoiceDark = screen === 'live-voice';
+  const isVoiceDark = screen === 'live-voice' && effectiveTheme === 'dark';
   const showRightToggle = screen === 'home' || screen === 'ide';
 
   const handleToggleTheme = () => {
@@ -769,7 +769,7 @@ export default function App() {
   const hasRightCapsuleAction = showRightToggle || screen === 'live-voice';
   const quickSearchResults = filterConversationsByQuery(store.conversations, quickSearchQuery);
 
-  const isDarkUi = isVoiceDark || effectiveTheme === 'dark';
+  const isDarkUi = effectiveTheme === 'dark';
   const topButtonBg = isVoiceDark
     ? 'rgba(255,255,255,0.09)'
     : isDarkUi
@@ -1003,7 +1003,7 @@ export default function App() {
               aria-label="Open sidebar"
               title="Open sidebar (Ctrl+B)"
               className={`jv-press jv-focus flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full border-0 transition-all md:h-9 md:w-9 ${
-                leftOpen ? 'md:hidden' : ''
+                leftOpen ? 'lg:hidden' : ''
               }`}
               style={{
                 backgroundColor: topButtonBg,
@@ -1362,6 +1362,7 @@ export default function App() {
           {screen === 'live-voice' && (
             <LiveVoiceView
               activeAssistant={effectiveAssistant}
+              effectiveTheme={effectiveTheme}
               memories={store.memories}
               sharedMessages={activeConv?.messages ?? []}
               settings={store.settings}
@@ -1444,6 +1445,7 @@ export default function App() {
         screen={screen}
         settingsOpen={settingsOpen}
         activeAssistant={effectiveAssistant}
+        effectiveTheme={effectiveTheme}
         hidden={hideMobileFooter}
         onSelectScreen={handleSelectScreen}
         onOpenSettings={() => {

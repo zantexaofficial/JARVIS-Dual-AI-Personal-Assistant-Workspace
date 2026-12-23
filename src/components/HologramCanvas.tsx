@@ -1,12 +1,7 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
+import * as THREE from 'three';
 import type { AssistantId } from '../types.ts';
-import {
-  generateFibonacciSpherePoints,
-  generateHologramShards,
-  mergeSpectrumWithWaveform,
-  projectPoint3D,
-  type HologramState,
-} from '../utils/hologram.ts';
+import type { HologramState } from '../utils/hologram.ts';
 
 interface HologramCanvasProps {
   assistant: AssistantId;
@@ -20,41 +15,27 @@ interface HologramCanvasProps {
   onClick?: () => void;
 }
 
-interface FloatingSpark {
-  angle: number;
-  radius: number;
-  yOffset: number;
-  speed: number;
-  size: number;
-  phase: number;
-}
-
-function readAnalyserPeak(
-  analyser: AnalyserNode | null,
-  freqOut: Uint8Array<ArrayBuffer>,
-  timeOut: Uint8Array<ArrayBuffer>,
-): { hasSignal: boolean; level: number } {
-  if (!analyser) return { hasSignal: false, level: 0 };
-  const bins = Math.min(analyser.frequencyBinCount, freqOut.length);
-  analyser.getByteFrequencyData(freqOut);
-  analyser.getByteTimeDomainData(timeOut);
-
-  let freqMax = 0;
-  for (let i = 0; i < bins; i++) {
-    if (freqOut[i] > freqMax) freqMax = freqOut[i];
+function createGlowTexture(innerColor: string, midColor: string, outerColor: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const gradient = ctx.createRadialGradient(64, 64, 4, 64, 64, 64);
+    gradient.addColorStop(0, innerColor);
+    gradient.addColorStop(0.25, midColor);
+    gradient.addColorStop(0.55, outerColor);
+    gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, 128, 128);
   }
-  let tdDev = 0;
-  for (let i = 0; i < timeOut.length; i++) {
-    const d = Math.abs(timeOut[i] - 128);
-    if (d > tdDev) tdDev = d;
-  }
-  const level = Math.max(freqMax / 255, tdDev / 128);
-  return { hasSignal: freqMax > 3 || tdDev > 2, level };
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.needsUpdate = true;
+  return texture;
 }
 
 export const HologramCanvas: React.FC<HologramCanvasProps> = ({
   assistant,
-  assistantLabel,
   state,
   micLevel,
   muted = false,
@@ -63,519 +44,513 @@ export const HologramCanvas: React.FC<HologramCanvasProps> = ({
   pulseNonce = 0,
   onClick,
 }) => {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const stateRef = useRef(state);
-  const assistantRef = useRef(assistant);
-  const micRef = useRef(micLevel);
-  const mutedRef = useRef(muted);
-  const pulseRef = useRef(0);
+  const containerRef = useRef<HTMLDivElement | null>(null);
 
+  // Keep latest props in refs for animation loop
+  const stateRef = useRef(state);
   stateRef.current = state;
-  assistantRef.current = assistant;
-  micRef.current = micLevel;
+  const micLevelRef = useRef(micLevel);
+  micLevelRef.current = micLevel;
+  const mutedRef = useRef(muted);
   mutedRef.current = muted;
+  const assistantRef = useRef(assistant);
+  assistantRef.current = assistant;
+  const pulseNonceRef = useRef(pulseNonce);
+  pulseNonceRef.current = pulseNonce;
+
+  const clickBurstRef = useRef(0);
 
   useEffect(() => {
     if (pulseNonce > 0) {
-      pulseRef.current = 1;
+      clickBurstRef.current = 1.0;
     }
   }, [pulseNonce]);
 
-  const spherePoints = useMemo(() => generateFibonacciSpherePoints(160), []);
-  const hullShards = useMemo(() => generateHologramShards(210), []);
-  const sparks = useMemo<FloatingSpark[]>(
-    () =>
-      Array.from({ length: 32 }, (_, i) => ({
-        angle: (i / 32) * Math.PI * 2,
-        radius: 0.9 + ((i * 17) % 13) * 0.048,
-        yOffset: (((i * 29) % 24) - 12) * 0.065,
-        speed: 0.22 + ((i * 13) % 9) * 0.045,
-        size: 0.9 + (i % 4) * 0.55,
-        phase: i * 0.67,
-      })),
-    [],
-  );
-
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    const container = containerRef.current;
+    if (!container) return;
 
-    const reduceMotion =
-      typeof window !== 'undefined' &&
-      (document.documentElement.classList.contains('reduce-motion') ||
-        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    const isHania = assistant === 'hania';
 
-    let rafId = 0;
-    let lastTime = performance.now();
-    let lastDrawTime = 0;
-    let phase = 0;
-    let rotY = 0.35;
-    let smoothLevel = 0;
-    let smoothPeak = 0;
-
-    const spectrumCount = 64;
-    const smoothedBands = new Float32Array(spectrumCount);
-    const outFreq = new Uint8Array(256);
-    const outTime = new Uint8Array(256);
-    const inFreq = new Uint8Array(256);
-    const inTime = new Uint8Array(256);
-    let lastActiveAttr = '';
-
-    // Pre-allocated projection buckets to avoid GC churn & reduce canvas draw calls >20x
-    const frontNodesX: number[] = [];
-    const frontNodesY: number[] = [];
-
-    const drawFrame = (now: number) => {
-      if (lastDrawTime !== 0 && now - lastDrawTime < 40) {
-        if (!reduceMotion) {
-          rafId = requestAnimationFrame(drawFrame);
+    // Theme color palettes matched to Jarvis (golden-amber) vs Hania (rose-magenta)
+    const palette = isHania
+      ? {
+          glowInner: 'rgba(255, 235, 245, 1)',
+          glowMid: 'rgba(244, 114, 182, 0.65)',
+          glowOuter: 'rgba(219, 39, 119, 0.16)',
+          glowColor: 0xf472b6,
+          innerAuraInner: 'rgba(255, 255, 255, 1)',
+          innerAuraMid: 'rgba(251, 207, 232, 0.55)',
+          innerAuraOuter: 'rgba(244, 63, 94, 0.25)',
+          innerAuraColor: 0xffe4e6,
+          coreWire: 0xec4899,
+          latticeWire: 0xfbcfe8,
+          coreWhite: 0xffffff,
+          filament1: 0xfff1f2,
+          filament2: 0xf43f5e,
+          particles: 0xf472b6,
+          sparks: 0xffe4e6,
         }
-        return;
-      }
-      lastDrawTime = now;
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
-      lastTime = now;
+      : {
+          glowInner: 'rgba(255, 245, 225, 1)',
+          glowMid: 'rgba(255, 175, 55, 0.65)',
+          glowOuter: 'rgba(245, 138, 75, 0.16)',
+          glowColor: 0xf59e0b,
+          innerAuraInner: 'rgba(255, 255, 255, 1)',
+          innerAuraMid: 'rgba(254, 215, 170, 0.55)',
+          innerAuraOuter: 'rgba(245, 158, 11, 0.25)',
+          innerAuraColor: 0xfff7ed,
+          coreWire: 0xf59e0b,
+          latticeWire: 0xfde68a,
+          coreWhite: 0xffffff,
+          filament1: 0xfffbeb,
+          filament2: 0xf59e0b,
+          particles: 0xfbbf24,
+          sparks: 0xffedd5,
+        };
 
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-      const cssW = canvas.clientWidth || 380;
-      const cssH = canvas.clientHeight || 380;
-      const targetW = Math.round(cssW * dpr);
-      const targetH = Math.round(cssH * dpr);
-      if (canvas.width !== targetW || canvas.height !== targetH) {
-        canvas.width = targetW;
-        canvas.height = targetH;
-      }
+    const width = container.clientWidth || 380;
+    const height = container.clientHeight || 380;
 
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, cssW, cssH);
+    // 1. Scene & Perspective Camera
+    const scene = new THREE.Scene();
 
-      const curState = stateRef.current;
-      const isHania = assistantRef.current === 'hania';
-      const curMic = mutedRef.current ? 0 : micRef.current;
+    const camera = new THREE.PerspectiveCamera(52, width / height, 0.1, 1000);
+    let targetCameraZ = 7.8;
+    camera.position.z = targetCameraZ;
 
-      pulseRef.current = Math.max(0, pulseRef.current - dt * 1.35);
-      const pulse = pulseRef.current;
+    // 2. WebGL Renderer with Alpha transparency (seamless for light/dark theme)
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setSize(width, height);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setClearColor(0x000000, 0);
+    container.innerHTML = '';
+    container.appendChild(renderer.domElement);
 
-      const outProbe = readAnalyserPeak(outputAnalyserRef.current, outFreq, outTime);
-      const inProbe = mutedRef.current
-        ? { hasSignal: false, level: 0 }
-        : readAnalyserPeak(inputAnalyserRef.current, inFreq, inTime);
+    // 3. Root Hologram Group
+    const hologramGroup = new THREE.Group();
+    scene.add(hologramGroup);
 
-      const useOutputAudio = outProbe.hasSignal && outProbe.level >= inProbe.level * 0.7;
-      const activeFreq = useOutputAudio ? outFreq : inProbe.hasSignal ? inFreq : null;
-      const activeTime = useOutputAudio ? outTime : inProbe.hasSignal ? inTime : null;
-      const effectiveState: HologramState = useOutputAudio ? 'speaking' : curState;
+    // 4. Volumetric Energy Glow Sprite (Core Aura)
+    const glowTex = createGlowTexture(palette.glowInner, palette.glowMid, palette.glowOuter);
+    const glowMat = new THREE.SpriteMaterial({
+      map: glowTex,
+      color: palette.glowColor,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const glowSprite = new THREE.Sprite(glowMat);
+    glowSprite.scale.set(5.4, 5.4, 1);
+    hologramGroup.add(glowSprite);
 
-      const speedMult =
-        effectiveState === 'idle'
-          ? 0.55
-          : effectiveState === 'connecting'
-            ? 1.9
-            : effectiveState === 'listening'
-              ? 1.05 + Math.max(curMic, inProbe.level) * 1.4
-              : effectiveState === 'thinking'
-                ? 2.25
-                : 1.55 + outProbe.level * 1.1;
+    // 5. Intense Hot-White Inner Plasma Halo
+    const innerAuraTex = createGlowTexture(
+      palette.innerAuraInner,
+      palette.innerAuraMid,
+      palette.innerAuraOuter,
+    );
+    const innerAuraMat = new THREE.SpriteMaterial({
+      map: innerAuraTex,
+      color: palette.innerAuraColor,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const innerAuraSprite = new THREE.Sprite(innerAuraMat);
+    innerAuraSprite.scale.set(2.4, 2.4, 1);
+    hologramGroup.add(innerAuraSprite);
 
-      if (!reduceMotion) {
-        phase += dt * (1.25 + speedMult * 0.75);
-        rotY += dt * 0.38 * speedMult;
-      }
+    // 6. Central Energetic Icosahedron Core Wireframe Mesh
+    const coreGeo = new THREE.IcosahedronGeometry(1.12, 4);
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: palette.coreWire,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.38,
+      blending: THREE.AdditiveBlending,
+    });
+    const coreMesh = new THREE.Mesh(coreGeo, coreMat);
+    hologramGroup.add(coreMesh);
 
-      const spectrum = mergeSpectrumWithWaveform(
-        activeFreq,
-        activeTime,
-        spectrumCount,
-        phase,
-        effectiveState,
-        Math.max(curMic, inProbe.level),
-      );
+    // 7. Secondary Counter-Rotating Inner Neural Lattice
+    const latticeGeo = new THREE.IcosahedronGeometry(0.86, 2);
+    const latticeMat = new THREE.MeshBasicMaterial({
+      color: palette.latticeWire,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.55,
+      blending: THREE.AdditiveBlending,
+    });
+    const innerLattice = new THREE.Mesh(latticeGeo, latticeMat);
+    hologramGroup.add(innerLattice);
 
-      let bandSum = 0;
-      for (let i = 0; i < spectrumCount; i++) {
-        const target = Math.min(1, spectrum.bands[i] + pulse * 0.48);
-        smoothedBands[i] += (target - smoothedBands[i]) * Math.min(1, dt * 18 + 0.14);
-        bandSum += smoothedBands[i];
-      }
-      const avgEnergy = bandSum / spectrumCount;
-      smoothLevel +=
-        (Math.max(curMic, spectrum.rms, avgEnergy) - smoothLevel) * Math.min(1, dt * 14 + 0.12);
-      smoothPeak += (Math.max(spectrum.peak, pulse) - smoothPeak) * Math.min(1, dt * 16 + 0.15);
+    // 8. Intense Inner Plasma Sphere
+    const innerCoreGeo = new THREE.IcosahedronGeometry(0.48, 3);
+    const innerCoreMat = new THREE.MeshBasicMaterial({
+      color: palette.coreWhite,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+    });
+    const innerEnergy = new THREE.Mesh(innerCoreGeo, innerCoreMat);
+    innerLattice.add(innerEnergy);
 
-      const nextActiveAttr = spectrum.hasLiveSignal ? 'true' : 'false';
-      if (nextActiveAttr !== lastActiveAttr) {
-        lastActiveAttr = nextActiveAttr;
-        canvas.setAttribute('data-audio-active', nextActiveAttr);
-      }
+    // 9. Organic Internal Energy Filaments (6 curved neural arcs)
+    const coreFilaments: THREE.Line[] = [];
+    const filamentSpeeds: { speedX: number; speedY: number }[] = [];
 
-      const whiteHotRgb = isHania ? '255, 240, 246' : '255, 248, 214';
-      const brightGoldRgb = isHania ? '255, 168, 198' : '255, 206, 84';
-      const amberRgb = isHania ? '242, 110, 152' : '255, 138, 28';
-      const emberRgb = isHania ? '168, 44, 86' : '204, 78, 12';
-      const hudLineRgb = isHania ? '196, 108, 138' : '178, 116, 46';
+    for (let i = 0; i < 6; i++) {
+      const curvePoints: THREE.Vector3[] = [];
+      const segments = 24;
+      const baseRadius = 0.52 + Math.random() * 0.42;
+      const angleOffset = (i / 6) * Math.PI * 2;
+      const tilt = (Math.random() - 0.5) * Math.PI;
 
-      const cx = cssW / 2;
-      const cy = cssH / 2;
-      const sphereRadius = Math.min(cssW, cssH) * 0.345;
-      const liveRadius = sphereRadius * (1 + smoothLevel * 0.09 + pulse * 0.06);
-      const fov = sphereRadius * 3.8;
-      const rotX = 0.28 + Math.sin(phase * 0.45) * 0.14;
-
-      // 1. Subtle curved radar sweeps matching reference background arcs
-      ctx.save();
-      const sweepRadius = liveRadius * 1.32;
-      const sweepGrad = ctx.createRadialGradient(
-        cx - liveRadius * 0.2,
-        cy - liveRadius * 0.2,
-        liveRadius * 0.65,
-        cx,
-        cy,
-        sweepRadius,
-      );
-      sweepGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-      sweepGrad.addColorStop(0.7, `rgba(${hudLineRgb}, ${0.08 + smoothLevel * 0.06})`);
-      sweepGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = sweepGrad;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.arc(cx, cy, sweepRadius, Math.PI * 0.92, Math.PI * 1.56);
-      ctx.closePath();
-      ctx.moveTo(cx, cy);
-      ctx.arc(cx, cy, sweepRadius * 1.03, -Math.PI * 0.12, Math.PI * 0.48);
-      ctx.closePath();
-      ctx.fill();
-
-      // 2. Architectural HUD framing rails & bottom-right miniature reticle
-      const framePad = Math.min(cssW, cssH) * 0.045;
-      const frameW = cssW - framePad * 2;
-      const frameH = cssH - framePad * 2;
-      const fx0 = framePad;
-      const fy0 = framePad;
-      const fx1 = fx0 + frameW;
-      const fy1 = fy0 + frameH;
-
-      ctx.strokeStyle = `rgba(${hudLineRgb}, 0.42)`;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(fx0, fy0 + 8);
-      ctx.lineTo(fx0 + frameW * 0.68, fy0 + 8);
-      ctx.moveTo(fx0, fy0 + frameH * 0.28);
-      ctx.lineTo(fx0 + frameW * 0.24, fy0 + frameH * 0.28);
-      ctx.moveTo(fx0 + 18, fy0 + frameH * 0.18);
-      ctx.lineTo(fx0 + 18, fy0 + frameH * 0.84);
-      ctx.moveTo(fx1 - 46, fy0 + frameH * 0.16);
-      ctx.lineTo(fx1 - 8, fy0 + frameH * 0.16);
-      ctx.lineTo(fx1 - 8, fy0 + frameH * 0.72);
-      ctx.stroke();
-
-      ctx.fillStyle = `rgba(${amberRgb}, 0.22)`;
-      ctx.fillRect(fx0, fy0, frameW * 0.66, 6);
-      ctx.fillStyle = `rgba(${brightGoldRgb}, ${0.55 + smoothLevel * 0.4})`;
-      ctx.fillRect(fx0 + frameW * 0.56, fy0 + 1, 14, 4);
-
-      const dialX = fx1 - 22;
-      const dialY = fy1 - 22;
-      ctx.strokeStyle = `rgba(${amberRgb}, ${0.38 + smoothLevel * 0.35})`;
-      ctx.lineWidth = 1.1;
-      ctx.beginPath();
-      ctx.arc(dialX, dialY, 13, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(dialX, dialY, 7.5, phase * 0.8, phase * 0.8 + Math.PI * 1.35);
-      ctx.strokeStyle = `rgba(${brightGoldRgb}, 0.72)`;
-      ctx.stroke();
-      ctx.fillStyle = `rgba(${whiteHotRgb}, 0.85)`;
-      ctx.beginPath();
-      ctx.arc(dialX, dialY, 2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-
-      // 3. Ambient deep plasma bloom behind core
-      const ambientGrad = ctx.createRadialGradient(cx, cy, liveRadius * 0.04, cx, cy, liveRadius * 1.48);
-      ambientGrad.addColorStop(0, `rgba(${whiteHotRgb}, ${0.42 + smoothLevel * 0.32})`);
-      ambientGrad.addColorStop(0.22, `rgba(${brightGoldRgb}, ${0.28 + smoothLevel * 0.22})`);
-      ambientGrad.addColorStop(0.55, `rgba(${emberRgb}, ${0.14 + smoothLevel * 0.1})`);
-      ambientGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = ambientGrad;
-      ctx.beginPath();
-      ctx.arc(cx, cy, liveRadius * 1.48, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Additive blending is commutative (no z-sort needed!)
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-
-      // 4. Batched Outer Audio Corona Spikes & Staggered Arcs (3 draw calls total)
-      ctx.lineCap = 'round';
-      const quietSpikes = new Path2D();
-      const hotSpikes = new Path2D();
-      const arcSegments = new Path2D();
-      const arcStep = (Math.PI * 2) / spectrumCount;
-
-      for (let i = 0; i < spectrumCount; i++) {
-        const ang = i * arcStep - Math.PI / 2 + rotY * 0.14;
-        const energy = smoothedBands[i];
-        const innerR = liveRadius * 0.94;
-        const spikeLen = 3 + energy * (liveRadius * 0.24) + (i % 4 === 0 ? 4 : 0);
-        const x1 = cx + Math.cos(ang) * innerR;
-        const y1 = cy + Math.sin(ang) * innerR;
-        const x2 = cx + Math.cos(ang) * (innerR + spikeLen);
-        const y2 = cy + Math.sin(ang) * (innerR + spikeLen);
-
-        const targetPath = energy > 0.36 ? hotSpikes : quietSpikes;
-        targetPath.moveTo(x1, y1);
-        targetPath.lineTo(x2, y2);
-
-        if (i % 2 === 0) {
-          const arcR = liveRadius * (1.03 + energy * 0.08);
-          arcSegments.moveTo(cx + Math.cos(ang) * arcR, cy + Math.sin(ang) * arcR);
-          arcSegments.arc(cx, cy, arcR, ang, ang + arcStep * 0.68);
-        }
+      for (let j = 0; j <= segments; j++) {
+        const t = (j / segments) * Math.PI * 2;
+        const wave = Math.sin(t * 3 + i) * 0.12;
+        const r = baseRadius + wave;
+        const x = r * Math.cos(t + angleOffset);
+        const y = r * Math.sin(t + angleOffset) * Math.cos(tilt);
+        const z = r * Math.sin(t + angleOffset) * Math.sin(tilt);
+        curvePoints.push(new THREE.Vector3(x, y, z));
       }
 
-      ctx.strokeStyle = `rgba(${amberRgb}, ${0.32 + smoothLevel * 0.35})`;
-      ctx.lineWidth = 1.2 + smoothLevel * 0.9;
-      ctx.stroke(quietSpikes);
+      const fGeo = new THREE.BufferGeometry().setFromPoints(curvePoints);
+      const fMat = new THREE.LineBasicMaterial({
+        color: i % 2 === 0 ? palette.filament1 : palette.filament2,
+        transparent: true,
+        opacity: 0.48,
+        blending: THREE.AdditiveBlending,
+      });
+      const filament = new THREE.Line(fGeo, fMat);
+      hologramGroup.add(filament);
+      coreFilaments.push(filament);
+      filamentSpeeds.push({
+        speedX: (Math.random() - 0.5) * 0.025,
+        speedY: 0.012 + Math.random() * 0.02,
+      });
+    }
 
-      ctx.strokeStyle = `rgba(${whiteHotRgb}, ${0.65 + smoothLevel * 0.3})`;
-      ctx.lineWidth = 1.8 + smoothLevel * 1.4;
-      ctx.stroke(hotSpikes);
+    // 10. High-Density Voice-Reactive Particle Sphere (2,800 particles)
+    const particleCount = 2800;
+    const particleGeo = new THREE.BufferGeometry();
+    const positions = new Float32Array(particleCount * 3);
+    const originalParticlePositions: { x: number; y: number; z: number }[] = [];
 
-      ctx.strokeStyle = `rgba(${brightGoldRgb}, ${0.26 + smoothLevel * 0.38})`;
-      ctx.lineWidth = 1.25;
-      ctx.stroke(arcSegments);
+    for (let i = 0; i < particleCount; i++) {
+      const radius = 1.48 + (Math.random() - 0.5) * 0.24;
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.acos(Math.random() * 2 - 1);
 
-      // 5. Batched 3D Volumetric Shard-Burst Hull (3 draw calls total)
-      const backShardsPath = new Path2D();
-      const midShardsPath = new Path2D();
-      const hotShardsPath = new Path2D();
+      const x = radius * Math.sin(phi) * Math.cos(theta);
+      const y = radius * Math.sin(phi) * Math.sin(theta);
+      const z = radius * Math.cos(phi);
 
-      for (let idx = 0; idx < hullShards.length; idx++) {
-        const shard = hullShards[idx];
-        const band = smoothedBands[idx % spectrumCount];
-        const radialPush =
-          0.92 +
-          shard.layer * 0.045 +
-          band * (effectiveState === 'idle' ? 0.09 : 0.23) +
-          smoothPeak * 0.08;
-        const lenBoost = shard.length * (0.85 + band * 1.65 + pulse * 0.55);
+      positions[i * 3] = x;
+      positions[i * 3 + 1] = y;
+      positions[i * 3 + 2] = z;
 
-        const pA = projectPoint3D(
-          shard.x * radialPush,
-          shard.y * radialPush,
-          shard.z * radialPush,
-          rotY,
-          rotX,
-          liveRadius,
-          fov,
-          cx,
-          cy,
-        );
-        const pB = projectPoint3D(
-          shard.x * radialPush + shard.dx * lenBoost,
-          shard.y * radialPush + shard.dy * lenBoost,
-          shard.z * radialPush + shard.dz * lenBoost,
-          rotY,
-          rotX,
-          liveRadius,
-          fov,
-          cx,
-          cy,
-        );
+      originalParticlePositions.push({ x, y, z });
+    }
 
-        const isFront = pA.z <= 0.12;
-        const pTarget =
-          isFront && (band > 0.34 || shard.seed > 0.7)
-            ? hotShardsPath
-            : isFront
-              ? midShardsPath
-              : backShardsPath;
-        pTarget.moveTo(pA.sx, pA.sy);
-        pTarget.lineTo(pB.sx, pB.sy);
-      }
+    particleGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const particleMat = new THREE.PointsMaterial({
+      color: palette.particles,
+      size: 0.034,
+      transparent: true,
+      opacity: 0.88,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const particleSystem = new THREE.Points(particleGeo, particleMat);
+    hologramGroup.add(particleSystem);
 
-      ctx.strokeStyle = `rgba(${emberRgb}, ${0.28 + smoothLevel * 0.22})`;
-      ctx.lineWidth = 0.85;
-      ctx.stroke(backShardsPath);
+    // 11. Ambient Orbiting Energy Sparks (320 particles)
+    const sparkCount = 320;
+    const sparkGeo = new THREE.BufferGeometry();
+    const sparkPos = new Float32Array(sparkCount * 3);
+    for (let i = 0; i < sparkCount; i++) {
+      const r = 1.9 + Math.random() * 2.4;
+      const t = Math.random() * Math.PI * 2;
+      const p = Math.acos(Math.random() * 2 - 1);
+      sparkPos[i * 3] = r * Math.sin(p) * Math.cos(t);
+      sparkPos[i * 3 + 1] = r * Math.sin(p) * Math.sin(t);
+      sparkPos[i * 3 + 2] = r * Math.cos(p);
+    }
+    sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
+    const sparkMat = new THREE.PointsMaterial({
+      color: palette.sparks,
+      size: 0.024,
+      transparent: true,
+      opacity: 0.52,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const sparkSystem = new THREE.Points(sparkGeo, sparkMat);
+    hologramGroup.add(sparkSystem);
 
-      ctx.strokeStyle = `rgba(${amberRgb}, ${0.46 + smoothLevel * 0.34})`;
-      ctx.lineWidth = 1.25 + smoothLevel * 0.6;
-      ctx.stroke(midShardsPath);
+    // Interactive Camera Drag & Wheel Controls
+    let isDragging = false;
+    let previousMousePosition = { x: 0, y: 0 };
+    let targetRotationX = 0.2;
+    let targetRotationY = 0;
 
-      ctx.strokeStyle = `rgba(${whiteHotRgb}, ${0.62 + smoothLevel * 0.34})`;
-      ctx.lineWidth = 1.6 + smoothLevel * 1.1;
-      ctx.stroke(hotShardsPath);
+    const onPointerDown = (x: number, y: number) => {
+      isDragging = true;
+      previousMousePosition = { x, y };
+    };
 
-      // 6. Batched 3D Fibonacci Wireframe Chords & Shimmer Nodes (3 draw calls)
-      frontNodesX.length = 0;
-      frontNodesY.length = 0;
-      const dimNodesPath = new Path2D();
-      const hotNodesPath = new Path2D();
+    const onPointerMove = (x: number, y: number) => {
+      if (!isDragging) return;
+      const deltaX = x - previousMousePosition.x;
+      const deltaY = y - previousMousePosition.y;
+      targetRotationY += deltaX * 0.008;
+      targetRotationX += deltaY * 0.008;
+      previousMousePosition = { x, y };
+    };
 
-      for (let idx = 0; idx < spherePoints.length; idx++) {
-        const pt = spherePoints[idx];
-        const band = smoothedBands[idx % spectrumCount];
-        const ripple =
-          0.94 +
-          band * (effectiveState === 'idle' ? 0.06 : 0.18) +
-          0.03 * Math.sin(pt.lat * 6 + phase * 2.8);
-        const proj = projectPoint3D(
-          pt.x * ripple,
-          pt.y * ripple,
-          pt.z * ripple,
-          rotY * 1.08,
-          rotX,
-          liveRadius,
-          fov,
-          cx,
-          cy,
-        );
-        if (proj.z <= 0.1) {
-          frontNodesX.push(proj.sx);
-          frontNodesY.push(proj.sy);
-        }
-        const r = (0.9 + band * 1.4) * proj.scale;
-        const target = band > 0.35 && proj.z <= 0.1 ? hotNodesPath : dimNodesPath;
-        target.moveTo(proj.sx + r, proj.sy);
-        target.arc(proj.sx, proj.sy, r, 0, Math.PI * 2);
-      }
+    const onPointerUp = () => {
+      isDragging = false;
+    };
 
-      const chordPath = new Path2D();
-      for (let i = 0; i < frontNodesX.length; i++) {
-        const j = (i + 7) % frontNodesX.length;
-        const dx = frontNodesX[i] - frontNodesX[j];
-        const dy = frontNodesY[i] - frontNodesY[j];
-        if (dx * dx + dy * dy < liveRadius * liveRadius * 0.2) {
-          chordPath.moveTo(frontNodesX[i], frontNodesY[i]);
-          chordPath.lineTo(frontNodesX[j], frontNodesY[j]);
-        }
-      }
+    const handleMouseDown = (e: MouseEvent) => {
+      onPointerDown(e.clientX, e.clientY);
+    };
 
-      ctx.strokeStyle = `rgba(${brightGoldRgb}, ${0.22 + smoothLevel * 0.3})`;
-      ctx.lineWidth = 0.7;
-      ctx.stroke(chordPath);
+    const handleMouseMove = (e: MouseEvent) => {
+      onPointerMove(e.clientX, e.clientY);
+    };
 
-      ctx.fillStyle = `rgba(${brightGoldRgb}, ${0.42 + smoothLevel * 0.35})`;
-      ctx.fill(dimNodesPath);
+    const handleMouseUp = () => {
+      onPointerUp();
+    };
 
-      ctx.fillStyle = `rgba(${whiteHotRgb}, ${0.72 + smoothLevel * 0.25})`;
-      ctx.fill(hotNodesPath);
-
-      // 7. Tilted 3D Gyroscopic Plasma Crescent Rings (4 batched strokes)
-      const drawPlasmaArc = (
-        ringR: number,
-        tiltX: number,
-        tiltZ: number,
-        spinOffset: number,
-        span: number,
-        widthBase: number,
-        hot: boolean,
-      ) => {
-        const segs = 28;
-        const cosTZ = Math.cos(tiltZ);
-        const sinTZ = Math.sin(tiltZ);
-        ctx.beginPath();
-        for (let i = 0; i <= segs; i++) {
-          const a = (i / segs) * span + spinOffset;
-          const p = projectPoint3D(
-            Math.cos(a) * cosTZ,
-            Math.cos(a) * sinTZ,
-            Math.sin(a),
-            rotY * 0.5,
-            tiltX,
-            ringR,
-            fov,
-            cx,
-            cy,
-          );
-          if (i === 0) ctx.moveTo(p.sx, p.sy);
-          else ctx.lineTo(p.sx, p.sy);
-        }
-        ctx.strokeStyle = hot
-          ? `rgba(${whiteHotRgb}, ${0.58 + smoothLevel * 0.38})`
-          : `rgba(${brightGoldRgb}, ${0.45 + smoothLevel * 0.36})`;
-        ctx.lineWidth = widthBase + smoothLevel * 1.8;
-        ctx.stroke();
-      };
-
-      drawPlasmaArc(liveRadius * 0.56, 1.05, 0.42, phase * 0.7, Math.PI * 1.38, 2.2, true);
-      drawPlasmaArc(liveRadius * 0.44, -0.95, -0.62, -phase * 0.95, Math.PI * 1.45, 1.8, false);
-      drawPlasmaArc(liveRadius * 0.34, 0.45, 1.1, phase * 1.3, Math.PI * 1.5, 2.4, true);
-      drawPlasmaArc(liveRadius * 0.82, 1.25, -0.22, -phase * 0.42, Math.PI * 1.15, 1.4, false);
-
-      // 8. Real-time Circular Voice Oscillograph inside Nucleus Ring
-      const wavePoints = 48;
-      ctx.beginPath();
-      for (let i = 0; i <= wavePoints; i++) {
-        const idx = i % wavePoints;
-        const ang = (idx / wavePoints) * Math.PI * 2 + phase * 0.35;
-        const bandVal = smoothedBands[idx % spectrumCount];
-        const amp =
-          effectiveState === 'idle'
-            ? 0.04 * Math.sin(ang * 4 + phase * 2)
-            : (bandVal - 0.12) * 0.24;
-        const r = liveRadius * (0.26 + Math.max(-0.08, amp) + smoothLevel * 0.06);
-        const px = cx + Math.cos(ang) * r;
-        const py = cy + Math.sin(ang) * r;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-      ctx.strokeStyle = `rgba(${whiteHotRgb}, ${0.58 + smoothLevel * 0.4})`;
-      ctx.lineWidth = 1.6 + smoothLevel * 1.5;
-      ctx.stroke();
-
-      // 9. White-Hot Molten Hologram Nucleus
-      const nucleusRadius = liveRadius * (0.2 + smoothLevel * 0.08 + pulse * 0.05);
-      const coreGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, nucleusRadius * 1.85);
-      coreGrad.addColorStop(0, `rgba(255, 255, 255, ${0.88 + smoothLevel * 0.12})`);
-      coreGrad.addColorStop(0.22, `rgba(${whiteHotRgb}, ${0.78 + smoothLevel * 0.2})`);
-      coreGrad.addColorStop(0.55, `rgba(${brightGoldRgb}, ${0.38 + smoothLevel * 0.24})`);
-      coreGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = coreGrad;
-      ctx.beginPath();
-      ctx.arc(cx, cy, nucleusRadius * 1.85, 0, Math.PI * 2);
-      ctx.fill();
-
-      // 10. Batched Orbiting Ember Sparks
-      const sparksPath = new Path2D();
-      for (const sp of sparks) {
-        const a = sp.angle + phase * sp.speed;
-        const r = liveRadius * sp.radius;
-        const px = cx + Math.cos(a) * r;
-        const py = cy + Math.sin(a) * r * 0.62 + sp.yOffset * liveRadius * 0.55;
-        sparksPath.moveTo(px + sp.size, py);
-        sparksPath.arc(px, py, sp.size, 0, Math.PI * 2);
-      }
-      ctx.fillStyle = `rgba(${brightGoldRgb}, ${0.65 + smoothLevel * 0.3})`;
-      ctx.fill(sparksPath);
-
-      ctx.restore();
-
-      if (!reduceMotion) {
-        rafId = requestAnimationFrame(drawFrame);
+    const handleTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 1) {
+        onPointerDown(e.touches[0].clientX, e.touches[0].clientY);
       }
     };
 
-    rafId = requestAnimationFrame(drawFrame);
-    return () => cancelAnimationFrame(rafId);
-  }, [spherePoints, hullShards, sparks, inputAnalyserRef, outputAnalyserRef]);
+    const handleTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 1) {
+        onPointerMove(e.touches[0].clientX, e.touches[0].clientY);
+      }
+    };
+
+    const handleTouchEnd = () => {
+      onPointerUp();
+    };
+
+    const handleWheel = (e: WheelEvent) => {
+      targetCameraZ += e.deltaY * 0.005;
+      targetCameraZ = Math.max(4.0, Math.min(13, targetCameraZ));
+    };
+
+    container.addEventListener('mousedown', handleMouseDown);
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    container.addEventListener('touchstart', handleTouchStart, { passive: true });
+    window.addEventListener('touchmove', handleTouchMove, { passive: true });
+    window.addEventListener('touchend', handleTouchEnd);
+    container.addEventListener('wheel', handleWheel, { passive: true });
+
+    // Handle Resize
+    const handleResize = () => {
+      if (!container) return;
+      const newW = container.clientWidth || 380;
+      const newH = container.clientHeight || 380;
+      camera.aspect = newW / newH;
+      camera.updateProjectionMatrix();
+      renderer.setSize(newW, newH);
+    };
+    window.addEventListener('resize', handleResize);
+
+    // Audio Analysis buffer
+    const freqData = new Uint8Array(128);
+
+    // 12. Animation Loop
+    let animationFrameId: number;
+    let simPhase = 0;
+
+    const animate = () => {
+      animationFrameId = requestAnimationFrame(animate);
+
+      const time = performance.now() * 0.001;
+      const currentState = stateRef.current;
+      const currentMuted = mutedRef.current;
+
+      // Smooth camera zoom & ambient rotation
+      camera.position.z += (targetCameraZ - camera.position.z) * 0.08;
+      if (!isDragging) {
+        targetRotationY += 0.003;
+      }
+      hologramGroup.rotation.x += (targetRotationX - hologramGroup.rotation.x) * 0.06;
+      hologramGroup.rotation.y += (targetRotationY - hologramGroup.rotation.y) * 0.06;
+
+      // Click burst decay
+      if (clickBurstRef.current > 0.01) {
+        clickBurstRef.current *= 0.92;
+      } else {
+        clickBurstRef.current = 0;
+      }
+
+      // Compute audio energy level (0.0 to 1.0)
+      let avgEnergy = 0;
+
+      // Check real audio analysers (output when AI speaks, input when user talks)
+      const activeAnalyser =
+        currentState === 'speaking'
+          ? outputAnalyserRef.current
+          : !currentMuted && (currentState === 'listening' || micLevelRef.current > 0.02)
+            ? inputAnalyserRef.current
+            : null;
+
+      if (activeAnalyser) {
+        try {
+          activeAnalyser.getByteFrequencyData(freqData);
+          let sum = 0;
+          for (let i = 0; i < freqData.length; i++) {
+            sum += freqData[i];
+          }
+          avgEnergy = sum / freqData.length / 255;
+        } catch {
+          avgEnergy = 0;
+        }
+      }
+
+      // Synthesize organic waves when active without analyser or in thinking mode
+      if (currentState === 'thinking') {
+        simPhase += 0.08;
+        const wave = Math.sin(simPhase * 1.8) * Math.cos(simPhase * 0.9);
+        avgEnergy = Math.max(avgEnergy, 0.22 + Math.abs(wave) * 0.45);
+      } else if (currentState === 'speaking' && avgEnergy < 0.05) {
+        simPhase += 0.095;
+        const speechWave =
+          Math.sin(simPhase) * Math.sin(simPhase * 2.4) * Math.cos(simPhase * 0.55);
+        avgEnergy = Math.max(0.12, Math.abs(speechWave) * 0.85);
+      } else if (currentState === 'listening' && !currentMuted && micLevelRef.current > 0) {
+        avgEnergy = Math.max(avgEnergy, micLevelRef.current * 0.75);
+      }
+
+      // Add click burst
+      avgEnergy = Math.min(1.0, avgEnergy + clickBurstRef.current * 0.5);
+
+      // Animate Energetic Core & Volumetric Glow
+      const idlePulse = Math.sin(time * 2.5) * 0.04;
+      const scalePulse = 1 + idlePulse + avgEnergy * 0.62;
+      coreMesh.scale.set(scalePulse, scalePulse, scalePulse);
+      coreMesh.rotation.y += 0.01 + avgEnergy * 0.06;
+      coreMesh.rotation.z += 0.006 + avgEnergy * 0.04;
+
+      // Counter-rotating inner lattice
+      const latticeScale = 1 + Math.sin(time * 4) * 0.05 + avgEnergy * 0.48;
+      innerLattice.scale.set(latticeScale, latticeScale, latticeScale);
+      innerLattice.rotation.y -= 0.018 + avgEnergy * 0.09;
+      innerLattice.rotation.x += 0.01 + avgEnergy * 0.05;
+
+      // Animate organic internal energy filaments
+      for (let i = 0; i < coreFilaments.length; i++) {
+        const fil = coreFilaments[i];
+        const sp = filamentSpeeds[i];
+        fil.rotation.x += sp.speedX * (1 + avgEnergy * 5);
+        fil.rotation.y += sp.speedY * (1 + avgEnergy * 5);
+        const fScale = 1 + avgEnergy * 0.45;
+        fil.scale.set(fScale, fScale, fScale);
+        (fil.material as THREE.LineBasicMaterial).opacity = 0.35 + avgEnergy * 0.65;
+      }
+
+      const innerScale = 0.88 + Math.sin(time * 7) * 0.1 + avgEnergy * 0.45;
+      innerEnergy.scale.set(innerScale, innerScale, innerScale);
+
+      const innerAuraScale = 2.3 + Math.sin(time * 4.5) * 0.25 + avgEnergy * 1.9;
+      innerAuraSprite.scale.set(innerAuraScale, innerAuraScale, 1);
+
+      const glowScale = 5.0 + Math.sin(time * 3) * 0.35 + avgEnergy * 3.2;
+      glowSprite.scale.set(glowScale, glowScale, 1);
+
+      // Animate High-Density Organic Particle Shell
+      const posAttr = particleSystem.geometry.attributes.position;
+      const posArray = posAttr.array as Float32Array;
+      for (let i = 0; i < originalParticlePositions.length; i++) {
+        const orig = originalParticlePositions[i];
+        let audioBoost = 0;
+
+        if (activeAnalyser) {
+          const binIndex = i % freqData.length;
+          audioBoost = (freqData[binIndex] / 255) * 0.95;
+        } else if (avgEnergy > 0.08) {
+          audioBoost = avgEnergy * (0.4 + 0.55 * Math.sin(i * 0.08 + simPhase * 2.2));
+        } else {
+          audioBoost = Math.sin(time * 2 + i * 0.05) * 0.035;
+        }
+
+        const targetScale = 1 + audioBoost;
+        posArray[i * 3] = orig.x * targetScale;
+        posArray[i * 3 + 1] = orig.y * targetScale;
+        posArray[i * 3 + 2] = orig.z * targetScale;
+      }
+      posAttr.needsUpdate = true;
+      particleSystem.rotation.y -= 0.004 + avgEnergy * 0.015;
+
+      // Rotate ambient energy sparks
+      sparkSystem.rotation.y += 0.002 + avgEnergy * 0.01;
+      sparkSystem.rotation.x -= 0.001;
+
+      renderer.render(scene, camera);
+    };
+
+    animate();
+
+    return () => {
+      cancelAnimationFrame(animationFrameId);
+      window.removeEventListener('resize', handleResize);
+      container.removeEventListener('mousedown', handleMouseDown);
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+      container.removeEventListener('touchstart', handleTouchStart);
+      window.removeEventListener('touchmove', handleTouchMove);
+      window.removeEventListener('touchend', handleTouchEnd);
+      container.removeEventListener('wheel', handleWheel);
+
+      // Dispose Three.js resources
+      glowTex.dispose();
+      glowMat.dispose();
+      innerAuraTex.dispose();
+      innerAuraMat.dispose();
+      coreGeo.dispose();
+      coreMat.dispose();
+      latticeGeo.dispose();
+      latticeMat.dispose();
+      innerCoreGeo.dispose();
+      innerCoreMat.dispose();
+      coreFilaments.forEach((fil) => {
+        fil.geometry.dispose();
+        (fil.material as THREE.Material).dispose();
+      });
+      particleGeo.dispose();
+      particleMat.dispose();
+      sparkGeo.dispose();
+      sparkMat.dispose();
+      renderer.dispose();
+      if (container.contains(renderer.domElement)) {
+        container.removeChild(renderer.domElement);
+      }
+    };
+  }, [assistant]);
 
   return (
-    <button
-      type="button"
+    <div
       onClick={onClick}
-      aria-label={`Interactive ${assistantLabel || (assistant === 'hania' ? 'Hania' : 'Jarvis')} hologram`}
-      className="jv-focus relative flex h-[300px] w-[300px] cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 sm:h-[390px] sm:w-[390px]"
+      className="relative flex h-[340px] w-[340px] cursor-grab items-center justify-center active:cursor-grabbing sm:h-[420px] sm:w-[420px] md:h-[460px] md:w-[460px]"
     >
-      <canvas
-        ref={canvasRef}
-        data-testid="hologram-canvas"
-        data-state={state}
-        className="h-full w-full"
+      <div
+        ref={containerRef}
+        className="h-full w-full select-none"
+        style={{ touchAction: 'none' }}
       />
-    </button>
+    </div>
   );
 };

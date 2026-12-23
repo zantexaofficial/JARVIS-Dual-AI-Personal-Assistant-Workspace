@@ -112,8 +112,8 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const drawerTouchRef = useRef<{ x: number; y: number } | null>(null);
 
-  const isVoiceDark = screen === 'live-voice';
-  const isDarkUi = isVoiceDark || effectiveTheme === 'dark';
+  const isVoiceDark = screen === 'live-voice' && effectiveTheme === 'dark';
+  const isDarkUi = effectiveTheme === 'dark';
 
   const filteredConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -632,6 +632,7 @@ interface MobileFooterNavProps {
   screen: ScreenId;
   settingsOpen: boolean;
   activeAssistant?: AssistantId;
+  effectiveTheme?: 'light' | 'dark';
   hidden?: boolean;
   onSelectScreen: (screen: ScreenId) => void;
   onOpenSettings: () => void;
@@ -641,22 +642,24 @@ export const MobileFooterNav: React.FC<MobileFooterNavProps> = ({
   screen,
   settingsOpen,
   activeAssistant = 'jarvis',
+  effectiveTheme = 'light',
   hidden = false,
   onSelectScreen,
   onOpenSettings,
 }) => {
-  const isVoiceDark = screen === 'live-voice';
+  const isVoiceDark = screen === 'live-voice' && effectiveTheme === 'dark';
   const voiceBg = activeAssistant === 'hania' ? '#060305' : '#030202';
 
   return (
     <nav
-      aria-label="Mobile navigation"
+      aria-label="Navigation"
       aria-hidden={hidden}
-      className={`fixed right-0 bottom-0 left-0 z-30 grid h-14 grid-cols-5 items-center border-0 px-3 pb-[env(safe-area-inset-bottom)] transition-[transform,opacity] duration-200 ease-out md:hidden ${
+      className={`fixed right-0 bottom-0 left-0 z-30 grid h-14 grid-cols-5 items-center border-0 px-3 pb-[env(safe-area-inset-bottom)] transition-[transform,opacity] duration-200 ease-out lg:hidden ${
         hidden ? 'pointer-events-none translate-y-full opacity-0' : 'translate-y-0 opacity-100'
       }`}
       style={{
         backgroundColor: isVoiceDark ? voiceBg : 'var(--bg-editor)',
+        boxShadow: effectiveTheme === 'dark' ? '0 -1px 0 rgba(255,255,255,0.06)' : '0 -1px 0 var(--border-soft)',
       }}
     >
       {MOBILE_FOOTER_ITEMS.map((item) => {

@@ -430,3 +430,8 @@
     radial-gradient(680px 580px at 50% 44%, rgba(232, 80, 122, 0.12), transparent 68%),
     #060305;
 }
+.lv-stage-bg-light {
+  background:
+    radial-gradient(680px 580px at 50% 44%, var(--accent-radial), transparent 68%),
+    var(--bg-editor);
+}
