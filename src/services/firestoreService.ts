@@ -538,6 +538,10 @@ export async function upsertConversationDoc(
     if (t.meta) taskObj.meta = String(t.meta).slice(0, 60);
     if (t.source) taskObj.source = t.source;
     if (t.createdAt) taskObj.createdAt = t.createdAt;
+    if (t.dueAt) taskObj.dueAt = t.dueAt;
+    if (t.reminded !== undefined) taskObj.reminded = Boolean(t.reminded);
+    if (t.snoozedUntil) taskObj.snoozedUntil = t.snoozedUntil;
+    if (t.repeat && t.repeat !== 'none') taskObj.repeat = t.repeat;
     return taskObj;
   });
 
