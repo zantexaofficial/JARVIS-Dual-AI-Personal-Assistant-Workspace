@@ -654,7 +654,7 @@ export const MobileFooterNav: React.FC<MobileFooterNavProps> = ({
     <nav
       aria-label="Navigation"
       aria-hidden={hidden}
-      className={`fixed right-0 bottom-0 left-0 z-30 grid h-14 grid-cols-5 items-center border-0 px-3 pb-[env(safe-area-inset-bottom)] transition-[transform,opacity] duration-200 ease-out lg:hidden ${
+      className={`fixed right-0 bottom-0 left-0 z-30 grid h-14 grid-cols-5 items-center border-0 px-3 pb-[env(safe-area-inset-bottom)] transition-[transform,opacity] duration-200 ease-out md:hidden ${
         hidden ? 'pointer-events-none translate-y-full opacity-0' : 'translate-y-0 opacity-100'
       }`}
       style={{

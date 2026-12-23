@@ -12,9 +12,12 @@ import {
 } from '../assistant.ts';
 import { parseInlineMarkdown, parseMarkdownBlocks, sanitizeUrl } from '../markdown.ts';
 import {
+  computeNextRepeatDueAt,
   formatReminderLabel,
+  formatRepeatBadge,
   isExplicitReminderIntent,
   parseNaturalReminderTime,
+  parseReminderRepeat,
   SOUND_CATALOG,
 } from '../sounds.ts';
 import {
@@ -940,4 +943,40 @@ test('custom sound catalog maps all 6 audio files and reminder parser handles En
   assert.match(awarePrompt, /OPEN TASKS & REMINDERS:/);
   assert.match(awarePrompt, /Call Ali/);
   assert.match(awarePrompt, /in 2m/);
+
+  // Repeat / daily reminder parsing and next-occurrence advancement
+  assert.equal(parseReminderRepeat('roz subah 7 baje walk'), 'daily');
+  assert.equal(parseReminderRepeat('har roz paani peena'), 'daily');
+  assert.equal(parseReminderRepeat('remind me every day at 9am'), 'daily');
+  assert.equal(parseReminderRepeat('weekdays 8:30 am standup'), 'weekdays');
+  assert.equal(parseReminderRepeat('har hafte report bhejni hai'), 'weekly');
+  assert.equal(parseReminderRepeat('kal 10 baje meeting'), undefined);
+
+  assert.equal(formatRepeatBadge('daily'), 'Daily');
+  assert.equal(formatRepeatBadge('weekdays'), 'Weekdays');
+  assert.equal(formatRepeatBadge('weekly'), 'Weekly');
+  assert.equal(formatRepeatBadge('none'), null);
+
+  // Advance daily reminder from Wed Dec 23 10:00 -> Thu Dec 24 10:00
+  const nextDaily = computeNextRepeatDueAt('2026-12-23T10:00:00.000Z', 'daily', now);
+  assert.equal(nextDaily, '2026-12-24T10:00:00.000Z');
+
+  // Advance weekday reminder from Friday Dec 25 -> skips Sat/Sun -> Monday Dec 28
+  const friMs = new Date('2026-12-25T10:00:00.000Z').getTime();
+  const nextWeekday = computeNextRepeatDueAt('2026-12-25T10:00:00.000Z', 'weekdays', friMs);
+  assert.equal(nextWeekday, '2026-12-28T10:00:00.000Z');
+
+  // Advance weekly reminder by 7 days
+  const nextWeekly = computeNextRepeatDueAt('2026-12-23T10:00:00.000Z', 'weekly', now);
+  assert.equal(nextWeekly, '2026-12-30T10:00:00.000Z');
+
+  // mergeExtractedTasks preserves repeat from fallback user message
+  const mergedDaily = mergeExtractedTasks(
+    [],
+    [{ text: 'Morning Walk' }],
+    'jarvis',
+    'roz subah 7 baje morning walk yaad dilana',
+    now,
+  );
+  assert.equal(mergedDaily[0].repeat, 'daily');
 });

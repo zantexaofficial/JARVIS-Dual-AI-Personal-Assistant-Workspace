@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import * as webPush from 'web-push';
 import { GoogleGenAI, Modality } from '@google/genai';
 import {
   buildAssistantSystemInstruction,
@@ -22,6 +23,7 @@ import type {
   MemoryScope,
   MemorySection,
   ResponseStyle,
+  TaskRepeat,
 } from '../src/types.ts';
 
 // --- Multi-Key 5-Key Fallback Architecture with Quote Sanitization ---
@@ -585,9 +587,13 @@ app.post('/api/chat', async (req, res) => {
             typeof (t as { text?: unknown }).text === 'string',
         )
         .slice(0, 20)
-        .map((t: { text: string; dueAt?: string }) => ({
+        .map((t: { text: string; dueAt?: string; repeat?: string }) => ({
           text: t.text.trim().slice(0, 120),
           dueAt: typeof t.dueAt === 'string' && t.dueAt.trim() ? t.dueAt.trim().slice(0, 64) : undefined,
+          repeat:
+            t.repeat === 'daily' || t.repeat === 'weekdays' || t.repeat === 'weekly'
+              ? t.repeat
+              : undefined,
         }))
     : [];
 
@@ -1042,8 +1048,9 @@ app.post('/api/workspace/analyze', async (req, res) => {
           '- Keep each task `text` concise (under 95 characters, action-oriented).',
           '- If the user mentions ANY time or relative duration (e.g. "in 2 minutes", "2 min baad", "ek minute baad", "aadha ghanta", "5:30 pm", "shaam 6 baje", "subah 9 baje", "kal 10 baje", "parso 11 baje"), compute the EXACT future UTC ISO-8601 timestamp using CURRENT USER TIME and timezone offset, and put it in `dueAt`! Example: if UTC is 2026-12-23T10:00:00.000Z and user says "2 min baad", set `dueAt` to "2026-12-23T10:02:00.000Z".',
           '- If NO time is mentioned, omit `dueAt` (or set empty string "").',
-          '- Put a short readable label in `meta` if a reminder time is set (e.g. "Reminder · 5:30 PM").',
-          '- TASK UPDATES: If the user asks to complete/done, reschedule, or delete an EXISTING task listed under Existing Tasks, emit an item in `taskUpdates` referencing its EXACT `id` with `action`: "complete", "reschedule" (with new ISO `dueAt`), or "delete".',
+          '- REPEAT / DAILY REMINDERS: If the user asks for a recurring reminder ("daily", "every day", "har roz", "rozana", "roz 7 baje", "weekdays", "weekly", "har hafte"), set `repeat` to "daily", "weekdays", or "weekly" (otherwise "none").',
+          '- Put a short readable label in `meta` if a reminder time is set (e.g. "Daily · 7:00 AM" or "Reminder · 5:30 PM").',
+          '- TASK UPDATES: If the user asks to complete/done, reschedule, change repeat cadence, or delete an EXISTING task listed under Existing Tasks, emit an item in `taskUpdates` referencing its EXACT `id` with `action`: "complete", "reschedule" (with new ISO `dueAt` and optional `repeat`), or "delete".',
         ].join('\n')
       : 'TASKS RULES: Return empty "tasks" and "taskUpdates" arrays.',
     captureMemory
@@ -1092,6 +1099,7 @@ app.post('/api/workspace/analyze', async (req, res) => {
                   text: { type: 'string' },
                   meta: { type: 'string' },
                   dueAt: { type: 'string', description: 'UTC ISO-8601 timestamp if a reminder time was requested' },
+                  repeat: { type: 'string', enum: ['none', 'daily', 'weekdays', 'weekly'] },
                 },
                 required: ['text'],
               },
@@ -1104,6 +1112,7 @@ app.post('/api/workspace/analyze', async (req, res) => {
                   action: { type: 'string', enum: ['complete', 'reschedule', 'delete'] },
                   id: { type: 'string' },
                   dueAt: { type: 'string' },
+                  repeat: { type: 'string', enum: ['none', 'daily', 'weekdays', 'weekly'] },
                 },
                 required: ['action', 'id'],
               },
@@ -1167,10 +1176,11 @@ app.post('/api/workspace/analyze', async (req, res) => {
       parsed = { tasks: [], taskUpdates: [], operations: [], memories: [], forgetTargets: [] };
     }
 
+    const validRepeats = new Set<TaskRepeat>(['none', 'daily', 'weekdays', 'weekly']);
     const tasks = captureTasks && Array.isArray(parsed.tasks)
       ? parsed.tasks
           .filter(
-            (item): item is { text: string; meta?: string; dueAt?: string } =>
+            (item): item is { text: string; meta?: string; dueAt?: string; repeat?: string } =>
               Boolean(item) &&
               typeof item === 'object' &&
               typeof (item as { text?: unknown }).text === 'string',
@@ -1182,10 +1192,15 @@ app.post('/api/workspace/analyze', async (req, res) => {
               const d = new Date(t.dueAt.trim());
               if (!Number.isNaN(d.getTime())) dueAt = d.toISOString();
             }
+            const repeat: TaskRepeat | undefined =
+              typeof t.repeat === 'string' && validRepeats.has(t.repeat as TaskRepeat) && t.repeat !== 'none'
+                ? (t.repeat as TaskRepeat)
+                : undefined;
             return {
               text: t.text.trim().slice(0, 120),
               meta: typeof t.meta === 'string' && t.meta.trim() ? t.meta.trim().slice(0, 40) : undefined,
               ...(dueAt ? { dueAt } : {}),
+              ...(repeat ? { repeat } : {}),
             };
           })
           .filter((t) => t.text.length >= 4)
@@ -1195,7 +1210,7 @@ app.post('/api/workspace/analyze', async (req, res) => {
     const taskUpdates = captureTasks && Array.isArray(parsed.taskUpdates)
       ? parsed.taskUpdates
           .filter(
-            (item): item is { action: string; id: string; dueAt?: string } =>
+            (item): item is { action: string; id: string; dueAt?: string; repeat?: string } =>
               Boolean(item) &&
               typeof item === 'object' &&
               typeof (item as { action?: unknown }).action === 'string' &&
@@ -1210,10 +1225,15 @@ app.post('/api/workspace/analyze', async (req, res) => {
               const d = new Date(u.dueAt.trim());
               if (!Number.isNaN(d.getTime())) dueAt = d.toISOString();
             }
+            const repeat: TaskRepeat | undefined =
+              typeof u.repeat === 'string' && validRepeats.has(u.repeat as TaskRepeat)
+                ? (u.repeat as TaskRepeat)
+                : undefined;
             return {
               action: u.action as 'complete' | 'reschedule' | 'delete',
               id: u.id.trim().slice(0, 120),
               ...(dueAt ? { dueAt } : {}),
+              ...(repeat ? { repeat } : {}),
             };
           })
       : [];
@@ -1369,6 +1389,68 @@ app.post('/api/workspace/memory-command', async (req, res) => {
     const errorText = extractReadableError(err);
     console.error('[api/workspace/memory-command] error:', err);
     res.status(502).json({ error: errorText, ops: [], reply: '' });
+  }
+});
+
+// --- Web Push (VAPID) Background Notification Endpoints ---
+function getVapidConfig(): { publicKey: string; privateKey: string; subject: string } | null {
+  const publicKey = (process.env.VAPID_PUBLIC_KEY || '').trim().replace(/^["']|["']$/g, '');
+  const privateKey = (process.env.VAPID_PRIVATE_KEY || '').trim().replace(/^["']|["']$/g, '');
+  const subject = (process.env.VAPID_SUBJECT || 'mailto:admin@example.com').trim().replace(/^["']|["']$/g, '');
+  if (!publicKey || !privateKey) return null;
+  return { publicKey, privateKey, subject };
+}
+
+function isValidPushSubscription(sub: unknown): sub is { endpoint: string; keys: { p256dh: string; auth: string } } {
+  if (!sub || typeof sub !== 'object') return false;
+  const s = sub as { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown } };
+  if (typeof s.endpoint !== 'string' || !s.endpoint.startsWith('https://')) return false;
+  if (!s.keys || typeof s.keys.p256dh !== 'string' || typeof s.keys.auth !== 'string') return false;
+  return s.keys.p256dh.length > 10 && s.keys.auth.length > 4;
+}
+
+app.get('/api/push/public-key', (_req, res) => {
+  const cfg = getVapidConfig();
+  if (!cfg) {
+    res.json({ configured: false, publicKey: null });
+    return;
+  }
+  res.json({ configured: true, publicKey: cfg.publicKey });
+});
+
+app.post('/api/push/send', async (req, res) => {
+  const cfg = getVapidConfig();
+  if (!cfg) {
+    res.status(503).json({
+      error: 'Web Push keys (VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY) are not configured on the server.',
+    });
+    return;
+  }
+
+  const body = req.body ?? {};
+  if (!isValidPushSubscription(body.subscription)) {
+    res.status(400).json({ error: 'A valid HTTPS Web Push subscription is required.' });
+    return;
+  }
+
+  const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 80) : 'Task Reminder';
+  const text = typeof body.body === 'string' ? body.body.trim().slice(0, 220) : '';
+  const url = typeof body.url === 'string' && body.url.startsWith('/') ? body.url.slice(0, 120) : '/';
+  const convId = typeof body.convId === 'string' ? body.convId.slice(0, 120) : '';
+  const taskId = typeof body.taskId === 'string' ? body.taskId.slice(0, 120) : '';
+  const repeat = typeof body.repeat === 'string' ? body.repeat.slice(0, 20) : 'none';
+
+  try {
+    webPush.setVapidDetails(cfg.subject, cfg.publicKey, cfg.privateKey);
+    await webPush.sendNotification(
+      body.subscription,
+      JSON.stringify({ title, body: text, url, convId, taskId, repeat }),
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    const msg = extractReadableError(err);
+    console.warn('[api/push/send] error:', msg);
+    res.status(502).json({ error: msg });
   }
 });
 

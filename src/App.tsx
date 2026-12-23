@@ -41,13 +41,17 @@ import type {
   ProjectKind,
   ProjectStatus,
   ScreenId,
+  TaskRepeat,
   UserProfile,
 } from './types.ts';
 import { INITIAL_STATE } from './data/seedData.ts';
 import {
+  computeNextRepeatDueAt,
   formatReminderLabel,
+  formatRepeatBadge,
   isExplicitReminderIntent,
   parseNaturalReminderTime,
+  parseReminderRepeat,
   playAppSound,
   showBrowserNotification,
   stopAppSound,
@@ -153,6 +157,7 @@ export default function App() {
     taskId: string;
     text: string;
     dueAt: string;
+    repeat?: TaskRepeat;
   } | null>(null);
 
   const remoteMemoryIdsRef = useRef<Set<string>>(new Set());
@@ -170,7 +175,13 @@ export default function App() {
     const checkReminders = () => {
       const nowMs = Date.now();
       const snapshot = storeRef.current;
-      let triggered: { convId: string; taskId: string; text: string; dueAt: string } | null = null;
+      let triggered: {
+        convId: string;
+        taskId: string;
+        text: string;
+        dueAt: string;
+        repeat?: TaskRepeat;
+      } | null = null;
 
       for (const conv of snapshot.conversations) {
         if (conv.archived) continue;
@@ -180,7 +191,13 @@ export default function App() {
           if (!targetIso) continue;
           const dueMs = new Date(targetIso).getTime();
           if (!Number.isNaN(dueMs) && dueMs <= nowMs) {
-            triggered = { convId: conv.id, taskId: task.id, text: task.text, dueAt: targetIso };
+            triggered = {
+              convId: conv.id,
+              taskId: task.id,
+              text: task.text,
+              dueAt: targetIso,
+              repeat: task.repeat,
+            };
             break;
           }
         }
@@ -213,7 +230,12 @@ export default function App() {
         });
       }
       if (snapshot.settings.general.notifications !== false) {
-        showBrowserNotification('Task Reminder', hit.text);
+        const repeatTag = formatRepeatBadge(hit.repeat);
+        void showBrowserNotification(
+          repeatTag ? `${repeatTag} Reminder` : 'Task Reminder',
+          hit.text,
+          { convId: hit.convId, taskId: hit.taskId, repeat: hit.repeat },
+        );
       }
       if (snapshot.settings.voice.voiceOutputEnabled) {
         if (voiceTimer) window.clearTimeout(voiceTimer);
@@ -272,6 +294,103 @@ export default function App() {
       if (voiceTimer) window.clearTimeout(voiceTimer);
     };
   }, []);
+
+  // Helper to complete a one-time task or advance a repeating (daily/weekdays/weekly) reminder to its next slot
+  const applyTaskCompleteOrAdvance = useCallback((convId: string, taskId: string) => {
+    stopAppSound('task_reminder');
+    reminderVoiceAudioRef.current?.pause();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    setStore((prev) => ({
+      ...prev,
+      conversations: prev.conversations.map((c) =>
+        c.id === convId
+          ? {
+              ...c,
+              tasks: c.tasks.map((t) => {
+                if (t.id !== taskId) return t;
+                if (t.repeat && t.repeat !== 'none') {
+                  const nextDue = computeNextRepeatDueAt(t.snoozedUntil || t.dueAt, t.repeat, nowMs);
+                  if (nextDue) {
+                    return { ...t, dueAt: nextDue, snoozedUntil: undefined, reminded: false, done: false };
+                  }
+                }
+                return { ...t, done: true, reminded: true };
+              }),
+              updatedAt: nowIso,
+            }
+          : c,
+      ),
+    }));
+    setActiveReminder((prev) => (prev?.convId === convId && prev.taskId === taskId ? null : prev));
+    if (storeRef.current.settings.general.soundEffectsEnabled !== false) {
+      playAppSound('task_done', {
+        enabled: true,
+        volume: storeRef.current.settings.general.soundVolume ?? 0.85,
+      });
+    }
+  }, []);
+
+  const applyTaskSnooze5m = useCallback((convId: string, taskId: string) => {
+    stopAppSound('task_reminder');
+    reminderVoiceAudioRef.current?.pause();
+    const snoozedUntil = new Date(Date.now() + 5 * 60_000).toISOString();
+    setStore((prev) => ({
+      ...prev,
+      conversations: prev.conversations.map((c) =>
+        c.id === convId
+          ? {
+              ...c,
+              tasks: c.tasks.map((t) =>
+                t.id === taskId ? { ...t, snoozedUntil, reminded: false } : t,
+              ),
+              updatedAt: new Date().toISOString(),
+            }
+          : c,
+      ),
+    }));
+    setActiveReminder((prev) => (prev?.convId === convId && prev.taskId === taskId ? null : prev));
+  }, []);
+
+  // Listen for interactive Done / +5m actions triggered from Service Worker background notifications
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      const data = event.data as {
+        type?: string;
+        action?: string;
+        convId?: string;
+        taskId?: string;
+      } | null;
+      if (!data || data.type !== 'REMINDER_ACTION' || !data.convId || !data.taskId) return;
+      if (data.action === 'complete') {
+        applyTaskCompleteOrAdvance(data.convId, data.taskId);
+      } else if (data.action === 'snooze') {
+        applyTaskSnooze5m(data.convId, data.taskId);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+  }, [applyTaskCompleteOrAdvance, applyTaskSnooze5m]);
+
+  // Handle ?reminderAction=... query params when the app opens from a background notification button
+  useEffect(() => {
+    if (typeof window === 'undefined' || !authReady || workspaceLoading) return;
+    const params = new URLSearchParams(window.location.search);
+    const action = params.get('reminderAction');
+    const convId = params.get('convId');
+    const taskId = params.get('taskId');
+    if (!action || !convId || !taskId) return;
+    if (action === 'complete') applyTaskCompleteOrAdvance(convId, taskId);
+    else if (action === 'snooze') applyTaskSnooze5m(convId, taskId);
+    params.delete('reminderAction');
+    params.delete('convId');
+    params.delete('taskId');
+    const qs = params.toString();
+    const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, '', nextUrl);
+  }, [authReady, workspaceLoading, applyTaskCompleteOrAdvance, applyTaskSnooze5m]);
 
   // Firebase Auth Gate & Cloud Workspace Hydration
   useEffect(() => {
@@ -559,6 +678,7 @@ export default function App() {
               text: t.text,
               dueAt: t.snoozedUntil || t.dueAt,
               done: t.done,
+              repeat: t.repeat,
             })),
             existingMemories: snap.memories.map((m) => m.content),
             existingMemoryItems: snap.memories,
@@ -566,8 +686,13 @@ export default function App() {
         });
         if (!resp.ok) return;
         const data = (await resp.json()) as {
-          tasks?: Array<{ text: string; meta?: string; dueAt?: string }>;
-          taskUpdates?: Array<{ action: 'complete' | 'reschedule' | 'delete'; id: string; dueAt?: string }>;
+          tasks?: Array<{ text: string; meta?: string; dueAt?: string; repeat?: TaskRepeat }>;
+          taskUpdates?: Array<{
+            action: 'complete' | 'reschedule' | 'delete';
+            id: string;
+            dueAt?: string;
+            repeat?: TaskRepeat;
+          }>;
           operations?: MemoryOperation[];
           memories?: Array<{
             title?: string;
@@ -585,7 +710,7 @@ export default function App() {
         const extractedMemories = Array.isArray(data.memories) ? data.memories : [];
         const forgetTargets = Array.isArray(data.forgetTargets) ? data.forgetTargets : [];
 
-        // Explicit local reminder fallback if user clearly asked to set a timed reminder but analyzer skipped it
+        // Explicit local reminder fallback if user clearly asked to set a timed/daily reminder but analyzer skipped it
         if (
           captureTasks &&
           extractedTasks.length === 0 &&
@@ -594,10 +719,17 @@ export default function App() {
           isExplicitReminderIntent(payload.userMessage)
         ) {
           const fallbackDueAt = parseNaturalReminderTime(payload.userMessage, now.getTime());
+          const fallbackRepeat = parseReminderRepeat(payload.userMessage);
           if (fallbackDueAt) {
             const cleanFallback = payload.userMessage.replace(/\s+/g, ' ').trim().slice(0, 90);
             if (cleanFallback.length >= 3) {
-              extractedTasks = [{ text: cleanFallback, dueAt: fallbackDueAt }];
+              extractedTasks = [
+                {
+                  text: cleanFallback,
+                  dueAt: fallbackDueAt,
+                  ...(fallbackRepeat ? { repeat: fallbackRepeat } : {}),
+                },
+              ];
             }
           }
         }
@@ -689,6 +821,23 @@ export default function App() {
                 if (upd.action === 'complete') {
                   if (!task.done) completedAnyTask = true;
                   if (activeReminder?.taskId === task.id) stoppedActiveReminder = true;
+                  if (task.repeat && task.repeat !== 'none') {
+                    const nextDue = computeNextRepeatDueAt(
+                      task.snoozedUntil || task.dueAt,
+                      task.repeat,
+                      now.getTime(),
+                    );
+                    if (nextDue) {
+                      filtered.push({
+                        ...task,
+                        dueAt: nextDue,
+                        snoozedUntil: undefined,
+                        reminded: false,
+                        done: false,
+                      });
+                      continue;
+                    }
+                  }
                   filtered.push({ ...task, done: true, reminded: true });
                   continue;
                 }
@@ -700,6 +849,7 @@ export default function App() {
                     snoozedUntil: undefined,
                     reminded: false,
                     done: false,
+                    ...(upd.repeat ? { repeat: upd.repeat === 'none' ? undefined : upd.repeat } : {}),
                   });
                   continue;
                 }
@@ -848,6 +998,7 @@ export default function App() {
           .map((t) => ({
             text: t.text,
             dueAt: formatReminderLabel(t.snoozedUntil || t.dueAt, nowLocal.getTime()) || undefined,
+            repeat: t.repeat && t.repeat !== 'none' ? t.repeat : undefined,
           }));
 
         const resp = await fetch('/api/chat', {
@@ -1839,14 +1990,14 @@ export default function App() {
               }
               onExportConversation={handleExportConversation}
               onToggleTask={(convId, taskId) => {
-                if (activeReminder?.convId === convId && activeReminder.taskId === taskId) {
-                  stopAppSound('task_reminder');
-                  setActiveReminder(null);
-                }
                 const targetTask = storeRef.current.conversations
                   .find((c) => c.id === convId)
                   ?.tasks.find((t) => t.id === taskId);
-                const markingDone = Boolean(targetTask && !targetTask.done);
+                if (!targetTask) return;
+                if (!targetTask.done) {
+                  applyTaskCompleteOrAdvance(convId, taskId);
+                  return;
+                }
                 setStore((prev) => ({
                   ...prev,
                   conversations: prev.conversations.map((c) =>
@@ -1854,21 +2005,16 @@ export default function App() {
                       ? {
                           ...c,
                           tasks: c.tasks.map((t) =>
-                            t.id === taskId ? { ...t, done: !t.done } : t,
+                            t.id === taskId ? { ...t, done: false } : t,
                           ),
                         }
                       : c,
                   ),
                 }));
-                if (markingDone && storeRef.current.settings.general.soundEffectsEnabled !== false) {
-                  playAppSound('task_done', {
-                    enabled: true,
-                    volume: storeRef.current.settings.general.soundVolume ?? 0.85,
-                  });
-                }
               }}
               onAddTask={(convId, text) => {
                 const autoDueAt = parseNaturalReminderTime(text);
+                const autoRepeat = parseReminderRepeat(text);
                 setStore((prev) => ({
                   ...prev,
                   conversations: prev.conversations.map((c) =>
@@ -1884,6 +2030,7 @@ export default function App() {
                               source: 'manual',
                               createdAt: new Date().toISOString(),
                               ...(autoDueAt ? { dueAt: autoDueAt, reminded: false } : {}),
+                              ...(autoRepeat ? { repeat: autoRepeat } : {}),
                             },
                           ],
                           updatedAt: new Date().toISOString(),
@@ -1898,23 +2045,35 @@ export default function App() {
                   });
                 }
               }}
-              onUpdateTaskReminder={(convId, taskId, dueAt) =>
+              onUpdateTaskReminder={(convId, taskId, dueAt, repeat) =>
                 setStore((prev) => ({
                   ...prev,
                   conversations: prev.conversations.map((c) =>
                     c.id === convId
                       ? {
                           ...c,
-                          tasks: c.tasks.map((t) =>
-                            t.id === taskId
-                              ? {
-                                  ...t,
-                                  dueAt,
-                                  snoozedUntil: undefined,
-                                  reminded: false,
-                                }
-                              : t,
-                          ),
+                          tasks: c.tasks.map((t) => {
+                            if (t.id !== taskId) return t;
+                            const nextRepeat =
+                              repeat !== undefined
+                                ? repeat === 'none'
+                                  ? undefined
+                                  : repeat
+                                : t.repeat;
+                            const nextDueAt =
+                              dueAt !== undefined
+                                ? dueAt
+                                : repeat && repeat !== 'none' && !t.dueAt
+                                  ? new Date(Date.now() + 24 * 60 * 60_000).toISOString()
+                                  : t.dueAt;
+                            return {
+                              ...t,
+                              dueAt: dueAt === undefined && repeat === undefined ? undefined : nextDueAt,
+                              snoozedUntil: undefined,
+                              reminded: false,
+                              repeat: dueAt === undefined && repeat === undefined ? undefined : nextRepeat,
+                            };
+                          }),
                           updatedAt: new Date().toISOString(),
                         }
                       : c,
@@ -2516,7 +2675,9 @@ export default function App() {
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium" style={{ color: 'var(--text-faint)' }}>
-                  <span className="font-semibold text-[#C2511F]">Reminder</span>
+                  <span className="font-semibold text-[#C2511F]">
+                    {formatRepeatBadge(activeReminder.repeat) || 'Reminder'}
+                  </span>
                   <span aria-hidden="true">·</span>
                   <span className="truncate">
                     {formatReminderLabel(activeReminder.dueAt) || 'Now'}
@@ -2529,6 +2690,31 @@ export default function App() {
                   onClick={() => {
                     stopAppSound('task_reminder');
                     reminderVoiceAudioRef.current?.pause();
+                    if (activeReminder.repeat && activeReminder.repeat !== 'none') {
+                      const nextDue = computeNextRepeatDueAt(
+                        activeReminder.dueAt,
+                        activeReminder.repeat,
+                      );
+                      if (nextDue) {
+                        const { convId, taskId } = activeReminder;
+                        setStore((prev) => ({
+                          ...prev,
+                          conversations: prev.conversations.map((c) =>
+                            c.id === convId
+                              ? {
+                                  ...c,
+                                  tasks: c.tasks.map((t) =>
+                                    t.id === taskId
+                                      ? { ...t, dueAt: nextDue, snoozedUntil: undefined, reminded: false }
+                                      : t,
+                                  ),
+                                  updatedAt: new Date().toISOString(),
+                                }
+                              : c,
+                          ),
+                        }));
+                      }
+                    }
                     setActiveReminder(null);
                   }}
                   className="-mr-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-0 bg-transparent opacity-60 transition-opacity hover:opacity-100"
@@ -2549,30 +2735,8 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    stopAppSound('task_reminder');
-                    reminderVoiceAudioRef.current?.pause();
                     const { convId, taskId } = activeReminder;
-                    setStore((prev) => ({
-                      ...prev,
-                      conversations: prev.conversations.map((c) =>
-                        c.id === convId
-                          ? {
-                              ...c,
-                              tasks: c.tasks.map((t) =>
-                                t.id === taskId ? { ...t, done: true, reminded: true } : t,
-                              ),
-                              updatedAt: new Date().toISOString(),
-                            }
-                          : c,
-                      ),
-                    }));
-                    setActiveReminder(null);
-                    if (storeRef.current.settings.general.soundEffectsEnabled !== false) {
-                      playAppSound('task_done', {
-                        enabled: true,
-                        volume: storeRef.current.settings.general.soundVolume ?? 0.85,
-                      });
-                    }
+                    applyTaskCompleteOrAdvance(convId, taskId);
                   }}
                   className="inline-flex h-6 items-center gap-1 rounded-md border-0 px-2.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90"
                   style={{ backgroundColor: '#C2511F' }}
@@ -2582,27 +2746,8 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    stopAppSound('task_reminder');
-                    reminderVoiceAudioRef.current?.pause();
                     const { convId, taskId } = activeReminder;
-                    const snoozedUntil = new Date(Date.now() + 5 * 60_000).toISOString();
-                    setStore((prev) => ({
-                      ...prev,
-                      conversations: prev.conversations.map((c) =>
-                        c.id === convId
-                          ? {
-                              ...c,
-                              tasks: c.tasks.map((t) =>
-                                t.id === taskId
-                                  ? { ...t, snoozedUntil, reminded: false }
-                                  : t,
-                              ),
-                              updatedAt: new Date().toISOString(),
-                            }
-                          : c,
-                      ),
-                    }));
-                    setActiveReminder(null);
+                    applyTaskSnooze5m(convId, taskId);
                   }}
                   className="h-6 rounded-md border px-2 text-[11px] font-medium transition-colors hover:opacity-85"
                   style={{

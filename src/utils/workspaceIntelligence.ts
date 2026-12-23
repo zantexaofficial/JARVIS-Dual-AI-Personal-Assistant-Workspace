@@ -6,9 +6,10 @@ import type {
   Conversation,
   MemoryItem,
   Project,
+  TaskRepeat,
 } from '../types.ts';
 import { deriveMemoryTitle, inferMemorySection, isSafeDurableMemory } from './memory.ts';
-import { parseNaturalReminderTime } from './sounds.ts';
+import { parseNaturalReminderTime, parseReminderRepeat } from './sounds.ts';
 
 export interface CrossChatTaskItem {
   conversationId: string;
@@ -252,7 +253,7 @@ export function deriveTurnSkills(options: {
  */
 export function mergeExtractedTasks(
   existing: ChatTask[],
-  candidates: Array<{ text: string; meta?: string; dueAt?: string }>,
+  candidates: Array<{ text: string; meta?: string; dueAt?: string; repeat?: TaskRepeat }>,
   assistantId: AssistantId,
   fallbackSourceText?: string,
   nowMs: number = Date.now(),
@@ -264,6 +265,10 @@ export function mergeExtractedTasks(
   const fallbackDueAt =
     fallbackSourceText && candidates.length === 1
       ? parseNaturalReminderTime(fallbackSourceText, nowMs)
+      : undefined;
+  const fallbackRepeat =
+    fallbackSourceText && candidates.length === 1
+      ? parseReminderRepeat(fallbackSourceText)
       : undefined;
 
   for (const item of candidates) {
@@ -284,6 +289,11 @@ export function mergeExtractedTasks(
       dueAt = parseNaturalReminderTime(cleanText, nowMs) ?? fallbackDueAt;
     }
 
+    const repeat: TaskRepeat | undefined =
+      item.repeat && item.repeat !== 'none'
+        ? item.repeat
+        : parseReminderRepeat(cleanText) ?? fallbackRepeat;
+
     additions.push({
       id: `task_ai_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       text: cleanText,
@@ -292,6 +302,7 @@ export function mergeExtractedTasks(
       source: 'ai',
       createdAt: now,
       ...(dueAt ? { dueAt, reminded: false } : {}),
+      ...(repeat && repeat !== 'none' ? { repeat } : {}),
     });
   }
   return additions.length > 0 ? [...existing, ...additions] : existing;

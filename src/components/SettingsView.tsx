@@ -46,11 +46,14 @@ import {
   type AddMemoryOptions,
 } from '../utils/memory.ts';
 import {
+  getBackgroundPushStatus,
   playAppSound,
-  requestBrowserNotificationPermission,
+  sendTestBackgroundNotification,
   SOUND_LIST,
   stopAppSound,
+  subscribeToBackgroundPush,
   type AppSoundId,
+  type PushStatusResult,
 } from '../utils/sounds.ts';
 import { countChangedSettingsFields, normalizeSettings } from '../utils/settings.ts';
 import { filterSettingsCategories, type SettingsCategoryConfig } from '../utils/navigation.ts';
@@ -203,6 +206,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
     return Notification.permission;
   });
+  const [pushStatus, setPushStatus] = useState<PushStatusResult | null>(null);
+  const [pushFeedback, setPushFeedback] = useState<string | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void getBackgroundPushStatus().then((status) => {
+      if (!active) return;
+      setPushStatus(status);
+      setNotifPerm(status.permission);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
   const [confirmKind, setConfirmKind] = useState<'memories' | 'history' | 'reset' | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -693,39 +711,93 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </FieldRow>
 
                     <FieldRow
-                      label="Browser alerts"
+                      label="Background push alerts"
                       desc={
-                        notifPerm === 'granted'
-                          ? 'Desktop notifications are enabled for due task reminders.'
-                          : notifPerm === 'denied'
-                            ? 'Blocked in browser settings. In-app reminder banners still work.'
-                            : notifPerm === 'unsupported'
-                              ? 'This browser uses in-app reminder banners only.'
-                              : 'Allow pop-up notifications when a task reminder is due.'
+                        pushFeedback
+                          ? pushFeedback
+                          : pushStatus?.subscribed
+                            ? 'Subscribed for lock-screen and closed-tab Web Push reminders.'
+                            : notifPerm === 'granted'
+                              ? pushStatus?.serverConfigured
+                                ? 'Browser alerts allowed. Enable push subscription for closed tabs.'
+                                : 'Service worker alerts active for open tabs & backgrounded windows.'
+                              : notifPerm === 'denied'
+                                ? 'Blocked in browser settings. In-app reminder banners still work.'
+                                : notifPerm === 'unsupported'
+                                  ? 'This browser uses in-app reminder banners only.'
+                                  : 'Allow background notifications with Done & +5m quick actions.'
                       }
                     >
-                      <button
-                        type="button"
-                        disabled={notifPerm === 'granted' || notifPerm === 'unsupported'}
-                        onClick={async () => {
-                          const perm = await requestBrowserNotificationPermission();
-                          setNotifPerm(perm);
-                        }}
-                        className="jv-focus h-9 rounded-lg border px-3 text-[12.5px] font-semibold disabled:opacity-60"
-                        style={{
-                          borderColor: 'var(--border-card)',
-                          backgroundColor: 'var(--bg-card-solid)',
-                          color: notifPerm === 'granted' ? '#2E8B57' : 'var(--text-primary)',
-                        }}
-                      >
-                        {notifPerm === 'granted'
-                          ? 'Enabled'
-                          : notifPerm === 'denied'
-                            ? 'Blocked'
-                            : notifPerm === 'unsupported'
-                              ? 'In-app only'
-                              : 'Enable alerts'}
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={pushBusy || notifPerm === 'unsupported'}
+                          onClick={async () => {
+                            setPushBusy(true);
+                            setPushFeedback(null);
+                            try {
+                              if (notifPerm === 'granted' && pushStatus?.subscribed) {
+                                const res = await sendTestBackgroundNotification();
+                                setPushFeedback(res.message);
+                              } else {
+                                const res = await subscribeToBackgroundPush();
+                                setPushFeedback(res.message);
+                                const next = await getBackgroundPushStatus();
+                                setPushStatus(next);
+                                setNotifPerm(next.permission);
+                              }
+                            } finally {
+                              setPushBusy(false);
+                            }
+                          }}
+                          className="jv-focus h-9 rounded-lg border px-3 text-[12.5px] font-semibold disabled:opacity-60"
+                          style={{
+                            borderColor: 'var(--border-card)',
+                            backgroundColor: 'var(--bg-card-solid)',
+                            color:
+                              pushStatus?.subscribed || notifPerm === 'granted'
+                                ? '#2E8B57'
+                                : 'var(--text-primary)',
+                          }}
+                        >
+                          {pushBusy
+                            ? 'Working...'
+                            : pushStatus?.subscribed
+                              ? 'Test push'
+                              : notifPerm === 'granted'
+                                ? pushStatus?.serverConfigured
+                                  ? 'Enable push'
+                                  : 'Alerts active'
+                                : notifPerm === 'denied'
+                                  ? 'Blocked'
+                                  : notifPerm === 'unsupported'
+                                    ? 'In-app only'
+                                    : 'Enable push'}
+                        </button>
+                        {notifPerm === 'granted' && !pushStatus?.subscribed && (
+                          <button
+                            type="button"
+                            disabled={pushBusy}
+                            onClick={async () => {
+                              setPushBusy(true);
+                              try {
+                                const res = await sendTestBackgroundNotification();
+                                setPushFeedback(res.message);
+                              } finally {
+                                setPushBusy(false);
+                              }
+                            }}
+                            className="jv-focus h-9 rounded-lg border px-3 text-[12.5px] font-semibold disabled:opacity-60"
+                            style={{
+                              borderColor: 'var(--border-card)',
+                              backgroundColor: 'var(--bg-editor)',
+                              color: 'var(--text-primary)',
+                            }}
+                          >
+                            Test alert
+                          </button>
+                        )}
+                      </div>
                     </FieldRow>
 
                     <div className="mt-3 divide-y rounded-xl border" style={{ borderColor: 'var(--border-soft)' }}>

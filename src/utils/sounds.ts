@@ -1,3 +1,5 @@
+import type { TaskRepeat } from '../types.ts';
+
 export type AppSoundId =
   | 'task_created'
   | 'task_done'
@@ -345,33 +347,316 @@ export async function requestBrowserNotificationPermission(): Promise<Notificati
   }
 }
 
-export function showBrowserNotification(title: string, body: string): void {
-  if (typeof window === 'undefined' || !('Notification' in window)) return;
-  if (Notification.permission !== 'granted') return;
+export function parseReminderRepeat(text: string): TaskRepeat | undefined {
+  const lower = text.trim().toLowerCase();
+  if (!lower) return undefined;
+  if (/\b(weekdays?|mon(?:day)?\s*(?:to|-)\s*fri(?:day)?|working\s*days?)\b/i.test(lower)) {
+    return 'weekdays';
+  }
+  if (/\b(weekly|every\s*week|har\s*hafte|hafte\s*mein|har\s*week)\b/i.test(lower)) {
+    return 'weekly';
+  }
+  if (/\b(daily|every\s*day|everyday|har\s*roz|rozana|roz|rooz|har\s*din)\b/i.test(lower)) {
+    return 'daily';
+  }
+  return undefined;
+}
 
-  const opts: NotificationOptions = {
+export function formatRepeatBadge(repeat?: TaskRepeat): string | null {
+  if (repeat === 'daily') return 'Daily';
+  if (repeat === 'weekdays') return 'Weekdays';
+  if (repeat === 'weekly') return 'Weekly';
+  return null;
+}
+
+export function computeNextRepeatDueAt(
+  currentDueIso: string | undefined,
+  repeat: TaskRepeat | undefined,
+  nowMs: number = Date.now(),
+): string | undefined {
+  if (!repeat || repeat === 'none') return undefined;
+  const base = currentDueIso ? new Date(currentDueIso) : new Date(nowMs);
+  if (Number.isNaN(base.getTime())) return undefined;
+
+  const next = new Date(base.getTime());
+  next.setSeconds(0, 0);
+
+  if (repeat === 'daily') {
+    do {
+      next.setDate(next.getDate() + 1);
+    } while (next.getTime() <= nowMs);
+    return next.toISOString();
+  }
+
+  if (repeat === 'weekdays') {
+    do {
+      next.setDate(next.getDate() + 1);
+    } while (next.getTime() <= nowMs || next.getDay() === 0 || next.getDay() === 6);
+    return next.toISOString();
+  }
+
+  if (repeat === 'weekly') {
+    do {
+      next.setDate(next.getDate() + 7);
+    } while (next.getTime() <= nowMs);
+    return next.toISOString();
+  }
+
+  return undefined;
+}
+
+export interface BrowserNotificationMeta {
+  convId?: string;
+  taskId?: string;
+  repeat?: TaskRepeat;
+  tag?: string;
+}
+
+export async function showBrowserNotification(
+  title: string,
+  body: string,
+  meta?: BrowserNotificationMeta,
+): Promise<boolean> {
+  if (typeof window === 'undefined' || !('Notification' in window)) return false;
+  if (Notification.permission !== 'granted') return false;
+
+  const hasActions = Boolean(meta?.convId && meta?.taskId);
+  const opts: NotificationOptions & {
+    renotify?: boolean;
+    vibrate?: number[];
+    actions?: Array<{ action: string; title: string }>;
+  } = {
     body,
     icon: '/pwa-192x192.png',
     badge: '/pwa-192x192.png',
-    tag: `task-reminder-${Date.now()}`,
+    tag: meta?.tag || (meta?.taskId ? `task-reminder-${meta.taskId}` : `task-reminder-${Date.now()}`),
+    renotify: true,
+    requireInteraction: hasActions,
+    vibrate: [220, 100, 220, 100, 320],
+    data: {
+      url: '/',
+      convId: meta?.convId || '',
+      taskId: meta?.taskId || '',
+      repeat: meta?.repeat || 'none',
+    },
+    ...(hasActions
+      ? {
+          actions: [
+            { action: 'complete', title: 'Done' },
+            { action: 'snooze', title: '+5m' },
+          ],
+        }
+      : {}),
   };
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.ready
-      .then((reg) => reg.showNotification(title, opts))
-      .catch(() => {
-        try {
-          new Notification(title, opts);
-        } catch {
-          // Ignore browser restrictions inside iframes
-        }
-      });
-    return;
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      await reg.showNotification(title, opts);
+      return true;
+    } catch {
+      // Fallback to window Notification below
+    }
   }
 
   try {
     new Notification(title, opts);
+    return true;
   } catch {
-    // Ignore browser restrictions inside iframes
+    return false;
   }
+}
+
+function urlBase64ToUint8Array(base64String: string): ArrayBuffer {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const output = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; i++) {
+    output[i] = rawData.charCodeAt(i);
+  }
+  return output.buffer;
+}
+
+export interface PushStatusResult {
+  supported: boolean;
+  permission: NotificationPermission | 'unsupported';
+  serverConfigured: boolean;
+  subscribed: boolean;
+  endpoint?: string;
+}
+
+export async function getBackgroundPushStatus(): Promise<PushStatusResult> {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    return { supported: false, permission: 'unsupported', serverConfigured: false, subscribed: false };
+  }
+  const supported = 'serviceWorker' in navigator && 'PushManager' in window;
+  let serverConfigured = false;
+  try {
+    const resp = await fetch('/api/push/public-key');
+    if (resp.ok) {
+      const data = (await resp.json()) as { configured?: boolean };
+      serverConfigured = data.configured === true;
+    }
+  } catch {
+    serverConfigured = false;
+  }
+
+  let subscribed = false;
+  let endpoint: string | undefined;
+  if (supported) {
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.getSubscription();
+      if (sub) {
+        subscribed = true;
+        endpoint = sub.endpoint;
+      }
+    } catch {
+      subscribed = false;
+    }
+  }
+
+  return {
+    supported,
+    permission: Notification.permission,
+    serverConfigured,
+    subscribed,
+    endpoint,
+  };
+}
+
+export async function subscribeToBackgroundPush(): Promise<{
+  ok: boolean;
+  mode: 'web-push' | 'service-worker' | 'denied' | 'unsupported';
+  message: string;
+}> {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    return { ok: false, mode: 'unsupported', message: 'Notifications are not supported in this browser.' };
+  }
+  const perm = await requestBrowserNotificationPermission();
+  if (perm !== 'granted') {
+    return { ok: false, mode: 'denied', message: 'Notification permission was blocked or dismissed.' };
+  }
+
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+    return {
+      ok: true,
+      mode: 'service-worker',
+      message: 'Browser alerts enabled for open tabs (Push API not available on this device).',
+    };
+  }
+
+  try {
+    const keyResp = await fetch('/api/push/public-key');
+    if (!keyResp.ok) {
+      return {
+        ok: true,
+        mode: 'service-worker',
+        message: 'Background service worker alerts enabled. Add VAPID keys on the server for closed-tab push.',
+      };
+    }
+    const { configured, publicKey } = (await keyResp.json()) as {
+      configured?: boolean;
+      publicKey?: string;
+    };
+    if (!configured || !publicKey) {
+      return {
+        ok: true,
+        mode: 'service-worker',
+        message: 'Service worker alerts enabled. Configure VAPID keys on Vercel for closed-tab push.',
+      };
+    }
+
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(publicKey),
+      });
+    }
+
+    // Store active subscription locally for immediate test sends
+    try {
+      window.localStorage.setItem('jv_push_subscription', JSON.stringify(sub.toJSON()));
+    } catch {
+      // ignore storage quota
+    }
+
+    return {
+      ok: true,
+      mode: 'web-push',
+      message: 'Background Web Push is active for closed tabs and lock screen.',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      mode: 'service-worker',
+      message: err instanceof Error ? err.message : 'Unable to register background push subscription.',
+    };
+  }
+}
+
+export async function sendTestBackgroundNotification(): Promise<{
+  ok: boolean;
+  via: 'web-push' | 'service-worker' | 'none';
+  message: string;
+}> {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    return { ok: false, via: 'none', message: 'Notifications are not supported in this browser.' };
+  }
+  if (Notification.permission !== 'granted') {
+    const perm = await requestBrowserNotificationPermission();
+    if (perm !== 'granted') {
+      return { ok: false, via: 'none', message: 'Allow notifications first to send a test alert.' };
+    }
+  }
+
+  // Try real Web Push round-trip first if subscribed & server has VAPID keys
+  if ('serviceWorker' in navigator && 'PushManager' in window) {
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.getSubscription();
+      if (sub) {
+        const resp = await fetch('/api/push/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            subscription: sub.toJSON(),
+            title: 'JARVIS & HANIA',
+            body: 'Background push notifications are working.',
+            url: '/',
+          }),
+        });
+        if (resp.ok) {
+          return {
+            ok: true,
+            via: 'web-push',
+            message: 'Test Web Push delivered via push server.',
+          };
+        }
+      }
+    } catch {
+      // Fall back to Service Worker notification below
+    }
+  }
+
+  const shown = await showBrowserNotification(
+    'JARVIS & HANIA',
+    'Background notification test works! Tap to return to workspace.',
+    { tag: 'test-notification' },
+  );
+  if (shown) {
+    return {
+      ok: true,
+      via: 'service-worker',
+      message: 'Test notification shown via Service Worker.',
+    };
+  }
+  return {
+    ok: false,
+    via: 'none',
+    message: 'Could not display a browser notification in this iframe/browser.',
+  };
 }

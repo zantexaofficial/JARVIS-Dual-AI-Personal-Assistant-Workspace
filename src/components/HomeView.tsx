@@ -26,6 +26,7 @@ import {
   Paperclip,
   Plus,
   RefreshCw,
+  Repeat,
   Sparkles,
   Square,
   Trash2,
@@ -41,8 +42,9 @@ import type {
   Conversation,
   MemoryItem,
   Project,
+  TaskRepeat,
 } from '../types.ts';
-import { formatReminderLabel, toDatetimeLocalValue } from '../utils/sounds.ts';
+import { formatReminderLabel, formatRepeatBadge, toDatetimeLocalValue } from '../utils/sounds.ts';
 import {
   ASSISTANT_PROFILES,
   formatAssistantLabel,
@@ -80,7 +82,12 @@ interface HomeViewProps {
   onExportConversation: (id: string) => void;
   onToggleTask: (convId: string, taskId: string) => void;
   onAddTask: (convId: string, text: string) => void;
-  onUpdateTaskReminder?: (convId: string, taskId: string, dueAt: string | undefined) => void;
+  onUpdateTaskReminder?: (
+    convId: string,
+    taskId: string,
+    dueAt: string | undefined,
+    repeat?: TaskRepeat,
+  ) => void;
   onDeleteTask: (convId: string, taskId: string) => void;
   onExtractWorkspaceIntel: (convId: string) => void;
   onLinkProject: (convId: string, projectId: string | undefined) => void;
@@ -1738,6 +1745,18 @@ export const HomeView: React.FC<HomeViewProps> = ({
                                     </span>
                                   </>
                                 )}
+                                {formatRepeatBadge(task.repeat) && !task.done && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span
+                                      className="inline-flex items-center gap-1"
+                                      style={{ color: profile.accentStrongHex }}
+                                    >
+                                      <Repeat size={10} />
+                                      {formatRepeatBadge(task.repeat)}
+                                    </span>
+                                  </>
+                                )}
                                 {taskScope === 'all' && conversationId !== activeConv.id && (
                                   <>
                                     <span aria-hidden="true">·</span>
@@ -1832,6 +1851,45 @@ export const HomeView: React.FC<HomeViewProps> = ({
                                   </button>
                                 ))}
                               </div>
+                              <div className="flex flex-wrap items-center gap-1">
+                                {(
+                                  [
+                                    { value: 'none', label: 'Once' },
+                                    { value: 'daily', label: 'Daily' },
+                                    { value: 'weekdays', label: 'Wkdays' },
+                                    { value: 'weekly', label: 'Weekly' },
+                                  ] as Array<{ value: TaskRepeat; label: string }>
+                                ).map((opt) => {
+                                  const active = (task.repeat || 'none') === opt.value;
+                                  return (
+                                    <button
+                                      key={opt.value}
+                                      type="button"
+                                      onClick={() => {
+                                        onUpdateTaskReminder(
+                                          conversationId,
+                                          task.id,
+                                          task.snoozedUntil || task.dueAt,
+                                          opt.value,
+                                        );
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition-opacity hover:opacity-90"
+                                      style={{
+                                        borderColor: active
+                                          ? profile.accentStrongHex
+                                          : 'var(--border-card)',
+                                        backgroundColor: active
+                                          ? profile.accentStrongHex
+                                          : 'var(--bg-card-solid)',
+                                        color: active ? '#fff' : 'var(--text-secondary)',
+                                      }}
+                                    >
+                                      {opt.value !== 'none' && <Repeat size={9} />}
+                                      {opt.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
                               <div className="flex items-center gap-1.5">
                                 <input
                                   type="datetime-local"
@@ -1842,7 +1900,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
                                     if (!val) return;
                                     const parsed = new Date(val);
                                     if (!Number.isNaN(parsed.getTime())) {
-                                      onUpdateTaskReminder(conversationId, task.id, parsed.toISOString());
+                                      onUpdateTaskReminder(
+                                        conversationId,
+                                        task.id,
+                                        parsed.toISOString(),
+                                        task.repeat,
+                                      );
                                     }
                                   }}
                                   className="h-8 min-w-0 flex-1 rounded-lg border px-2 text-[11.5px] outline-none"

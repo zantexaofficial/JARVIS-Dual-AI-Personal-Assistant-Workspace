@@ -1218,7 +1218,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
             <div ref={transcriptEndRef} />
           </div>
 
-          <div className="shrink-0 p-3.5 pt-1 pb-[calc(64px+env(safe-area-inset-bottom))] lg:pb-3.5">
+          <div className="shrink-0 p-3.5 pt-1 pb-[calc(64px+env(safe-area-inset-bottom))] md:pb-3.5">
             <div
               className={`px-1 pb-2 text-[11.5px] font-semibold ${
                 isDark ? 'text-[#A89378]' : 'text-[var(--text-muted)]'

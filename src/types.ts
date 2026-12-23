@@ -36,6 +36,8 @@ export interface ChatMessage {
   skillsUsed?: string[];
 }
 
+export type TaskRepeat = 'none' | 'daily' | 'weekdays' | 'weekly';
+
 export interface ChatTask {
   id: string;
   text: string;
@@ -46,6 +48,7 @@ export interface ChatTask {
   dueAt?: string;
   reminded?: boolean;
   snoozedUntil?: string;
+  repeat?: TaskRepeat;
 }
 
 export interface Conversation {

@@ -175,6 +175,7 @@ export function formatMemoryBlock(
 export interface AssistantOpenTaskSummary {
   text: string;
   dueAt?: string;
+  repeat?: string;
 }
 
 export function buildAssistantSystemInstruction(options: {
@@ -272,9 +273,12 @@ export function buildAssistantSystemInstruction(options: {
 
   const openTasks = Array.isArray(options.openTasks) ? options.openTasks.slice(0, 20) : [];
   if (openTasks.length > 0) {
-    const taskLines = openTasks.map((t) =>
-      t.dueAt ? `- ${t.text} (Reminder: ${t.dueAt})` : `- ${t.text} (No reminder time)`,
-    );
+    const taskLines = openTasks.map((t) => {
+      const repeatLabel = t.repeat && t.repeat !== 'none' ? ` · repeats ${t.repeat}` : '';
+      return t.dueAt
+        ? `- ${t.text} (Reminder: ${t.dueAt}${repeatLabel})`
+        : `- ${t.text} (No reminder time${repeatLabel})`;
+    });
     parts.push(`OPEN TASKS & REMINDERS:\n${taskLines.join('\n')}`);
   }
 
