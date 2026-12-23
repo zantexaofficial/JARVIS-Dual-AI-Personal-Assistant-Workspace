@@ -91,18 +91,26 @@ service cloud.firestore {
       data.keys().hasOnly([
         'id',
         'ownerId',
+        'title',
         'content',
         'category',
         'sourceAssistant',
+        'scope',
+        'ownerPersona',
+        'section',
         'createdAt',
         'updatedAt'
       ]) &&
       isValidId(data.id) &&
       data.id == memoryId &&
       data.ownerId == request.auth.uid &&
+      (!('title' in data) || (data.title is string && data.title.size() >= 1 && data.title.size() <= 60)) &&
       data.content is string && data.content.size() >= 1 && data.content.size() <= 320 &&
       data.category in ['preference', 'project', 'fact', 'workflow'] &&
       data.sourceAssistant in ['jarvis', 'hania'] &&
+      (!('scope' in data) || data.scope in ['shared', 'personal']) &&
+      (!('ownerPersona' in data) || data.ownerPersona in ['jarvis', 'hania']) &&
+      (!('section' in data) || data.section in ['you', 'area']) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -247,7 +255,7 @@ service cloud.firestore {
           incoming().id == existing().id &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['content', 'category', 'updatedAt']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'scope', 'ownerPersona', 'section', 'updatedAt']) &&
           hasValidParentUser(userId);
 
         allow delete: if isEmailVerified() &&

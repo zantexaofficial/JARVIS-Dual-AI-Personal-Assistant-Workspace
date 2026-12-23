@@ -28,7 +28,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     showAgentActivity: true,
     memoryEnabled: true,
     useMemoryInReplies: true,
-    webSearchEnabled: true,
+    webSearchEnabled: false,
     codeRunnerEnabled: true,
   },
   voice: {

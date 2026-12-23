@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowUp,
   AudioLines,
   BookOpen,
@@ -786,26 +787,33 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         {msg.status === 'error' && msg.error && (
                           <div
                             role="alert"
-                            className="mt-2.5 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-[13px] font-medium"
-                            style={{
-                              backgroundColor: 'var(--status-danger-bg)',
-                              borderColor: 'var(--status-danger-border)',
-                              color: 'var(--status-danger)',
-                            }}
+                            className="mt-1.5 flex flex-wrap items-center gap-2 text-[13px]"
                           >
-                            <span className="min-w-0 flex-1 leading-snug">{msg.error}</span>
+                            <span
+                              className="inline-flex min-w-0 items-center gap-1.5 leading-snug"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              <AlertCircle
+                                size={14}
+                                className="shrink-0"
+                                style={{ color: 'var(--status-danger)' }}
+                              />
+                              <span>{msg.error}</span>
+                            </span>
                             <button
                               type="button"
                               onClick={() => onRetryWithFallback(msg.id)}
                               disabled={isStreaming}
                               data-testid="retry-with-fallback-inline"
-                              className="jv-press jv-focus inline-flex shrink-0 items-center gap-1.5 rounded-lg border-0 px-3 py-1.5 text-[12px] font-bold text-white shadow-sm transition-opacity disabled:opacity-50"
+                              className="jv-hover jv-focus inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium whitespace-nowrap transition-colors disabled:opacity-50"
                               style={{
-                                backgroundColor: 'var(--status-danger)',
+                                backgroundColor: 'var(--bg-subtle)',
+                                borderColor: 'var(--border-main)',
+                                color: 'var(--text-primary)',
                               }}
                             >
-                              <RefreshCw size={12.5} />
-                              <span>Retry with Fallback</span>
+                              <RefreshCw size={12} />
+                              <span>Retry</span>
                             </button>
                           </div>
                         )}
@@ -875,39 +883,48 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         </div>
 
-        {/* Error banner */}
-        {errorBanner && (
+        {/* Error notice (only shown when no inline failed turn already displays it) */}
+        {errorBanner && !activeConv?.messages.some((m) => m.status === 'error' && m.error) && (
           <div className="w-full max-w-[720px] shrink-0 px-4 pb-2 sm:px-6">
             <div
               role="alert"
-              className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-[13px] font-medium shadow-sm"
+              className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12.5px]"
               style={{
-                backgroundColor: 'var(--status-danger-bg)',
-                borderColor: 'var(--status-danger-border)',
-                color: 'var(--status-danger)',
+                backgroundColor: 'var(--bg-card)',
+                borderColor: 'var(--border-card)',
+                color: 'var(--text-muted)',
               }}
             >
-              <span className="min-w-0 flex-1 leading-snug">{errorBanner}</span>
-              <div className="flex shrink-0 items-center gap-1.5">
+              <span className="inline-flex min-w-0 flex-1 items-center gap-2 leading-snug">
+                <AlertCircle
+                  size={14}
+                  className="shrink-0"
+                  style={{ color: 'var(--status-danger)' }}
+                />
+                <span className="truncate">{errorBanner}</span>
+              </span>
+              <div className="flex shrink-0 items-center gap-1">
                 <button
                   type="button"
                   onClick={() => onRetryWithFallback()}
                   disabled={isStreaming}
                   data-testid="retry-with-fallback-banner"
-                  className="jv-press jv-focus inline-flex items-center gap-1.5 rounded-lg border-0 px-3 py-1.5 text-[12px] font-bold text-white shadow-sm transition-opacity disabled:opacity-50"
+                  className="jv-hover jv-focus inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium whitespace-nowrap transition-colors disabled:opacity-50"
                   style={{
-                    backgroundColor: 'var(--status-danger)',
+                    backgroundColor: 'var(--bg-subtle)',
+                    borderColor: 'var(--border-main)',
+                    color: 'var(--text-primary)',
                   }}
                 >
-                  <RefreshCw size={12.5} />
-                  <span>Retry with Fallback</span>
+                  <RefreshCw size={12} />
+                  <span>Retry</span>
                 </button>
                 <button
                   type="button"
                   onClick={onDismissError}
                   aria-label="Dismiss error"
                   className="jv-hover jv-focus shrink-0 rounded-lg border-0 bg-transparent p-1.5"
-                  style={{ color: 'var(--status-danger)' }}
+                  style={{ color: 'var(--text-faint)' }}
                 >
                   <X size={14} />
                 </button>

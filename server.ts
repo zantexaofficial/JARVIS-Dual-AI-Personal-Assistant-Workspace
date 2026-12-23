@@ -25,7 +25,20 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 const server = http.createServer(app);
 
 // WebSocket bridge for real-time Gemini Live Voice (/api/live)
-const wss = new WebSocketServer({ server, path: '/api/live' });
+const wss = new WebSocketServer({ noServer: true });
+
+server.on('upgrade', (req, socket, head) => {
+  const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+  if (pathname === '/api/live') {
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
+    return;
+  }
+  if (IS_PROD || pathname !== '/__vite_hmr') {
+    socket.destroy();
+  }
+});
 
 wss.on('connection', (clientWs: WebSocket) => {
   let session: Awaited<ReturnType<typeof connectLiveWithFallback>> | null = null;
@@ -179,7 +192,14 @@ async function startServer() {
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: {
+          server,
+          path: '/__vite_hmr',
+        },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

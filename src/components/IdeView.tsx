@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ChevronDown,
   ChevronRight,
   Code2,
@@ -1259,14 +1260,21 @@ export const IdeView: React.FC<IdeViewProps> = ({
               {aiError && (
                 <div
                   role="alert"
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border p-2.5 text-[12px] font-semibold"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-[12px]"
                   style={{
-                    backgroundColor: 'var(--status-danger-bg)',
-                    borderColor: 'var(--status-danger-border)',
-                    color: 'var(--status-danger)',
+                    backgroundColor: 'var(--bg-card)',
+                    borderColor: 'var(--border-card)',
+                    color: 'var(--text-muted)',
                   }}
                 >
-                  <span className="min-w-0 flex-1 leading-snug">{aiError}</span>
+                  <span className="inline-flex min-w-0 flex-1 items-center gap-1.5 leading-snug">
+                    <AlertCircle
+                      size={13.5}
+                      className="shrink-0"
+                      style={{ color: 'var(--status-danger)' }}
+                    />
+                    <span>{aiError}</span>
+                  </span>
                   {lastFailedIdeRef.current && (
                     <button
                       type="button"
@@ -1275,11 +1283,15 @@ export const IdeView: React.FC<IdeViewProps> = ({
                         const failed = lastFailedIdeRef.current;
                         if (failed) void handleRunAssist(failed.action, failed.prompt, true);
                       }}
-                      className="jv-press jv-focus inline-flex shrink-0 items-center gap-1 rounded-lg border-0 px-2.5 py-1 text-[11.5px] font-bold text-white"
-                      style={{ backgroundColor: 'var(--status-danger)' }}
+                      className="jv-hover jv-focus inline-flex h-6.5 shrink-0 items-center gap-1 rounded-md border px-2 text-[11.5px] font-medium whitespace-nowrap"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        borderColor: 'var(--border-main)',
+                        color: 'var(--text-primary)',
+                      }}
                     >
-                      <RefreshCw size={11.5} />
-                      <span>Retry with Fallback</span>
+                      <RefreshCw size={11} />
+                      <span>Retry</span>
                     </button>
                   )}
                 </div>

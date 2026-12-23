@@ -7,7 +7,7 @@ import type {
   MemoryItem,
   Project,
 } from '../types.ts';
-import { isSafeDurableMemory } from './memory.ts';
+import { deriveMemoryTitle, inferMemorySection, isSafeDurableMemory } from './memory.ts';
 
 export interface CrossChatTaskItem {
   conversationId: string;
@@ -282,34 +282,53 @@ export function mergeExtractedTasks(
  */
 export function mergeExtractedMemories(
   existing: MemoryItem[],
-  candidates: Array<{ content: string; category: MemoryItem['category'] }>,
+  candidates: Array<{
+    content: string;
+    category: MemoryItem['category'];
+    title?: string;
+    scope?: MemoryItem['scope'];
+    ownerPersona?: AssistantId;
+    section?: MemoryItem['section'];
+  }>,
   sourceAssistant: AssistantId,
 ): MemoryItem[] {
   const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
-  const seen = new Set(existing.map((m) => norm(m.content)));
+  const seen = new Set(existing.map((m) => `${m.scope || 'shared'}:${norm(m.content)}`));
   const additions: MemoryItem[] = [];
   const now = new Date().toISOString();
 
   for (const item of candidates) {
-    const clean = item.content.trim().replace(/\s+/g, ' ').slice(0, 220);
+    const clean = item.content.trim().replace(/\s+/g, ' ').slice(0, 320);
     if (clean.length < 8 || !isSafeDurableMemory(clean)) continue;
+    const scope = item.scope === 'personal' ? 'personal' : 'shared';
     const key = norm(clean);
-    if (!key || seen.has(key)) continue;
-    // Also skip trivial substring duplicates of already stored facts
+    const scopedKey = `${scope}:${key}`;
+    if (!key || seen.has(scopedKey)) continue;
     if (
       existing.some((m) => {
+        const ms = m.scope === 'personal' ? 'personal' : 'shared';
+        if (ms !== scope) return false;
         const mk = norm(m.content);
         return mk.includes(key) || key.includes(mk);
       })
     ) {
       continue;
     }
-    seen.add(key);
+    seen.add(scopedKey);
+    const section =
+      item.section === 'you' || item.section === 'area'
+        ? item.section
+        : inferMemorySection(item.category);
+    const title = (item.title?.trim() || deriveMemoryTitle(clean, item.category)).slice(0, 60);
     additions.push({
       id: `mem_ai_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      title,
       content: clean,
       category: item.category,
       sourceAssistant,
+      scope,
+      ownerPersona: item.ownerPersona || sourceAssistant,
+      section,
       createdAt: now,
       updatedAt: now,
     });

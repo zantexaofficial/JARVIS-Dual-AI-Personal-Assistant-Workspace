@@ -5,13 +5,22 @@ import {
   buildAssistantSystemInstruction,
   ASSISTANT_PROFILES,
   resolveAssistantDisplayName,
+  resolvePersonaRouting,
+  type PersonaRoute,
 } from '../src/utils/assistant.ts';
-import { isSafeDurableMemory } from '../src/utils/memory.ts';
+import {
+  deriveMemoryTitle,
+  inferMemorySection,
+  isSafeDurableMemory,
+} from '../src/utils/memory.ts';
 import type {
   AssistantAccessMode,
   AssistantId,
   IdeAssistAction,
   MemoryItem,
+  MemoryOperation,
+  MemoryScope,
+  MemorySection,
   ResponseStyle,
 } from '../src/types.ts';
 
@@ -39,6 +48,46 @@ export function getApiKeys(): string[] {
 
 export const apiKey = getApiKeys()[0] || '';
 
+function isToolOrQuotaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /429|quota|RESOURCE_EXHAUSTED|search|grounding|tool|timeout|aborted/i.test(msg);
+}
+
+async function runInteractionAttempt(params: {
+  apiKey: string;
+  apiVersion?: string;
+  requestPayload: Record<string, unknown>;
+  timeoutMs: number;
+}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('Upstream AI request timed out')), params.timeoutMs);
+  try {
+    const client = new GoogleGenAI({
+      apiKey: params.apiKey,
+      apiVersion: params.apiVersion,
+      httpOptions: {
+        timeout: params.timeoutMs,
+        headers: { 'User-Agent': 'aistudio-build' },
+      },
+    });
+    const callPromise = (client.interactions.create as any)(params.requestPayload, {
+      maxRetries: 0,
+      timeout: params.timeoutMs,
+      signal: controller.signal,
+    });
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      controller.signal.addEventListener(
+        'abort',
+        () => reject(new Error('Upstream AI request timed out.')),
+        { once: true },
+      );
+    });
+    return await Promise.race([callPromise, timeoutPromise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function createInteractionWithFallback(params: {
   input: unknown;
   model: string;
@@ -61,44 +110,68 @@ export async function createInteractionWithFallback(params: {
       ? [...rawKeys.slice(1), rawKeys[0]]
       : rawKeys;
 
-  const requestedModel = params.model || 'gemini-3.5-flash-lite';
+  const requestedModel = params.model || 'gemini-helium';
   const isTts = requestedModel.includes('tts');
   const modelCandidates = isTts
     ? Array.from(new Set([requestedModel, 'gemini-3.8-flash-tts']))
     : params.preferFallback
       ? Array.from(new Set(['gemini-3.5-flash-lite', 'gemini-helium', requestedModel]))
-      : Array.from(new Set([requestedModel, 'gemini-3.5-flash-lite', 'gemini-helium']));
+      : Array.from(new Set([requestedModel, 'gemini-helium', 'gemini-3.5-flash-lite']));
+
+  const hasTools = Array.isArray(params.tools) && params.tools.length > 0;
+  const toolPasses: boolean[] = hasTools ? [true, false] : [false];
 
   let lastError: unknown = null;
-  // Fail over across all configured API keys (1 -> 2 -> 3 -> 4 -> 5) on the primary model first
-  for (const model of modelCandidates) {
-    for (let i = 0; i < keys.length; i++) {
-      const key = keys[i];
-      try {
-        const client = new GoogleGenAI({
-          apiKey: key,
-          apiVersion: params.apiVersion,
-          httpOptions: {
-            headers: { 'User-Agent': 'aistudio-build' },
-          },
-        });
-        const { preferFallback: _pf, ...sdkParams } = params;
-        const requestPayload: Record<string, unknown> = {
-          ...sdkParams,
-          model,
-        };
-        if (model === 'gemini-helium' && !isTts && !params.generation_config) {
-          requestPayload.generation_config = { thinking_level: 'minimal' };
+  let attempts = 0;
+  const maxAttempts = isTts ? 4 : 6;
+  const perAttemptTimeoutMs = isTts ? 20000 : 14000;
+
+  for (const useTools of toolPasses) {
+    // Limit keys tried when tools (e.g. google_search) are active so we drop tools fast instead of hanging
+    const modelsForPass = useTools ? modelCandidates.slice(0, 1) : modelCandidates;
+    const keysForPass = useTools ? keys.slice(0, 2) : keys.slice(0, 4);
+
+    for (const model of modelsForPass) {
+      for (let i = 0; i < keysForPass.length; i++) {
+        if (attempts >= maxAttempts) break;
+        attempts += 1;
+        const key = keysForPass[i];
+        try {
+          const { preferFallback: _pf, tools: _tools, ...sdkParams } = params;
+          const requestPayload: Record<string, unknown> = {
+            ...sdkParams,
+            model,
+          };
+          if (useTools && params.tools) {
+            requestPayload.tools = params.tools;
+          }
+          if (model === 'gemini-helium' && !isTts && !params.generation_config) {
+            requestPayload.generation_config = { thinking_level: 'minimal' };
+          }
+          // Non-helium/non-gemini-3.5-flash-lite fallback safety: omit unsupported thinking_level if switching models
+          if (model === 'gemini-3.5-flash-lite' && !isTts) {
+            delete requestPayload.generation_config;
+          }
+
+          const result = await runInteractionAttempt({
+            apiKey: key,
+            apiVersion: params.apiVersion,
+            requestPayload,
+            timeoutMs: perAttemptTimeoutMs,
+          });
+          return result;
+        } catch (err) {
+          lastError = err;
+          console.error(
+            `[GeminiMultiKey] API Key #${i + 1} (masked: ${key.slice(0, 6)}...) with model ${model}${useTools ? ' +tools' : ''} failed:`,
+            extractReadableError(err)
+          );
+          if (useTools && isToolOrQuotaError(err)) {
+            break;
+          }
         }
-        const result = await client.interactions.create(requestPayload as any);
-        return result;
-      } catch (err) {
-        lastError = err;
-        console.error(
-          `[GeminiMultiKey] API Key #${i + 1} (masked: ${key.slice(0, 6)}...) with model ${model} failed:`,
-          extractReadableError(err)
-        );
       }
+      if (attempts >= maxAttempts) break;
     }
   }
 
@@ -187,21 +260,121 @@ export function sanitizeMemories(raw: unknown): MemoryItem[] {
   if (!Array.isArray(raw)) return [];
   return raw
     .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
-    .slice(0, 30)
-    .map((m, idx) => ({
-      id: typeof m.id === 'string' ? m.id : `m_${idx}`,
-      content: typeof m.content === 'string' ? m.content.slice(0, 320) : '',
-      category: (m.category === 'preference' ||
+    .slice(0, 60)
+    .map((m, idx) => {
+      const category = (m.category === 'preference' ||
       m.category === 'project' ||
       m.category === 'workflow' ||
       m.category === 'fact'
         ? m.category
-        : 'fact') as MemoryItem['category'],
-      sourceAssistant: safeAssistantId(m.sourceAssistant),
-      createdAt: typeof m.createdAt === 'string' ? m.createdAt : new Date().toISOString(),
-      updatedAt: typeof m.updatedAt === 'string' ? m.updatedAt : new Date().toISOString(),
-    }))
+        : 'fact') as MemoryItem['category'];
+      const content = typeof m.content === 'string' ? m.content.trim().slice(0, 320) : '';
+      const sourceAssistant = safeAssistantId(m.sourceAssistant);
+      const scope: MemoryScope = m.scope === 'personal' ? 'personal' : 'shared';
+      const ownerPersona: AssistantId =
+        m.ownerPersona === 'hania' || m.ownerPersona === 'jarvis'
+          ? m.ownerPersona
+          : sourceAssistant;
+      const section: MemorySection =
+        m.section === 'you' || m.section === 'area' ? m.section : inferMemorySection(category);
+      const title = (
+        typeof m.title === 'string' && m.title.trim()
+          ? m.title.trim()
+          : deriveMemoryTitle(content, category)
+      ).slice(0, 60);
+
+      return {
+        id: typeof m.id === 'string' && m.id.trim() ? m.id.trim().slice(0, 128) : `m_${idx}`,
+        title,
+        content,
+        category,
+        sourceAssistant,
+        scope,
+        ownerPersona,
+        section,
+        createdAt: typeof m.createdAt === 'string' ? m.createdAt : new Date().toISOString(),
+        updatedAt: typeof m.updatedAt === 'string' ? m.updatedAt : new Date().toISOString(),
+      };
+    })
     .filter((m) => m.content.trim().length > 0);
+}
+
+function sanitizeMemoryOperations(
+  rawOps: unknown,
+  defaultAssistant: AssistantId,
+  maxOps = 4,
+): MemoryOperation[] {
+  if (!Array.isArray(rawOps)) return [];
+  const validCategories = new Set(['preference', 'project', 'fact', 'workflow']);
+  const results: MemoryOperation[] = [];
+
+  for (const item of rawOps) {
+    if (results.length >= maxOps) break;
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as Record<string, unknown>;
+    const action = raw.action;
+    if (action !== 'add' && action !== 'update' && action !== 'delete') continue;
+
+    const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim().slice(0, 128) : undefined;
+    const title =
+      typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim().slice(0, 60) : undefined;
+    const content =
+      typeof raw.content === 'string' && raw.content.trim()
+        ? raw.content.trim().replace(/\s+/g, ' ').slice(0, 320)
+        : undefined;
+    const category =
+      typeof raw.category === 'string' && validCategories.has(raw.category)
+        ? (raw.category as MemoryItem['category'])
+        : undefined;
+    const scope: MemoryScope | undefined =
+      raw.scope === 'personal' || raw.scope === 'shared' ? raw.scope : undefined;
+    const ownerPersona: AssistantId | undefined =
+      raw.ownerPersona === 'hania' || raw.ownerPersona === 'jarvis' ? raw.ownerPersona : undefined;
+    const section: MemorySection | undefined =
+      raw.section === 'you' || raw.section === 'area' ? raw.section : undefined;
+    const matchQuery =
+      typeof raw.matchQuery === 'string' && raw.matchQuery.trim()
+        ? raw.matchQuery.trim().slice(0, 100)
+        : undefined;
+
+    if (action === 'add') {
+      if (!content || content.length < 4 || !isSafeDurableMemory(content)) continue;
+      results.push({
+        action,
+        title: title || deriveMemoryTitle(content, category),
+        content,
+        category: category || 'fact',
+        scope: scope || 'shared',
+        ownerPersona: ownerPersona || defaultAssistant,
+        section: section || inferMemorySection(category || 'fact'),
+      });
+      continue;
+    }
+
+    if (action === 'update') {
+      if (content && !isSafeDurableMemory(content)) continue;
+      if (!id && !matchQuery && !title) continue;
+      results.push({
+        action,
+        id,
+        title,
+        content,
+        category,
+        scope,
+        ownerPersona,
+        section,
+        matchQuery,
+      });
+      continue;
+    }
+
+    if (action === 'delete') {
+      if (!id && !matchQuery && !title && !content) continue;
+      results.push({ action, id, matchQuery: matchQuery || title || content });
+    }
+  }
+
+  return results;
 }
 
 interface IncomingHistoryMessage {
@@ -210,22 +383,49 @@ interface IncomingHistoryMessage {
   content: string;
 }
 
-function formatConversationInput(
+function buildChatInteractionInput(
   history: IncomingHistoryMessage[],
   latestMessage: string,
-): Array<{ role: 'user' | 'model'; content: string }> {
-  const turns: Array<{ role: 'user' | 'model'; content: string }> = [];
-  for (const msg of history.slice(-20)) {
+  validImages: Array<{ data: string; mimeType: string }>,
+): unknown {
+  const cleanTurns: Array<{ role: 'user' | 'model'; content: string }> = [];
+  for (const msg of history.slice(-18)) {
     if (!msg || typeof msg.content !== 'string' || !msg.content.trim()) continue;
     if (msg.role === 'user') {
-      turns.push({ role: 'user', content: msg.content.slice(0, 8000) });
+      cleanTurns.push({ role: 'user', content: msg.content.slice(0, 8000) });
     } else if (msg.role === 'assistant') {
-      const tag = msg.assistantId === 'hania' ? '[HANIA]' : '[JARVIS]';
-      turns.push({ role: 'model', content: `${tag} ${msg.content.slice(0, 8000)}` });
+      cleanTurns.push({ role: 'model', content: msg.content.slice(0, 8000) });
     }
   }
-  turns.push({ role: 'user', content: latestMessage.slice(0, 12000) });
-  return turns;
+
+  const promptText = latestMessage.slice(0, 12000) || 'Please inspect the attached image.';
+  const imageBlocks = validImages.map((img) => ({
+    type: 'image' as const,
+    data: img.data,
+    mime_type: img.mimeType as 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif',
+  }));
+
+  // Single-turn text: plain string input
+  if (cleanTurns.length === 0 && imageBlocks.length === 0) {
+    return promptText;
+  }
+
+  // Single-turn multimodal: content block array
+  if (cleanTurns.length === 0) {
+    return [{ type: 'text' as const, text: promptText }, ...imageBlocks];
+  }
+
+  // Multi-turn conversation: native Interactions API step_list format
+  return [
+    ...cleanTurns.map((t) => ({
+      type: t.role === 'user' ? ('user_input' as const) : ('model_output' as const),
+      content: [{ type: 'text' as const, text: t.content }],
+    })),
+    {
+      type: 'user_input' as const,
+      content: [{ type: 'text' as const, text: promptText }, ...imageBlocks],
+    },
+  ];
 }
 
 export function extractReadableError(err: unknown): string {
@@ -285,7 +485,6 @@ app.post('/api/chat', async (req, res) => {
   const assistantId = safeAssistantId(body.assistantId);
   const assistantAccess = safeAssistantAccess(body.assistantAccess);
   const customNames = safeCustomNames(body);
-  const activeDisplayName = resolveAssistantDisplayName(assistantId, customNames);
   const addressMeAs = typeof body.addressMeAs === 'string' ? body.addressMeAs.slice(0, 40) : '';
   const responseStyle = safeResponseStyle(body.responseStyle);
   const replyLanguage =
@@ -294,6 +493,11 @@ app.post('/api/chat', async (req, res) => {
   const useMemory = body.useMemory !== false;
   const webSearchEnabled = body.webSearchEnabled === true;
   const history = Array.isArray(body.history) ? (body.history as IncomingHistoryMessage[]) : [];
+  const explicitRoute =
+    body.route === 'jarvis' || body.route === 'hania' || body.route === 'both'
+      ? (body.route as PersonaRoute)
+      : undefined;
+  const route = explicitRoute ?? resolvePersonaRouting(message, assistantAccess, customNames);
 
   const systemInstruction = buildAssistantSystemInstruction({
     assistantId,
@@ -305,28 +509,10 @@ app.post('/api/chat', async (req, res) => {
     jarvisName: customNames.jarvisName,
     haniaName: customNames.haniaName,
     assistantAccess,
+    route,
   });
 
-  const formattedTurns = formatConversationInput(history, message || 'Please inspect the attached image.');
-  const textPayload =
-    formattedTurns.length === 1
-      ? message || 'Please inspect the attached image.'
-      : formattedTurns
-          .map((t) => `${t.role === 'user' ? 'User' : 'Assistant'}: ${t.content}`)
-          .join('\n\n') +
-        `\n\nRespond as ${activeDisplayName} (do not prefix with [JARVIS] or [HANIA]).`;
-
-  const inputPayload =
-    validImages.length > 0
-      ? [
-          { type: 'text' as const, text: textPayload },
-          ...validImages.map((img) => ({
-            type: 'image' as const,
-            data: img.data,
-            mime_type: img.mimeType as 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif',
-          })),
-        ]
-      : textPayload;
+  const inputPayload = buildChatInteractionInput(history, message, validImages);
 
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -334,6 +520,7 @@ app.post('/api/chat', async (req, res) => {
   res.setHeader('X-Accel-Buffering', 'no');
   try {
     res.flushHeaders?.();
+    res.write(': ok\n\n');
   } catch {
     // Ignore on serverless response wrappers that manage header flushing automatically
   }
@@ -349,10 +536,11 @@ app.post('/api/chat', async (req, res) => {
 
   try {
     const stream = await createInteractionWithFallback({
-      model: 'gemini-3.5-flash-lite',
+      model: 'gemini-helium',
       input: inputPayload,
       system_instruction: systemInstruction,
       ...(webSearchEnabled ? { tools: [{ type: 'google_search' }] } : {}),
+      generation_config: { thinking_level: 'minimal' },
       stream: true,
       store: false,
       preferFallback: body.preferFallback === true,
@@ -370,6 +558,14 @@ app.post('/api/chat', async (req, res) => {
       ) {
         sentAnyText = true;
         res.write(`data: ${JSON.stringify({ type: 'delta', text: event.delta.text })}\n\n`);
+      } else if (
+        event.event_type === 'interaction.completed' &&
+        !sentAnyText &&
+        typeof event.interaction?.output_text === 'string' &&
+        event.interaction.output_text.trim().length > 0
+      ) {
+        sentAnyText = true;
+        res.write(`data: ${JSON.stringify({ type: 'delta', text: event.interaction.output_text })}\n\n`);
       } else if (event.event_type === 'error') {
         const errText = extractReadableError(
           new Error(
@@ -478,9 +674,10 @@ app.post('/api/ide/assist', async (req, res) => {
 
   try {
     const interaction: any = await createInteractionWithFallback({
-      model: 'gemini-3.5-flash-lite',
+      model: 'gemini-helium',
       input: userTask,
       system_instruction: systemInstruction,
+      generation_config: { thinking_level: 'low' },
       store: false,
       preferFallback: body.preferFallback === true,
     });
@@ -562,10 +759,10 @@ app.post('/api/tts', async (req, res) => {
   }
 });
 
-// Automatic AI task & selective long-term memory extraction across conversations
+// Automatic AI task & dual-persona long-term memory CRUD analyzer across conversations
 app.post('/api/workspace/analyze', async (req, res) => {
   if (getApiKeys().length === 0) {
-    res.status(503).json({ error: 'Server AI credentials are not configured yet.', tasks: [], memories: [] });
+    res.status(503).json({ error: 'Server AI credentials are not configured yet.', tasks: [], memories: [], operations: [], forgetTargets: [] });
     return;
   }
 
@@ -581,48 +778,65 @@ app.post('/api/workspace/analyze', async (req, res) => {
   const existingTasks = Array.isArray(body.existingTasks)
     ? body.existingTasks.filter((t: unknown): t is string => typeof t === 'string').slice(0, 30)
     : [];
-  const existingMemories = Array.isArray(body.existingMemories)
+  const structuredExisting = sanitizeMemories(body.existingMemoryItems);
+  const legacyExistingStrings: string[] = Array.isArray(body.existingMemories)
     ? body.existingMemories.filter((m: unknown): m is string => typeof m === 'string').slice(0, 40)
     : [];
 
   if (!transcript && !userMessage && !assistantReply) {
-    res.status(400).json({ error: 'Conversation text is required.', tasks: [], memories: [] });
+    res.status(400).json({ error: 'Conversation text is required.', tasks: [], memories: [], operations: [], forgetTargets: [] });
     return;
   }
 
+  const existingMemoryContext =
+    structuredExisting.length > 0
+      ? structuredExisting
+          .map(
+            (m) =>
+              `- [id=${m.id}] [scope=${m.scope || 'shared'}] [persona=${m.ownerPersona || m.sourceAssistant}] [section=${m.section || 'you'}] [category=${m.category}] ${m.title ? `${m.title}: ` : ''}${m.content}`,
+          )
+          .join('\n')
+      : legacyExistingStrings.map((s: string) => `- ${s}`).join('\n');
+
   const systemInstruction = [
-    `You are the strict durable memory and task analyzer for ${activeDisplayName}.`,
-    'Inspect the conversation turn and return strict JSON with three arrays: "tasks", "memories", and "forgetTargets".',
+    `You are the strict dual-persona memory CRUD and task analyzer for ${activeDisplayName}.`,
+    'Inspect the conversation turn and return strict JSON with: "tasks", "operations", "memories", and "forgetTargets".',
     captureTasks
       ? 'TASKS RULES: Extract ONLY concrete, actionable follow-up tasks or deliverables discussed or committed to in this conversation (max 3). Skip vague ideas or items already in Existing Tasks. Keep each task under 95 characters starting with a verb.'
       : 'TASKS RULES: Return an empty "tasks" array.',
     captureMemory
       ? [
-          'DURABLE MEMORY RULES (STRICT — FOLLOW EVERY RULE):',
-          '- Save ONLY facts the user explicitly stated that remain true tomorrow (name, work/profession, skills, likes/interests, active project, goals, preferences) (max 2).',
-          '- ZERO INFERENCE: Never assume or deduce unstated labels. If the user says "mujhe React pasand hai", save "User likes React" or "User React ko pasand karta hai" — NEVER "User is a frontend developer".',
-          '- NO TEMPORARY STATE: Never save today\'s mood, tomorrow\'s meeting, one-off questions, greetings, or small talk.',
-          '- SENSITIVE TOPICS: Save health, religion, political opinions, or income ONLY if explicitly stated by the user AND genuinely needed for ongoing assistance.',
-          '- NEVER SAVE SECRETS/PII: Never save passwords, passcodes, PINs, credit/debit card numbers, CVVs, CNIC/national ID numbers, or bank account/IBAN numbers.',
-          '- Skip anything already covered by Existing Memories. Return [] when nothing durable was explicitly shared.',
-          '- FORGET REQUESTS: If the user says "ye bhool jao", "forget ...", or asks to delete a remembered fact, put short topic keywords or exact memory phrases to remove into "forgetTargets" (max 3); otherwise return [].',
+          'MEMORY CRUD RULES (STRICT — FOLLOW EVERY RULE):',
+          '- Emit structured "operations" (max 3) with action: "add", "update", or "delete".',
+          '- Save ONLY durable facts the user explicitly states about themselves that remain true tomorrow (name, role, city, business, skills, preferences, active projects, goals).',
+          '- ZERO INFERENCE: Never assume unstated labels. "mujhe React pasand hai" -> "User likes React", NOT "User is a frontend developer".',
+          '- NO TEMPORARY STATE: Never save today\'s mood, tomorrow\'s meeting, greetings, one-off questions, or small talk.',
+          '- NEVER SAVE SECRETS/PII: Never save passwords, PINs, card numbers, CVVs, CNIC/ID numbers, API keys, or bank/IBAN details.',
+          '- UPDATE EXISTING IN PLACE: If the user changes/corrects/expands an existing memory (e.g. city, name, role, project status), emit action="update" referencing its EXACT existing `id` instead of adding a duplicate!',
+          '- DELETE: If the user says "bhool jao", "ye bhool jao", "forget", "remove", or "delete", emit action="delete" referencing its exact `id` (or `matchQuery` keywords).',
+          '- SCOPES: Default `scope` to "shared" (both Jarvis and Hania know). Use `scope="personal"` with `ownerPersona="jarvis"` or `ownerPersona="hania"` ONLY when the user explicitly asks only one persona to remember it (e.g., "sirf Hania", "Jarvis only").',
+          '- SECTIONS: Use `section="you"` for profile, name, city, role, preferences, interests. Use `section="area"` for projects, apps, workstreams, ongoing goals, workflows.',
+          '- TITLES: Keep `title` short (1-4 words, max 40 chars), e.g., "Profile", "Location", "React App", "Daily Goal".',
+          '- Skip duplicates already captured identically in Existing Memories. Return [] when nothing durable changed.',
+          '- Also leave "memories" empty when operations already covers it; fill "forgetTargets" only with short delete keywords if any.',
         ].join('\n')
-      : 'DURABLE MEMORY RULES: Return empty "memories" and "forgetTargets" arrays.',
+      : 'MEMORY CRUD RULES: Return empty "operations", "memories", and "forgetTargets" arrays.',
   ].join('\n');
 
   const inputPayload = [
     transcript ? `Conversation transcript:\n${transcript}` : `User message:\n${userMessage}\n\nAssistant reply:\n${assistantReply}`,
     existingTasks.length > 0 ? `Existing Tasks:\n- ${existingTasks.join('\n- ')}` : '',
-    existingMemories.length > 0 ? `Existing Memories:\n- ${existingMemories.join('\n- ')}` : '',
+    existingMemoryContext ? `Existing Memories:\n${existingMemoryContext}` : 'Existing Memories: (none yet)',
   ]
     .filter(Boolean)
     .join('\n\n');
 
   try {
     const interaction: any = await createInteractionWithFallback({
-      model: 'gemini-3.5-flash-lite',
+      model: 'gemini-helium',
       input: inputPayload,
       system_instruction: systemInstruction,
+      generation_config: { thinking_level: 'minimal' },
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -640,16 +854,35 @@ app.post('/api/workspace/analyze', async (req, res) => {
                 required: ['text'],
               },
             },
+            operations: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  action: { type: 'string', enum: ['add', 'update', 'delete'] },
+                  id: { type: 'string' },
+                  title: { type: 'string' },
+                  content: { type: 'string' },
+                  category: { type: 'string', enum: ['preference', 'project', 'fact', 'workflow'] },
+                  scope: { type: 'string', enum: ['shared', 'personal'] },
+                  ownerPersona: { type: 'string', enum: ['jarvis', 'hania'] },
+                  section: { type: 'string', enum: ['you', 'area'] },
+                  matchQuery: { type: 'string' },
+                },
+                required: ['action'],
+              },
+            },
             memories: {
               type: 'array',
               items: {
                 type: 'object',
                 properties: {
+                  title: { type: 'string' },
                   content: { type: 'string' },
-                  category: {
-                    type: 'string',
-                    enum: ['preference', 'project', 'fact', 'workflow'],
-                  },
+                  category: { type: 'string', enum: ['preference', 'project', 'fact', 'workflow'] },
+                  scope: { type: 'string', enum: ['shared', 'personal'] },
+                  ownerPersona: { type: 'string', enum: ['jarvis', 'hania'] },
+                  section: { type: 'string', enum: ['you', 'area'] },
                 },
                 required: ['content', 'category'],
               },
@@ -659,7 +892,7 @@ app.post('/api/workspace/analyze', async (req, res) => {
               items: { type: 'string' },
             },
           },
-          required: ['tasks', 'memories', 'forgetTargets'],
+          required: ['tasks', 'operations', 'memories', 'forgetTargets'],
         },
       },
       store: false,
@@ -667,15 +900,16 @@ app.post('/api/workspace/analyze', async (req, res) => {
 
     const rawText = (interaction.output_text || '{}').trim();
     const cleanedJson = rawText.replace(/^```(?:json)?\n?/i, '').replace(/\n?```$/i, '').trim();
-    let parsed: { tasks?: unknown[]; memories?: unknown[]; forgetTargets?: unknown[] } = {};
+    let parsed: {
+      tasks?: unknown[];
+      operations?: unknown[];
+      memories?: unknown[];
+      forgetTargets?: unknown[];
+    } = {};
     try {
-      parsed = JSON.parse(cleanedJson) as {
-        tasks?: unknown[];
-        memories?: unknown[];
-        forgetTargets?: unknown[];
-      };
+      parsed = JSON.parse(cleanedJson) as typeof parsed;
     } catch {
-      parsed = { tasks: [], memories: [], forgetTargets: [] };
+      parsed = { tasks: [], operations: [], memories: [], forgetTargets: [] };
     }
 
     const tasks = captureTasks && Array.isArray(parsed.tasks)
@@ -689,22 +923,34 @@ app.post('/api/workspace/analyze', async (req, res) => {
           .filter((t) => t.text.length >= 4)
       : [];
 
+    const operations = captureMemory
+      ? sanitizeMemoryOperations(parsed.operations, assistantId, 3)
+      : [];
+
     const validCategories = new Set(['preference', 'project', 'fact', 'workflow']);
     const memories = captureMemory && Array.isArray(parsed.memories)
       ? parsed.memories
           .filter(
-            (item): item is { content: string; category?: string } =>
+            (item): item is Record<string, unknown> =>
               Boolean(item) &&
               typeof item === 'object' &&
               typeof (item as { content?: unknown }).content === 'string',
           )
           .slice(0, 2)
-          .map((m) => ({
-            content: m.content.trim().slice(0, 200),
-            category: (m.category && validCategories.has(m.category)
+          .map((m) => {
+            const content = String(m.content).trim().slice(0, 320);
+            const category = (typeof m.category === 'string' && validCategories.has(m.category)
               ? m.category
-              : 'fact') as MemoryItem['category'],
-          }))
+              : 'fact') as MemoryItem['category'];
+            return {
+              title: typeof m.title === 'string' && m.title.trim() ? m.title.trim().slice(0, 60) : deriveMemoryTitle(content, category),
+              content,
+              category,
+              scope: (m.scope === 'personal' ? 'personal' : 'shared') as MemoryScope,
+              ownerPersona: (m.ownerPersona === 'hania' || m.ownerPersona === 'jarvis' ? m.ownerPersona : assistantId) as AssistantId,
+              section: (m.section === 'you' || m.section === 'area' ? m.section : inferMemorySection(category)) as MemorySection,
+            };
+          })
           .filter((m) => m.content.length >= 8 && isSafeDurableMemory(m.content))
       : [];
 
@@ -715,11 +961,120 @@ app.post('/api/workspace/analyze', async (req, res) => {
           .map((t) => t.trim().slice(0, 80))
       : [];
 
-    res.json({ tasks, memories, forgetTargets });
+    res.json({ tasks, operations, memories, forgetTargets });
   } catch (err) {
     const errorText = extractReadableError(err);
     console.error('[api/workspace/analyze] error:', err);
-    res.status(502).json({ error: errorText, tasks: [], memories: [], forgetTargets: [] });
+    res.status(502).json({ error: errorText, tasks: [], operations: [], memories: [], forgetTargets: [] });
+  }
+});
+
+// Natural-language memory editor command ("Tell JARVIS what to change…")
+app.post('/api/workspace/memory-command', async (req, res) => {
+  if (getApiKeys().length === 0) {
+    res.status(503).json({ error: 'Server AI credentials are not configured yet.', ops: [], reply: '' });
+    return;
+  }
+
+  const body = req.body ?? {};
+  const command = typeof body.command === 'string' ? body.command.trim().slice(0, 1000) : '';
+  if (!command) {
+    res.status(400).json({ error: 'Please type what you want to change in memory.', ops: [], reply: '' });
+    return;
+  }
+
+  const assistantId = safeAssistantId(body.assistantId);
+  const customNames = safeCustomNames(body);
+  const jarvisName = resolveAssistantDisplayName('jarvis', customNames);
+  const haniaName = resolveAssistantDisplayName('hania', customNames);
+  const existingMemories = sanitizeMemories(body.existingMemories);
+
+  const memoryListText =
+    existingMemories.length > 0
+      ? existingMemories
+          .map(
+            (m) =>
+              `- [id=${m.id}] [scope=${m.scope || 'shared'}] [persona=${m.ownerPersona || m.sourceAssistant}] [section=${m.section || 'you'}] [category=${m.category}] ${m.title}: ${m.content}`,
+          )
+          .join('\n')
+      : '(empty)';
+
+  const systemInstruction = [
+    `You are the memory manager for ${jarvisName} and ${haniaName}.`,
+    'The user is editing their saved long-term memory using a direct command in Roman Urdu or English.',
+    'Translate the command into exact JSON operations ("ops") and a single short confirmation line ("reply").',
+    'RULES:',
+    '- Supported actions: "add", "update", "delete".',
+    '- For "update" or "delete", match the exact existing `id` whenever possible.',
+    '- NEVER save passwords, card numbers, CNIC/ID numbers, API keys, or bank details. If requested, return empty ops and refuse politely in one short line.',
+    '- Scopes: "shared" (default, both Jarvis and Hania know) or "personal" (`ownerPersona`: "jarvis" or "hania") when explicitly requested (e.g. "sirf Hania", "Hania only", "Jarvis personal").',
+    '- Sections: "you" (profile, name, role, city, preferences, interests) or "area" (projects, goals, workflows, apps).',
+    '- Titles: crisp 1-4 word labels (e.g. "Profile", "City", "React App").',
+    '- Keep "reply" concise (one short sentence) in the same language as the user command.',
+  ].join('\n');
+
+  const inputPayload = `Current saved memories:\n${memoryListText}\n\nUser command:\n${command}`;
+
+  try {
+    const interaction: any = await createInteractionWithFallback({
+      model: 'gemini-helium',
+      input: inputPayload,
+      system_instruction: systemInstruction,
+      generation_config: { thinking_level: 'minimal' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            ops: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  action: { type: 'string', enum: ['add', 'update', 'delete'] },
+                  id: { type: 'string' },
+                  title: { type: 'string' },
+                  content: { type: 'string' },
+                  category: { type: 'string', enum: ['preference', 'project', 'fact', 'workflow'] },
+                  scope: { type: 'string', enum: ['shared', 'personal'] },
+                  ownerPersona: { type: 'string', enum: ['jarvis', 'hania'] },
+                  section: { type: 'string', enum: ['you', 'area'] },
+                  matchQuery: { type: 'string' },
+                },
+                required: ['action'],
+              },
+            },
+            reply: { type: 'string' },
+          },
+          required: ['ops', 'reply'],
+        },
+      },
+      store: false,
+    });
+
+    const rawText = (interaction.output_text || '{}').trim();
+    const cleanedJson = rawText.replace(/^```(?:json)?\n?/i, '').replace(/\n?```$/i, '').trim();
+    let parsed: { ops?: unknown[]; reply?: unknown } = {};
+    try {
+      parsed = JSON.parse(cleanedJson) as { ops?: unknown[]; reply?: unknown };
+    } catch {
+      parsed = { ops: [], reply: '' };
+    }
+
+    const ops = sanitizeMemoryOperations(parsed.ops, assistantId, 6);
+    const reply =
+      typeof parsed.reply === 'string' && parsed.reply.trim()
+        ? parsed.reply.trim().slice(0, 220)
+        : ops.length > 0
+          ? 'Memory updated.'
+          : 'No memory change was made.';
+
+    res.json({ ops, reply });
+  } catch (err) {
+    const errorText = extractReadableError(err);
+    console.error('[api/workspace/memory-command] error:', err);
+    res.status(502).json({ error: errorText, ops: [], reply: '' });
   }
 });
 

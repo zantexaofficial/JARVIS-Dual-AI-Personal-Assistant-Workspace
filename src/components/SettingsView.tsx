@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowUp,
   Bot,
   Check,
   Database,
   Download,
   Info,
   Keyboard,
+  Loader2,
   LogOut,
   Mic,
   Plus,
@@ -24,6 +27,8 @@ import type {
   AssistantId,
   DensityMode,
   MemoryItem,
+  MemoryScope,
+  MemorySection,
   ResponseStyle,
   ThemeMode,
 } from '../types.ts';
@@ -32,6 +37,12 @@ import {
   isAssistantEnabled,
   resolveAssistantDisplayName,
 } from '../utils/assistant.ts';
+import {
+  formatMemoryUpdatedDate,
+  isSafeDurableMemory,
+  normalizeMemoryItem,
+  type AddMemoryOptions,
+} from '../utils/memory.ts';
 import { countChangedSettingsFields, normalizeSettings } from '../utils/settings.ts';
 import { filterSettingsCategories, type SettingsCategoryConfig } from '../utils/navigation.ts';
 import { ConfirmModal } from './ConfirmModal.tsx';
@@ -48,7 +59,12 @@ interface SettingsViewProps {
   };
   onSignOut?: () => Promise<void> | void;
   onSaveSettings: (next: AppSettings) => void;
-  onAddMemory: (content: string, category: MemoryItem['category']) => void;
+  onAddMemory: (content: string, category: MemoryItem['category'], options?: AddMemoryOptions) => void;
+  onUpdateMemory?: (
+    id: string,
+    patch: Partial<Pick<MemoryItem, 'title' | 'content' | 'category' | 'scope' | 'ownerPersona' | 'section'>>,
+  ) => void;
+  onRunMemoryCommand?: (command: string) => Promise<{ ok: boolean; message: string }>;
   onDeleteMemory: (id: string) => void;
   onClearMemories: () => void;
   onClearAllHistory: () => void;
@@ -137,6 +153,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSignOut,
   onSaveSettings,
   onAddMemory,
+  onUpdateMemory,
+  onRunMemoryCommand,
   onDeleteMemory,
   onClearMemories,
   onClearAllHistory,
@@ -150,8 +168,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [query, setQuery] = useState('');
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [showAddMemForm, setShowAddMemForm] = useState(false);
+  const [newMemTitle, setNewMemTitle] = useState('');
   const [newMemText, setNewMemText] = useState('');
-  const [newMemCat, setNewMemCat] = useState<MemoryItem['category']>('preference');
+  const [newMemCat, setNewMemCat] = useState<MemoryItem['category']>('fact');
+  const [newMemScope, setNewMemScope] = useState<MemoryScope>('shared');
+  const [newMemPersona, setNewMemPersona] = useState<AssistantId>('jarvis');
+  const [newMemSection, setNewMemSection] = useState<MemorySection>('you');
+  const [editingMemId, setEditingMemId] = useState<string | null>(null);
+  const [editMemDraft, setEditMemDraft] = useState<{
+    title: string;
+    content: string;
+    category: MemoryItem['category'];
+    scope: MemoryScope;
+    ownerPersona: AssistantId;
+    section: MemorySection;
+  } | null>(null);
+  const [memCommand, setMemCommand] = useState('');
+  const [memCommandBusy, setMemCommandBusy] = useState(false);
+  const [memCommandStatus, setMemCommandStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const [testingVoice, setTestingVoice] = useState<AssistantId | null>(null);
   const [confirmKind, setConfirmKind] = useState<'memories' | 'history' | 'reset' | null>(null);
@@ -187,6 +222,91 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const assistantSummaryNames = bothAssistantsActive
     ? `${jarvisLabel} and ${haniaLabel}`
     : activeOnlyLabel;
+
+  const normalizedMemories = useMemo(
+    () => memories.map(normalizeMemoryItem),
+    [memories],
+  );
+  const sharedYouMemories = useMemo(
+    () => normalizedMemories.filter((m) => m.scope !== 'personal' && m.section !== 'area'),
+    [normalizedMemories],
+  );
+  const sharedAreaMemories = useMemo(
+    () => normalizedMemories.filter((m) => m.scope !== 'personal' && m.section === 'area'),
+    [normalizedMemories],
+  );
+  const jarvisPersonalMemories = useMemo(
+    () =>
+      normalizedMemories.filter(
+        (m) => m.scope === 'personal' && (m.ownerPersona ?? m.sourceAssistant) === 'jarvis',
+      ),
+    [normalizedMemories],
+  );
+  const haniaPersonalMemories = useMemo(
+    () =>
+      normalizedMemories.filter(
+        (m) => m.scope === 'personal' && (m.ownerPersona ?? m.sourceAssistant) === 'hania',
+      ),
+    [normalizedMemories],
+  );
+
+  const startEditMemory = (m: MemoryItem) => {
+    const nm = normalizeMemoryItem(m);
+    if (editingMemId === nm.id) {
+      setEditingMemId(null);
+      setEditMemDraft(null);
+      return;
+    }
+    setEditingMemId(nm.id);
+    setEditMemDraft({
+      title: nm.title || '',
+      content: nm.content,
+      category: nm.category,
+      scope: nm.scope || 'shared',
+      ownerPersona: nm.ownerPersona || nm.sourceAssistant,
+      section: nm.section || 'you',
+    });
+  };
+
+  const handleSaveMemoryEdit = (id: string) => {
+    if (!editMemDraft) return;
+    const cleanContent = editMemDraft.content.trim();
+    if (!cleanContent || !isSafeDurableMemory(cleanContent)) {
+      setMemCommandStatus({
+        ok: false,
+        message: 'Sensitive data (passwords, CNIC, cards, bank details) cannot be saved in memory.',
+      });
+      return;
+    }
+    onUpdateMemory?.(id, {
+      title: editMemDraft.title.trim() || undefined,
+      content: cleanContent,
+      category: editMemDraft.category,
+      scope: editMemDraft.scope,
+      ownerPersona: editMemDraft.ownerPersona,
+      section: editMemDraft.section,
+    });
+    setEditingMemId(null);
+    setEditMemDraft(null);
+    setMemCommandStatus({ ok: true, message: 'Memory updated.' });
+  };
+
+  const handleSubmitMemoryCommand = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = memCommand.trim();
+    if (!trimmed || memCommandBusy || !onRunMemoryCommand) return;
+    setMemCommandBusy(true);
+    setMemCommandStatus(null);
+    try {
+      const res = await onRunMemoryCommand(trimmed);
+      setMemCommandStatus(res);
+      if (res.ok) setMemCommand('');
+    } catch {
+      setMemCommandStatus({ ok: false, message: 'Could not update memory right now.' });
+    } finally {
+      setMemCommandBusy(false);
+    }
+  };
 
   const handleSave = () => {
     const normalized = normalizeSettings(draft);
@@ -370,8 +490,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5 md:px-9 md:pt-1 md:pb-8">
-            <div className="mx-auto max-w-[580px]">
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5 md:px-9 md:pt-1 md:pb-6">
+            <div className={`mx-auto max-w-[600px] ${tab === 'memory' ? 'flex min-h-full flex-col' : ''}`}>
               {!activeCategoryMeta && query && (
                 <div className="py-12 text-center text-[13.5px]" style={{ color: 'var(--text-muted)' }}>
                   Try searching for theme, voice, memory, or backup.
@@ -1003,139 +1123,453 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               )}
 
-              {tab === 'memory' && (
-                <div>
-                  <h1 className="m-0 text-[22px] font-bold tracking-[-0.02em]">Memory</h1>
-                  <p className="mt-1 mb-5 text-[13.5px]" style={{ color: 'var(--text-muted)' }}>
-                    {bothAssistantsActive
-                      ? `Shared long-term memory across both ${jarvisLabel} and ${haniaLabel}.`
-                      : `Long-term memory remembered by ${activeOnlyLabel} across chats.`}
-                  </p>
+              {tab === 'memory' && (() => {
+                const renderMemorySection = (label: string, items: MemoryItem[]) => (
+                  <section key={label} className="mb-6">
+                    <h2
+                      className="m-0 pb-2 text-[13.5px] font-medium"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      {label}
+                    </h2>
+                    <div
+                      className="divide-y border-t border-b"
+                      style={{ borderColor: 'var(--border-soft)' }}
+                    >
+                      {items.map((m) => {
+                        const isEditing = editingMemId === m.id && editMemDraft !== null;
+                        return (
+                          <div key={m.id} style={{ borderColor: 'var(--border-soft)' }}>
+                            <button
+                              type="button"
+                              onClick={() => startEditMemory(m)}
+                              className="jv-hover jv-focus grid w-full grid-cols-1 gap-1 border-0 bg-transparent px-1 py-3.5 text-left transition-colors sm:grid-cols-[minmax(130px,180px)_1fr_auto] sm:items-center sm:gap-5"
+                              aria-expanded={isEditing}
+                            >
+                              <span
+                                className="truncate text-[14px] font-medium"
+                                style={{ color: 'var(--text-primary)' }}
+                              >
+                                {m.title || 'Note'}
+                              </span>
+                              <span
+                                className="truncate text-[13.5px]"
+                                style={{ color: 'var(--text-muted)' }}
+                              >
+                                {m.content}
+                              </span>
+                              <span
+                                className="text-[12.5px] whitespace-nowrap tabular-nums"
+                                style={{ color: 'var(--text-faint)' }}
+                              >
+                                {formatMemoryUpdatedDate(m.updatedAt)}
+                              </span>
+                            </button>
 
-                  <ToggleRow
-                    label="Remember across chats"
-                    desc="Save helpful facts so you never have to repeat yourself."
-                    checked={draft.ai.memoryEnabled}
-                    onChange={(v) =>
-                      setDraft({ ...draft, ai: { ...draft.ai, memoryEnabled: v } })
-                    }
-                  />
-                  <ToggleRow
-                    label="Use memory in replies"
-                    desc="Include saved memories when generating responses."
-                    checked={draft.ai.useMemoryInReplies}
-                    onChange={(v) =>
-                      setDraft({ ...draft, ai: { ...draft.ai, useMemoryInReplies: v } })
-                    }
-                  />
+                            {isEditing && editMemDraft && (
+                              <div
+                                className="space-y-3 border-t px-1 py-3.5"
+                                style={{ borderColor: 'var(--border-soft)' }}
+                              >
+                                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                                  <input
+                                    aria-label="Edit memory title"
+                                    maxLength={60}
+                                    value={editMemDraft.title}
+                                    onChange={(e) =>
+                                      setEditMemDraft({ ...editMemDraft, title: e.target.value })
+                                    }
+                                    placeholder="Title (e.g. Profile)"
+                                    className="jv-focus h-9 rounded-lg border px-3 text-[13px] outline-none"
+                                    style={inputStyle}
+                                  />
+                                  <select
+                                    aria-label="Edit memory scope"
+                                    value={
+                                      editMemDraft.scope === 'personal'
+                                        ? `personal:${editMemDraft.ownerPersona}`
+                                        : 'shared'
+                                    }
+                                    onChange={(e) => {
+                                      const v = e.target.value;
+                                      if (v === 'shared') {
+                                        setEditMemDraft({ ...editMemDraft, scope: 'shared' });
+                                      } else if (v === 'personal:jarvis') {
+                                        setEditMemDraft({
+                                          ...editMemDraft,
+                                          scope: 'personal',
+                                          ownerPersona: 'jarvis',
+                                        });
+                                      } else {
+                                        setEditMemDraft({
+                                          ...editMemDraft,
+                                          scope: 'personal',
+                                          ownerPersona: 'hania',
+                                        });
+                                      }
+                                    }}
+                                    className="jv-focus h-9 rounded-lg border px-2.5 text-[13px] outline-none"
+                                    style={inputStyle}
+                                  >
+                                    <option value="shared">Shared ({jarvisLabel} &amp; {haniaLabel})</option>
+                                    <option value="personal:jarvis">{jarvisLabel} personal</option>
+                                    <option value="personal:hania">{haniaLabel} personal</option>
+                                  </select>
+                                </div>
 
-                  <div className="mt-6">
-                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[14px] font-semibold tabular-nums">
-                        Saved memories ({memories.length})
-                      </span>
-                      <div className="flex gap-2">
+                                <textarea
+                                  aria-label="Edit memory content"
+                                  rows={2}
+                                  maxLength={320}
+                                  value={editMemDraft.content}
+                                  onChange={(e) =>
+                                    setEditMemDraft({ ...editMemDraft, content: e.target.value })
+                                  }
+                                  className="jv-focus w-full resize-none rounded-lg border px-3 py-2 text-[13.5px] leading-snug outline-none"
+                                  style={inputStyle}
+                                />
+
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <select
+                                      aria-label="Edit memory section"
+                                      value={editMemDraft.section}
+                                      onChange={(e) =>
+                                        setEditMemDraft({
+                                          ...editMemDraft,
+                                          section: e.target.value as MemorySection,
+                                        })
+                                      }
+                                      className="jv-focus h-8 rounded-lg border px-2 text-[12.5px] outline-none"
+                                      style={inputStyle}
+                                    >
+                                      <option value="you">You</option>
+                                      <option value="area">Areas</option>
+                                    </select>
+                                    <select
+                                      aria-label="Edit memory category"
+                                      value={editMemDraft.category}
+                                      onChange={(e) =>
+                                        setEditMemDraft({
+                                          ...editMemDraft,
+                                          category: e.target.value as MemoryItem['category'],
+                                        })
+                                      }
+                                      className="jv-focus h-8 rounded-lg border px-2 text-[12.5px] outline-none"
+                                      style={inputStyle}
+                                    >
+                                      <option value="fact">Fact</option>
+                                      <option value="preference">Preference</option>
+                                      <option value="project">Project</option>
+                                      <option value="workflow">Workflow</option>
+                                    </select>
+                                  </div>
+
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      aria-label={`Delete memory ${m.content}`}
+                                      onClick={() => {
+                                        onDeleteMemory(m.id);
+                                        setEditingMemId(null);
+                                        setEditMemDraft(null);
+                                      }}
+                                      className="jv-hover jv-focus flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[12.5px] font-medium"
+                                      style={{
+                                        borderColor: 'var(--status-danger-border)',
+                                        backgroundColor: 'transparent',
+                                        color: 'var(--status-danger)',
+                                      }}
+                                    >
+                                      <Trash2 size={13} />
+                                      <span>Delete</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingMemId(null);
+                                        setEditMemDraft(null);
+                                      }}
+                                      className="jv-hover jv-focus h-8 rounded-lg border px-2.5 text-[12.5px] font-medium"
+                                      style={inputStyle}
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSaveMemoryEdit(m.id)}
+                                      className="jv-focus h-8 rounded-lg border-0 px-3 text-[12.5px] font-semibold text-white"
+                                      style={{ backgroundColor: 'var(--accent)' }}
+                                    >
+                                      Save
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                );
+
+                return (
+                  <div className="flex min-h-full flex-col">
+                    {/* Claude-style breadcrumb header */}
+                    <div className="mb-6 flex items-center justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-2 text-[14.5px]">
                         <button
                           type="button"
-                          onClick={() => setConfirmKind('history')}
-                          className="jv-hover jv-focus h-8 rounded-lg border px-2.5 text-[12px] font-semibold"
-                          style={{
-                            borderColor: 'var(--status-danger-border)',
-                            backgroundColor: 'transparent',
-                            color: 'var(--status-danger)',
-                          }}
+                          onClick={() => setTab('assistant')}
+                          className="jv-hover jv-focus flex items-center gap-1.5 rounded-md border-0 bg-transparent px-1 py-0.5 text-[14.5px] font-medium whitespace-nowrap"
+                          style={{ color: 'var(--text-muted)' }}
                         >
-                          Clear chats
+                          <ArrowLeft size={15} />
+                          <span>{bothAssistantsActive ? `${jarvisLabel} & ${haniaLabel}` : activeOnlyLabel}</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmKind('memories')}
-                          className="jv-hover jv-focus h-8 rounded-lg border px-2.5 text-[12px] font-semibold"
-                          style={{
-                            borderColor: 'var(--status-danger-border)',
-                            backgroundColor: 'transparent',
-                            color: 'var(--status-danger)',
-                          }}
+                        <span aria-hidden="true" style={{ color: 'var(--text-faint)' }}>
+                          /
+                        </span>
+                        <h1
+                          className="m-0 truncate text-[14.5px] font-semibold"
+                          style={{ color: 'var(--text-primary)' }}
                         >
-                          Clear memory
-                        </button>
+                          Memory
+                        </h1>
                       </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowAddMemForm((v) => !v)}
+                        className="jv-hover jv-focus flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-[12.5px] font-medium whitespace-nowrap"
+                        style={inputStyle}
+                      >
+                        {showAddMemForm ? <X size={13} /> : <Plus size={13} />}
+                        <span>{showAddMemForm ? 'Close' : 'Add'}</span>
+                      </button>
                     </div>
 
-                    <form
-                      className="mb-4 flex flex-col gap-2 sm:flex-row"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (!newMemText.trim()) return;
-                        onAddMemory(newMemText.trim(), newMemCat);
-                        setNewMemText('');
-                      }}
-                    >
-                      <input
-                        aria-label="New memory"
-                        value={newMemText}
-                        onChange={(e) => setNewMemText(e.target.value)}
-                        placeholder="Add a shared fact or preference"
-                        className="jv-focus h-10 flex-1 rounded-lg border px-3 text-[13px] outline-none sm:h-9"
-                        style={inputStyle}
-                      />
-                      <div className="flex gap-2">
-                        <select
-                          aria-label="Memory category"
-                          value={newMemCat}
-                          onChange={(e) => setNewMemCat(e.target.value as MemoryItem['category'])}
-                          className="jv-focus h-10 flex-1 rounded-lg border px-2.5 text-[12.5px] font-medium outline-none sm:h-9 sm:flex-initial"
+                    {showAddMemForm && (
+                      <form
+                        className="mb-6 space-y-2.5 border-b pb-5"
+                        style={{ borderColor: 'var(--border-soft)' }}
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const clean = newMemText.trim();
+                          if (!clean) return;
+                          if (!isSafeDurableMemory(clean)) {
+                            setMemCommandStatus({
+                              ok: false,
+                              message: 'Sensitive data (passwords, CNIC, cards, bank details) cannot be saved.',
+                            });
+                            return;
+                          }
+                          onAddMemory(clean, newMemCat, {
+                            title: newMemTitle.trim() || undefined,
+                            scope: newMemScope,
+                            ownerPersona: newMemScope === 'personal' ? newMemPersona : undefined,
+                            section: newMemSection,
+                          });
+                          setNewMemTitle('');
+                          setNewMemText('');
+                          setShowAddMemForm(false);
+                          setMemCommandStatus({ ok: true, message: 'Memory saved.' });
+                        }}
+                      >
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <input
+                            aria-label="Memory title"
+                            maxLength={60}
+                            value={newMemTitle}
+                            onChange={(e) => setNewMemTitle(e.target.value)}
+                            placeholder="Title (e.g. Profile, React App)"
+                            className="jv-focus h-9 rounded-lg border px-3 text-[13px] outline-none"
+                            style={inputStyle}
+                          />
+                          <select
+                            aria-label="Memory scope"
+                            value={newMemScope === 'personal' ? `personal:${newMemPersona}` : 'shared'}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              if (v === 'shared') {
+                                setNewMemScope('shared');
+                              } else if (v === 'personal:jarvis') {
+                                setNewMemScope('personal');
+                                setNewMemPersona('jarvis');
+                              } else {
+                                setNewMemScope('personal');
+                                setNewMemPersona('hania');
+                              }
+                            }}
+                            className="jv-focus h-9 rounded-lg border px-2.5 text-[13px] outline-none"
+                            style={inputStyle}
+                          >
+                            <option value="shared">Shared ({jarvisLabel} &amp; {haniaLabel})</option>
+                            <option value="personal:jarvis">{jarvisLabel} personal</option>
+                            <option value="personal:hania">{haniaLabel} personal</option>
+                          </select>
+                        </div>
+                        <input
+                          aria-label="New memory"
+                          maxLength={320}
+                          value={newMemText}
+                          onChange={(e) => setNewMemText(e.target.value)}
+                          placeholder="What should be remembered across chats?"
+                          className="jv-focus h-9 w-full rounded-lg border px-3 text-[13px] outline-none"
                           style={inputStyle}
-                        >
-                          <option value="preference">Preference</option>
-                          <option value="project">Project</option>
-                          <option value="workflow">Workflow</option>
-                          <option value="fact">Fact</option>
-                        </select>
-                        <button
-                          type="submit"
-                          className="jv-focus flex h-10 shrink-0 items-center gap-1 rounded-lg border-0 px-3.5 text-[12.5px] font-semibold text-white sm:h-9"
-                          style={{ backgroundColor: 'var(--accent)' }}
-                        >
-                          <Plus size={14} /> Add
-                        </button>
-                      </div>
-                    </form>
-
-                    <div className="divide-y" style={{ borderColor: 'var(--border-soft)' }}>
-                      {memories.map((m) => (
-                        <div
-                          key={m.id}
-                          className="flex items-start justify-between gap-3 py-3"
-                          style={{ borderColor: 'var(--border-soft)' }}
-                        >
-                          <div className="min-w-0">
-                            <div className="text-[13.5px] font-medium">{m.content}</div>
-                            <div className="mt-0.5 text-[12px]" style={{ color: 'var(--text-faint)' }}>
-                              {m.category.charAt(0).toUpperCase() + m.category.slice(1)} · via{' '}
-                              {formatAssistantLabel(m.sourceAssistant, draft)}
-                            </div>
+                        />
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex gap-2">
+                            <select
+                              aria-label="Memory section"
+                              value={newMemSection}
+                              onChange={(e) => setNewMemSection(e.target.value as MemorySection)}
+                              className="jv-focus h-8 rounded-lg border px-2 text-[12.5px] outline-none"
+                              style={inputStyle}
+                            >
+                              <option value="you">You</option>
+                              <option value="area">Areas</option>
+                            </select>
+                            <select
+                              aria-label="Memory category"
+                              value={newMemCat}
+                              onChange={(e) => setNewMemCat(e.target.value as MemoryItem['category'])}
+                              className="jv-focus h-8 rounded-lg border px-2 text-[12.5px] outline-none"
+                              style={inputStyle}
+                            >
+                              <option value="fact">Fact</option>
+                              <option value="preference">Preference</option>
+                              <option value="project">Project</option>
+                              <option value="workflow">Workflow</option>
+                            </select>
                           </div>
                           <button
-                            type="button"
-                            aria-label={`Delete memory ${m.content}`}
-                            onClick={() => onDeleteMemory(m.id)}
-                            className="jv-hover jv-focus flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border-0 bg-transparent"
-                            style={{ color: 'var(--status-danger)' }}
+                            type="submit"
+                            className="jv-focus h-8 rounded-lg border-0 px-3.5 text-[12.5px] font-semibold text-white"
+                            style={{ backgroundColor: 'var(--accent)' }}
                           >
-                            <Trash2 size={14} />
+                            Save memory
                           </button>
                         </div>
-                      ))}
-                      {memories.length === 0 && (
-                        <div className="py-8 text-center text-[13px]" style={{ color: 'var(--text-faint)' }}>
-                          No shared memories stored yet.
+                      </form>
+                    )}
+
+                    {/* Grouped Memory Sections matching reference screenshot */}
+                    <div className="flex-1">
+                      {sharedYouMemories.length > 0 && renderMemorySection('You', sharedYouMemories)}
+                      {sharedAreaMemories.length > 0 && renderMemorySection('Areas', sharedAreaMemories)}
+                      {jarvisPersonalMemories.length > 0 &&
+                        renderMemorySection(`${jarvisLabel} personal`, jarvisPersonalMemories)}
+                      {haniaPersonalMemories.length > 0 &&
+                        renderMemorySection(`${haniaLabel} personal`, haniaPersonalMemories)}
+
+                      {normalizedMemories.length === 0 && (
+                        <div
+                          className="border-t border-b py-12 text-center text-[13.5px]"
+                          style={{ borderColor: 'var(--border-soft)', color: 'var(--text-faint)' }}
+                        >
+                          Nothing saved yet. Tell {jarvisLabel} or {haniaLabel} about yourself in chat or below.
                         </div>
                       )}
+
+                      <div className="mt-2 pt-2">
+                        <ToggleRow
+                          label="Remember across chats"
+                          desc="Automatically save, update, or forget durable facts you mention."
+                          checked={draft.ai.memoryEnabled}
+                          onChange={(v) =>
+                            setDraft({ ...draft, ai: { ...draft.ai, memoryEnabled: v } })
+                          }
+                        />
+                        <ToggleRow
+                          label="Use memory in replies"
+                          desc="Include scoped long-term memory in every conversation."
+                          checked={draft.ai.useMemoryInReplies}
+                          onChange={(v) =>
+                            setDraft({ ...draft, ai: { ...draft.ai, useMemoryInReplies: v } })
+                          }
+                        />
+                        <div className="flex flex-wrap items-center justify-end gap-4 pt-4">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmKind('history')}
+                            className="jv-hover jv-focus border-0 bg-transparent px-1 py-1 text-[12.5px] font-medium"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            Clear chats
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmKind('memories')}
+                            className="jv-hover jv-focus border-0 bg-transparent px-1 py-1 text-[12.5px] font-medium"
+                            style={{ color: 'var(--status-danger)' }}
+                          >
+                            Clear all memory
+                          </button>
+                        </div>
+                      </div>
                     </div>
+
+                    {/* Sticky bottom natural-language editor bar ("Tell Claude what to change") */}
+                    {onRunMemoryCommand && (
+                      <div className="sticky bottom-0 mt-6 bg-gradient-to-t from-[var(--bg-editor)] via-[var(--bg-editor)] to-transparent pt-3 pb-1">
+                        {memCommandStatus && (
+                          <div
+                            className="mb-2 px-2 text-[12.5px] font-medium"
+                            style={{
+                              color: memCommandStatus.ok
+                                ? 'var(--status-ok-text)'
+                                : 'var(--status-danger)',
+                            }}
+                          >
+                            {memCommandStatus.message}
+                          </div>
+                        )}
+                        <form
+                          onSubmit={handleSubmitMemoryCommand}
+                          className="flex h-12 items-center gap-2 rounded-full border pr-1.5 pl-4 transition-colors"
+                          style={{
+                            backgroundColor: 'var(--bg-card-solid)',
+                            borderColor: 'var(--border-main)',
+                            boxShadow: 'var(--shadow-card)',
+                          }}
+                        >
+                          <input
+                            aria-label="Tell assistant what to change in memory"
+                            value={memCommand}
+                            onChange={(e) => setMemCommand(e.target.value)}
+                            disabled={memCommandBusy}
+                            placeholder={`Tell ${bothAssistantsActive ? jarvisLabel : activeOnlyLabel} what to change`}
+                            className="min-w-0 flex-1 border-0 bg-transparent text-[13.5px] outline-none"
+                            style={{ color: 'var(--text-primary)' }}
+                          />
+                          <button
+                            type="submit"
+                            disabled={!memCommand.trim() || memCommandBusy}
+                            aria-label="Apply memory change"
+                            className="jv-focus flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-0 transition-opacity disabled:opacity-45"
+                            style={{
+                              backgroundColor: memCommand.trim()
+                                ? 'var(--text-primary)'
+                                : 'var(--bg-active)',
+                              color: memCommand.trim()
+                                ? 'var(--bg-editor)'
+                                : 'var(--text-muted)',
+                            }}
+                          >
+                            {memCommandBusy ? (
+                              <Loader2 size={14} className="animate-spin" />
+                            ) : (
+                              <ArrowUp size={15} strokeWidth={2.2} />
+                            )}
+                          </button>
+                        </form>
+                      </div>
+                    )}
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {tab === 'shortcuts' && (
                 <div>

@@ -66,7 +66,7 @@
     },
     "MemoryItem": {
       "title": "MemoryItem",
-      "description": "Durable long-term memory fact shared by JARVIS and HANIA.",
+      "description": "Durable long-term memory fact for JARVIS and HANIA with shared or persona-scoped visibility.",
       "type": "object",
       "properties": {
         "id": {
@@ -81,6 +81,11 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
         "content": {
           "type": "string",
           "minLength": 1,
@@ -93,6 +98,18 @@
         "sourceAssistant": {
           "type": "string",
           "enum": ["jarvis", "hania"]
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["shared", "personal"]
+        },
+        "ownerPersona": {
+          "type": "string",
+          "enum": ["jarvis", "hania"]
+        },
+        "section": {
+          "type": "string",
+          "enum": ["you", "area"]
         },
         "createdAt": {
           "type": "string",

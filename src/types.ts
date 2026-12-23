@@ -57,13 +57,33 @@ export interface Conversation {
   tasks: ChatTask[];
 }
 
+export type MemoryScope = 'shared' | 'personal';
+
+export type MemorySection = 'you' | 'area';
+
 export interface MemoryItem {
   id: string;
+  title?: string;
   content: string;
   category: 'preference' | 'project' | 'fact' | 'workflow';
   sourceAssistant: AssistantId;
+  scope?: MemoryScope;
+  ownerPersona?: AssistantId;
+  section?: MemorySection;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface MemoryOperation {
+  action: 'add' | 'update' | 'delete';
+  id?: string;
+  title?: string;
+  content?: string;
+  category?: MemoryItem['category'];
+  scope?: MemoryScope;
+  ownerPersona?: AssistantId;
+  section?: MemorySection;
+  matchQuery?: string;
 }
 
 export interface ProjectFileNode {

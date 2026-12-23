@@ -627,7 +627,7 @@ test('custom assistant naming and single-assistant access mode normalize and enf
     assistantAccess: 'hania-only',
   });
   assert.match(singlePrompt, /Aria Prime/);
-  assert.match(singlePrompt, /dedicated personal AI assistant/i);
+  assert.match(singlePrompt, /PERSONA \(ARIA PRIME\)/i);
   assert.ok(!singlePrompt.includes('Nova'));
 });
 
@@ -744,4 +744,110 @@ test('Claude-style memory guard blocks sensitive PII and handles ye bhool jao fo
   assert.match(prompt, /tumhein mere bare mein kya yaad hai/i);
 });
 
+import { formatLongTermMemoryBlock, resolvePersonaRouting } from '../assistant.ts';
+import {
+  applyMemoryOperations,
+  detectShowMemoryIntent,
+  formatMemoryUpdatedDate,
+  parseMemoryScopeHint,
+} from '../memory.ts';
 
+test('dual-persona routing, privacy-scoped LONG-TERM MEMORY, and CRUD operations work strictly', () => {
+  // Routing rules
+  assert.equal(resolvePersonaRouting('Jarvis check my code'), 'jarvis');
+  assert.equal(resolvePersonaRouting('Hania encourage me today'), 'hania');
+  assert.equal(resolvePersonaRouting('dono batao'), 'both');
+  assert.equal(resolvePersonaRouting('both help me plan'), 'both');
+  assert.equal(resolvePersonaRouting('What is TypeScript?'), 'both');
+  assert.equal(resolvePersonaRouting('Jarvis and Hania hi'), 'both');
+  assert.equal(resolvePersonaRouting('Hania help', 'jarvis-only'), 'jarvis');
+  assert.equal(resolvePersonaRouting('Jarvis help', 'hania-only'), 'hania');
+  assert.equal(
+    resolvePersonaRouting('Aria check this', 'both', { jarvisName: 'Nova', haniaName: 'Aria' }),
+    'hania',
+  );
+
+  // Scoped privacy isolation
+  const scoped = [
+    {
+      id: 'm_shared',
+      title: 'Profile',
+      content: 'User lives in Lahore.',
+      category: 'fact' as const,
+      sourceAssistant: 'jarvis' as const,
+      scope: 'shared' as const,
+      ownerPersona: 'jarvis' as const,
+      section: 'you' as const,
+      createdAt: '2026-11-01T00:00:00.000Z',
+      updatedAt: '2026-11-29T00:00:00.000Z',
+    },
+    {
+      id: 'm_j',
+      title: 'Deploy Key Note',
+      content: 'Jarvis private architecture reminder.',
+      category: 'workflow' as const,
+      sourceAssistant: 'jarvis' as const,
+      scope: 'personal' as const,
+      ownerPersona: 'jarvis' as const,
+      section: 'area' as const,
+      createdAt: '2026-11-01T00:00:00.000Z',
+      updatedAt: '2026-11-20T00:00:00.000Z',
+    },
+    {
+      id: 'm_h',
+      title: 'Reading Goal',
+      content: 'Hania private reading encouragement note.',
+      category: 'preference' as const,
+      sourceAssistant: 'hania' as const,
+      scope: 'personal' as const,
+      ownerPersona: 'hania' as const,
+      section: 'you' as const,
+      createdAt: '2026-11-01T00:00:00.000Z',
+      updatedAt: '2026-11-21T00:00:00.000Z',
+    },
+  ];
+
+  const jarvisBlock = formatLongTermMemoryBlock(scoped, 'jarvis', true);
+  assert.match(jarvisBlock, /Lahore/);
+  assert.match(jarvisBlock, /Jarvis private architecture/);
+  assert.ok(!jarvisBlock.includes('Hania private reading'));
+
+  const haniaBlock = formatLongTermMemoryBlock(scoped, 'hania', true);
+  assert.match(haniaBlock, /Lahore/);
+  assert.match(haniaBlock, /Hania private reading/);
+  assert.ok(!haniaBlock.includes('Jarvis private architecture'));
+
+  const bothBlock = formatLongTermMemoryBlock(scoped, 'both', true);
+  assert.match(bothBlock, /Lahore/);
+  assert.ok(!bothBlock.includes('Jarvis private architecture'));
+  assert.ok(!bothBlock.includes('Hania private reading'));
+
+  // CRUD ops: add, update in place, delete, and block PII
+  const crud = applyMemoryOperations(
+    scoped,
+    [
+      { action: 'update', id: 'm_shared', title: 'Location', content: 'User lives in Karachi.' },
+      { action: 'add', title: 'Web Studio', content: 'Runs a small web design studio.', category: 'project', section: 'area', scope: 'shared' },
+      { action: 'add', title: 'Secret', content: 'My password is 12345678', category: 'fact' }, // blocked!
+      { action: 'delete', id: 'm_j' },
+    ],
+    'jarvis',
+  );
+  assert.equal(crud.added.length, 1);
+  assert.equal(crud.updated.length, 1);
+  assert.deepEqual(crud.deletedIds, ['m_j']);
+  assert.ok(crud.nextMemories.some((m) => m.id === 'm_shared' && m.content.includes('Karachi')));
+  assert.ok(!crud.nextMemories.some((m) => m.id === 'm_j'));
+  assert.ok(!crud.nextMemories.some((m) => m.content.includes('password')));
+
+  // Scope hint, show-memory intent, and date label
+  assert.deepEqual(parseMemoryScopeHint('Hania only: remind me to drink water', 'jarvis'), {
+    scope: 'personal',
+    ownerPersona: 'hania',
+    cleanedText: 'remind me to drink water',
+  });
+  assert.equal(detectShowMemoryIntent('meri memory dikhao'), true);
+  assert.equal(detectShowMemoryIntent('show memory'), true);
+  assert.equal(detectShowMemoryIntent('hello kaise ho'), false);
+  assert.match(formatMemoryUpdatedDate('2026-11-29T12:00:00.000Z'), /^Updated Nov 29$/);
+});

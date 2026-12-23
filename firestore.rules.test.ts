@@ -33,12 +33,16 @@ function simulateMemoryWrite(params: {
   if (auth.uid !== userId) return 'PERMISSION_DENIED';
 
   const requiredKeys = ['id', 'ownerId', 'content', 'category', 'sourceAssistant', 'createdAt', 'updatedAt'];
+  const allowedKeys = [...requiredKeys, 'title', 'scope', 'ownerPersona', 'section'];
   const keys = Object.keys(incoming);
   if (!requiredKeys.every((k) => keys.includes(k))) return 'PERMISSION_DENIED';
-  if (!keys.every((k) => requiredKeys.includes(k))) return 'PERMISSION_DENIED';
+  if (!keys.every((k) => allowedKeys.includes(k))) return 'PERMISSION_DENIED';
 
   if (!isValidId(incoming.id) || incoming.id !== memoryId) return 'PERMISSION_DENIED';
   if (incoming.ownerId !== auth.uid) return 'PERMISSION_DENIED';
+  if ('title' in incoming && (typeof incoming.title !== 'string' || incoming.title.length < 1 || incoming.title.length > 60)) {
+    return 'PERMISSION_DENIED';
+  }
   if (typeof incoming.content !== 'string' || incoming.content.length < 1 || incoming.content.length > 320) {
     return 'PERMISSION_DENIED';
   }
@@ -46,6 +50,15 @@ function simulateMemoryWrite(params: {
     return 'PERMISSION_DENIED';
   }
   if (!['jarvis', 'hania'].includes(String(incoming.sourceAssistant))) {
+    return 'PERMISSION_DENIED';
+  }
+  if ('scope' in incoming && !['shared', 'personal'].includes(String(incoming.scope))) {
+    return 'PERMISSION_DENIED';
+  }
+  if ('ownerPersona' in incoming && !['jarvis', 'hania'].includes(String(incoming.ownerPersona))) {
+    return 'PERMISSION_DENIED';
+  }
+  if ('section' in incoming && !['you', 'area'].includes(String(incoming.section))) {
     return 'PERMISSION_DENIED';
   }
   if (incoming.updatedAt !== 'REQUEST_TIME') return 'PERMISSION_DENIED';
@@ -57,7 +70,11 @@ function simulateMemoryWrite(params: {
       return 'PERMISSION_DENIED';
     }
     const changedKeys = keys.filter((k) => incoming[k] !== existing[k]);
-    if (!changedKeys.every((k) => ['content', 'category', 'updatedAt'].includes(k))) {
+    if (
+      !changedKeys.every((k) =>
+        ['title', 'content', 'category', 'scope', 'ownerPersona', 'section', 'updatedAt'].includes(k),
+      )
+    ) {
       return 'PERMISSION_DENIED';
     }
   }
@@ -290,5 +307,77 @@ test('Dirty Dozen adversarial payloads all result in PERMISSION_DENIED', () => {
       parentExists: true,
     }),
     'ALLOW',
+  );
+
+  // Dual-persona memory fields validation
+  const scopedMemory = {
+    ...validMemory,
+    title: 'React Stack',
+    scope: 'personal',
+    ownerPersona: 'hania',
+    section: 'area',
+  };
+  assert.equal(
+    simulateMemoryWrite({
+      auth: { uid: 'u1', emailVerified: true },
+      userId: 'u1',
+      memoryId: 'mem_1',
+      op: 'create',
+      incoming: scopedMemory,
+      parentExists: true,
+    }),
+    'ALLOW',
+  );
+  assert.equal(
+    simulateMemoryWrite({
+      auth: { uid: 'u1', emailVerified: true },
+      userId: 'u1',
+      memoryId: 'mem_1',
+      op: 'update',
+      existing: validMemory,
+      incoming: { ...scopedMemory, scope: 'shared', ownerPersona: 'jarvis', title: 'Frontend' },
+      parentExists: true,
+    }),
+    'ALLOW',
+  );
+  assert.equal(
+    simulateMemoryWrite({
+      auth: { uid: 'u1', emailVerified: true },
+      userId: 'u1',
+      memoryId: 'mem_1',
+      op: 'create',
+      incoming: { ...validMemory, scope: 'public' },
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    simulateMemoryWrite({
+      auth: { uid: 'u1', emailVerified: true },
+      userId: 'u1',
+      memoryId: 'mem_1',
+      op: 'create',
+      incoming: { ...validMemory, ownerPersona: 'bot' },
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    simulateMemoryWrite({
+      auth: { uid: 'u1', emailVerified: true },
+      userId: 'u1',
+      memoryId: 'mem_1',
+      op: 'create',
+      incoming: { ...validMemory, section: 'other' },
+    }),
+    'PERMISSION_DENIED',
+  );
+  assert.equal(
+    simulateMemoryWrite({
+      auth: { uid: 'u1', emailVerified: true },
+      userId: 'u1',
+      memoryId: 'mem_1',
+      op: 'create',
+      incoming: { ...validMemory, title: 't'.repeat(61) },
+    }),
+    'PERMISSION_DENIED',
   );
 });

@@ -34,6 +34,7 @@ import type {
   ChatAttachment,
   Conversation,
   MemoryItem,
+  MemoryOperation,
   Project,
   ProjectKind,
   ProjectStatus,
@@ -50,11 +51,14 @@ import {
 import { DEFAULT_SETTINGS, resolveEffectiveTheme } from './utils/settings.ts';
 import {
   addMemoryItem,
+  applyMemoryOperations,
   deriveConversationTitle,
   detectForgetIntent,
   extractMemoryCandidateFromMessage,
   filterConversationsByQuery,
   findMemoriesToForget,
+  parseMemoryScopeHint,
+  type AddMemoryOptions,
 } from './utils/memory.ts';
 import {
   deriveTurnSkills,
@@ -412,41 +416,88 @@ export default function App() {
             captureTasks,
             existingTasks: (conv?.tasks ?? []).map((t) => t.text),
             existingMemories: snap.memories.map((m) => m.content),
+            existingMemoryItems: snap.memories,
           }),
         });
         if (!resp.ok) return;
         const data = (await resp.json()) as {
           tasks?: Array<{ text: string; meta?: string }>;
-          memories?: Array<{ content: string; category: MemoryItem['category'] }>;
+          operations?: MemoryOperation[];
+          memories?: Array<{
+            title?: string;
+            content: string;
+            category: MemoryItem['category'];
+            scope?: MemoryItem['scope'];
+            ownerPersona?: AssistantId;
+            section?: MemoryItem['section'];
+          }>;
           forgetTargets?: string[];
         };
         const extractedTasks = Array.isArray(data.tasks) ? data.tasks : [];
+        const rawOps = Array.isArray(data.operations) ? data.operations : [];
         const extractedMemories = Array.isArray(data.memories) ? data.memories : [];
         const forgetTargets = Array.isArray(data.forgetTargets) ? data.forgetTargets : [];
+
+        // Execute structured CRUD operations first when returned by the analyzer
+        const opResult =
+          captureMemory && rawOps.length > 0
+            ? applyMemoryOperations(snap.memories, rawOps, payload.assistantId)
+            : null;
+
+        const baseAfterOps = opResult ? opResult.nextMemories : snap.memories;
+
         const matchedForget =
           forgetTargets.length > 0
-            ? findMemoriesToForget(snap.memories, forgetTargets, false)
+            ? findMemoriesToForget(baseAfterOps, forgetTargets, false)
             : [];
-        const forgetIds = new Set(matchedForget.map((m) => m.id));
+        const forgetIds = new Set([
+          ...(opResult?.deletedIds ?? []),
+          ...matchedForget.map((m) => m.id),
+        ]);
 
-        if (matchedForget.length > 0 && firebaseUser?.uid) {
-          for (const id of forgetIds) remoteMemoryIdsRef.current.delete(id);
-          void deleteMemoryDocsBatch(firebaseUser.uid, Array.from(forgetIds));
+        // Persist deletes/updates/adds immediately to Firestore for strong cross-chat durability
+        if (firebaseUser?.uid) {
+          if (forgetIds.size > 0) {
+            for (const id of forgetIds) remoteMemoryIdsRef.current.delete(id);
+            void deleteMemoryDocsBatch(firebaseUser.uid, Array.from(forgetIds));
+          }
+          if (opResult) {
+            for (const updatedItem of opResult.updated) {
+              if (remoteMemoryIdsRef.current.has(updatedItem.id)) {
+                void upsertMemoryDoc(firebaseUser.uid, updatedItem, false);
+              }
+            }
+            for (const addedItem of opResult.added) {
+              if (!remoteMemoryIdsRef.current.has(addedItem.id)) {
+                remoteMemoryIdsRef.current.add(addedItem.id);
+                void upsertMemoryDoc(firebaseUser.uid, addedItem, true);
+              }
+            }
+          }
         }
 
-        if (
-          extractedTasks.length === 0 &&
-          extractedMemories.length === 0 &&
-          forgetIds.size === 0
-        ) {
+        const hasMemoryMutation =
+          Boolean(opResult && (opResult.added.length > 0 || opResult.updated.length > 0 || opResult.deletedIds.length > 0)) ||
+          extractedMemories.length > 0 ||
+          matchedForget.length > 0;
+
+        if (extractedTasks.length === 0 && !hasMemoryMutation) {
           return;
         }
 
         setStore((prev) => {
-          const withoutForgotten =
-            forgetIds.size > 0
-              ? prev.memories.filter((m) => !forgetIds.has(m.id))
-              : prev.memories;
+          let nextMemories = prev.memories;
+          if (captureMemory && rawOps.length > 0) {
+            nextMemories = applyMemoryOperations(nextMemories, rawOps, payload.assistantId).nextMemories;
+          }
+          if (matchedForget.length > 0) {
+            const extraForgetIds = new Set(matchedForget.map((m) => m.id));
+            nextMemories = nextMemories.filter((m) => !extraForgetIds.has(m.id));
+          }
+          if (captureMemory && extractedMemories.length > 0) {
+            nextMemories = mergeExtractedMemories(nextMemories, extractedMemories, payload.assistantId);
+          }
+
           return {
             ...prev,
             conversations:
@@ -461,10 +512,7 @@ export default function App() {
                       : c,
                   )
                 : prev.conversations,
-            memories:
-              captureMemory && extractedMemories.length > 0
-                ? mergeExtractedMemories(withoutForgotten, extractedMemories, payload.assistantId)
-                : withoutForgotten,
+            memories: nextMemories,
           };
         });
       } catch {
@@ -787,14 +835,16 @@ export default function App() {
         immediateForgetIds.size > 0
           ? prevMems.filter((m) => !immediateForgetIds.has(m.id))
           : prevMems;
-      return memCandidate
-        ? addMemoryItem(
-            base,
-            memCandidate,
-            'fact',
-            resolveAllowedAssistant(prevState.activeAssistant, prevState.settings.ai.assistantAccess),
-          )
-        : base;
+      if (!memCandidate) return base;
+      const defaultPersona = resolveAllowedAssistant(
+        prevState.activeAssistant,
+        prevState.settings.ai.assistantAccess,
+      );
+      const hint = parseMemoryScopeHint(memCandidate, defaultPersona);
+      return addMemoryItem(base, hint.cleanedText, 'fact', hint.ownerPersona || defaultPersona, {
+        scope: hint.scope,
+        ownerPersona: hint.ownerPersona || defaultPersona,
+      });
     };
 
     if (!targetConvId) {
@@ -1848,17 +1898,102 @@ export default function App() {
               activeAssistant: resolveAllowedAssistant(prev.activeAssistant, next.ai.assistantAccess),
             }))
           }
-          onAddMemory={(content, category) =>
-            setStore((prev) => ({
-              ...prev,
-              memories: addMemoryItem(
+          onAddMemory={(content, category, options?: AddMemoryOptions) => {
+            const defaultPersona = resolveAllowedAssistant(
+              storeRef.current.activeAssistant,
+              storeRef.current.settings.ai.assistantAccess,
+            );
+            setStore((prev) => {
+              const nextMems = addMemoryItem(
                 prev.memories,
                 content,
                 category,
-                resolveAllowedAssistant(prev.activeAssistant, prev.settings.ai.assistantAccess),
-              ),
-            }))
-          }
+                options?.ownerPersona || defaultPersona,
+                options,
+              );
+              const newest = nextMems[0];
+              if (newest && newest !== prev.memories[0] && firebaseUser?.uid) {
+                remoteMemoryIdsRef.current.add(newest.id);
+                void upsertMemoryDoc(firebaseUser.uid, newest, true);
+              }
+              return { ...prev, memories: nextMems };
+            });
+          }}
+          onUpdateMemory={(id, patch) => {
+            setStore((prev) => {
+              const updatedList = prev.memories.map((m) => {
+                if (m.id !== id) return m;
+                const nextItem: MemoryItem = {
+                  ...m,
+                  ...patch,
+                  updatedAt: new Date().toISOString(),
+                };
+                if (firebaseUser?.uid) {
+                  const isNew = !remoteMemoryIdsRef.current.has(id);
+                  remoteMemoryIdsRef.current.add(id);
+                  void upsertMemoryDoc(firebaseUser.uid, nextItem, isNew);
+                }
+                return nextItem;
+              });
+              return { ...prev, memories: updatedList };
+            });
+          }}
+          onRunMemoryCommand={async (command: string) => {
+            const snap = storeRef.current;
+            const defaultPersona = resolveAllowedAssistant(
+              snap.activeAssistant,
+              snap.settings.ai.assistantAccess,
+            );
+            const resp = await fetch('/api/workspace/memory-command', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                command,
+                existingMemories: snap.memories,
+                assistantId: defaultPersona,
+                jarvisName: snap.settings.ai.jarvisName,
+                haniaName: snap.settings.ai.haniaName,
+              }),
+            });
+            const data = (await resp.json().catch(() => ({}))) as {
+              ops?: MemoryOperation[];
+              reply?: string;
+              error?: string;
+            };
+            if (!resp.ok) {
+              return { ok: false, message: data.error || 'Could not update memory right now.' };
+            }
+            const ops = Array.isArray(data.ops) ? data.ops : [];
+            if (ops.length === 0) {
+              return { ok: true, message: data.reply || 'No memory change was needed.' };
+            }
+            const result = applyMemoryOperations(snap.memories, ops, defaultPersona);
+            if (firebaseUser?.uid) {
+              if (result.deletedIds.length > 0) {
+                for (const delId of result.deletedIds) remoteMemoryIdsRef.current.delete(delId);
+                void deleteMemoryDocsBatch(firebaseUser.uid, result.deletedIds);
+              }
+              for (const up of result.updated) {
+                if (remoteMemoryIdsRef.current.has(up.id)) {
+                  void upsertMemoryDoc(firebaseUser.uid, up, false);
+                }
+              }
+              for (const ad of result.added) {
+                if (!remoteMemoryIdsRef.current.has(ad.id)) {
+                  remoteMemoryIdsRef.current.add(ad.id);
+                  void upsertMemoryDoc(firebaseUser.uid, ad, true);
+                }
+              }
+            }
+            setStore((prev) => ({
+              ...prev,
+              memories: applyMemoryOperations(prev.memories, ops, defaultPersona).nextMemories,
+            }));
+            return {
+              ok: true,
+              message: data.reply || result.summaryLines.join(' · ') || 'Memory updated.',
+            };
+          }}
           onDeleteMemory={(id) => {
             if (firebaseUser.uid && remoteMemoryIdsRef.current.has(id)) {
               remoteMemoryIdsRef.current.delete(id);

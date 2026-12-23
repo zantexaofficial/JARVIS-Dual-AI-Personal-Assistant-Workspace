@@ -26,7 +26,12 @@ import type {
   Project,
   UserProfile,
 } from '../types.ts';
-import { isSafeDurableMemory } from '../utils/memory.ts';
+import {
+  deriveMemoryTitle,
+  inferMemorySection,
+  isSafeDurableMemory,
+  normalizeMemoryItem,
+} from '../utils/memory.ts';
 import { DEFAULT_SETTINGS, normalizeSettings } from '../utils/settings.ts';
 
 const VALID_ID_RE = /^[a-zA-Z0-9_-]+$/;
@@ -141,20 +146,33 @@ export async function loadUserWorkspace(uid: string): Promise<RemoteWorkspaceSna
     const memSnap = await getDocs(qMem);
     memories = memSnap.docs.map((d) => {
       const data = d.data() as Record<string, unknown>;
-      return {
+      const category: MemoryItem['category'] =
+        data.category === 'preference' ||
+        data.category === 'project' ||
+        data.category === 'workflow' ||
+        data.category === 'fact'
+          ? data.category
+          : 'fact';
+      const sourceAssistant: AssistantId = data.sourceAssistant === 'hania' ? 'hania' : 'jarvis';
+      const rawItem: MemoryItem = {
         id: d.id,
+        title: typeof data.title === 'string' && data.title.trim() ? data.title.trim() : undefined,
         content: typeof data.content === 'string' ? data.content : '',
-        category:
-          data.category === 'preference' ||
-          data.category === 'project' ||
-          data.category === 'workflow' ||
-          data.category === 'fact'
-            ? data.category
-            : 'fact',
-        sourceAssistant: data.sourceAssistant === 'hania' ? 'hania' : 'jarvis',
+        category,
+        sourceAssistant,
+        scope: data.scope === 'personal' ? 'personal' : 'shared',
+        ownerPersona:
+          data.ownerPersona === 'hania' || data.ownerPersona === 'jarvis'
+            ? data.ownerPersona
+            : sourceAssistant,
+        section:
+          data.section === 'you' || data.section === 'area'
+            ? data.section
+            : inferMemorySection(category),
         createdAt: toIsoString(data.createdAt),
         updatedAt: toIsoString(data.updatedAt),
       };
+      return normalizeMemoryItem(rawItem);
     });
     memories.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
   } catch (error) {
@@ -294,12 +312,20 @@ export async function completeUserOnboarding(params: {
 
   // Write onboarding facts into real Firestore Memory after parent /users/{uid} exists
   const nowIso = new Date().toISOString();
-  const candidates: Array<{ id: string; content: string; category: MemoryItem['category'] }> = [];
+  const candidates: Array<{
+    id: string;
+    title: string;
+    content: string;
+    category: MemoryItem['category'];
+    section: MemoryItem['section'];
+  }> = [];
   if (cleanName && isSafeDurableMemory(cleanName)) {
     candidates.push({
       id: `mem_onboard_name_${Date.now().toString(36)}`,
+      title: 'Profile',
       content: `User's preferred name is ${cleanName}.`,
       category: 'fact',
+      section: 'you',
     });
   }
   if (cleanInterests.length > 0) {
@@ -307,8 +333,10 @@ export async function completeUserOnboarding(params: {
     if (isSafeDurableMemory(interestsSummary)) {
       candidates.push({
         id: `mem_onboard_int_${Date.now().toString(36)}`,
+        title: 'Interests',
         content: interestsSummary,
         category: 'preference',
+        section: 'you',
       });
     }
   }
@@ -317,9 +345,13 @@ export async function completeUserOnboarding(params: {
   for (const item of candidates) {
     const mem: MemoryItem = {
       id: sanitizeFirestoreId(item.id, 'mem'),
+      title: item.title,
       content: item.content,
       category: item.category,
       sourceAssistant: 'jarvis',
+      scope: 'shared',
+      ownerPersona: 'jarvis',
+      section: item.section,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -419,22 +451,40 @@ export async function upsertMemoryDoc(
   const path = `users/${uid}/memories/${id}`;
   const cleanContent = memory.content.trim().slice(0, 320);
   if (!cleanContent) return;
+  const cleanTitle = (memory.title?.trim() || deriveMemoryTitle(cleanContent, memory.category)).slice(0, 60);
+  const cleanScope = memory.scope === 'personal' ? 'personal' : 'shared';
+  const cleanOwnerPersona: AssistantId =
+    memory.ownerPersona === 'hania' || memory.ownerPersona === 'jarvis'
+      ? memory.ownerPersona
+      : memory.sourceAssistant;
+  const cleanSection =
+    memory.section === 'you' || memory.section === 'area'
+      ? memory.section
+      : inferMemorySection(memory.category);
 
   try {
     if (isNew) {
       await setDoc(doc(db, 'users', uid, 'memories', id), {
         id,
         ownerId: uid,
+        title: cleanTitle,
         content: cleanContent,
         category: memory.category,
         sourceAssistant: memory.sourceAssistant,
+        scope: cleanScope,
+        ownerPersona: cleanOwnerPersona,
+        section: cleanSection,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
       await updateDoc(doc(db, 'users', uid, 'memories', id), {
+        title: cleanTitle,
         content: cleanContent,
         category: memory.category,
+        scope: cleanScope,
+        ownerPersona: cleanOwnerPersona,
+        section: cleanSection,
         updatedAt: serverTimestamp(),
       });
     }

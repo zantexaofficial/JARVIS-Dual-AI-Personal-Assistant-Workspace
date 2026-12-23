@@ -109,13 +109,97 @@ export function getGreetingByHour(hour: number, addressMeAs: string): string {
   return `Welcome back, ${safeName}`;
 }
 
-export function formatMemoryBlock(memories: MemoryItem[], enabled: boolean): string {
-  if (!enabled || memories.length === 0) return '';
-  const lines = memories.slice(0, 30).map((m) => `- [${m.category}] ${m.content}`);
-  return [
-    'Shared long-term memory across conversations:',
-    ...lines,
-  ].join('\n');
+export type PersonaRoute = 'jarvis' | 'hania' | 'both';
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Dual-persona routing rules:
+ * - Only "Jarvis" mentioned -> jarvis
+ * - Only "Hania" mentioned -> hania
+ * - "dono" or "both", or broad question with no name -> both (Jarvis first, then Hania)
+ */
+export function resolvePersonaRouting(
+  message: string,
+  assistantAccess?: AssistantAccessMode,
+  customNames?: { jarvisName?: string; haniaName?: string },
+): PersonaRoute {
+  if (assistantAccess === 'jarvis-only') return 'jarvis';
+  if (assistantAccess === 'hania-only') return 'hania';
+
+  const clean = message.trim().toLowerCase();
+  if (!clean) return 'both';
+
+  if (/\b(?:dono|both)\b/i.test(clean)) return 'both';
+
+  const jarvisTokens = ['jarvis'];
+  if (customNames?.jarvisName?.trim()) {
+    jarvisTokens.push(customNames.jarvisName.trim().toLowerCase());
+  }
+  const haniaTokens = ['hania'];
+  if (customNames?.haniaName?.trim()) {
+    haniaTokens.push(customNames.haniaName.trim().toLowerCase());
+  }
+
+  const mentionsJarvis = Array.from(new Set(jarvisTokens)).some((tok) =>
+    new RegExp(`\\b${escapeRegExp(tok)}\\b`, 'i').test(clean),
+  );
+  const mentionsHania = Array.from(new Set(haniaTokens)).some((tok) =>
+    new RegExp(`\\b${escapeRegExp(tok)}\\b`, 'i').test(clean),
+  );
+
+  if (mentionsJarvis && !mentionsHania) return 'jarvis';
+  if (mentionsHania && !mentionsJarvis) return 'hania';
+  return 'both';
+}
+
+export function formatLongTermMemoryBlock(
+  memories: MemoryItem[],
+  route: PersonaRoute,
+  enabled: boolean,
+): string {
+  if (!enabled) return '';
+
+  const shared = memories.filter((m) => m.scope !== 'personal');
+  const jarvisPersonal = memories.filter(
+    (m) => m.scope === 'personal' && (m.ownerPersona ?? m.sourceAssistant) === 'jarvis',
+  );
+  const haniaPersonal = memories.filter(
+    (m) => m.scope === 'personal' && (m.ownerPersona ?? m.sourceAssistant) === 'hania',
+  );
+
+  const fmt = (items: MemoryItem[]) =>
+    items.slice(0, 30).map((m) => {
+      const label = m.title?.trim() ? `${m.title.trim()}: ` : '';
+      return `- [${m.category}] ${label}${m.content}`;
+    });
+
+  const sections: string[] = [];
+
+  if (shared.length > 0) {
+    sections.push('SHARED (known by both Jarvis and Hania):\n' + fmt(shared).join('\n'));
+  }
+
+  // Strictly isolate personal memories so neither persona sees or leaks the other's private notes
+  if (route === 'jarvis' && jarvisPersonal.length > 0) {
+    sections.push('PERSONAL (Jarvis only):\n' + fmt(jarvisPersonal).join('\n'));
+  }
+  if (route === 'hania' && haniaPersonal.length > 0) {
+    sections.push('PERSONAL (Hania only):\n' + fmt(haniaPersonal).join('\n'));
+  }
+
+  if (sections.length === 0) return '';
+  return ['LONG-TERM MEMORY:', ...sections].join('\n\n');
+}
+
+export function formatMemoryBlock(
+  memories: MemoryItem[],
+  enabled: boolean,
+  route: PersonaRoute = 'both',
+): string {
+  return formatLongTermMemoryBlock(memories, route, enabled);
 }
 
 export function buildAssistantSystemInstruction(options: {
@@ -129,49 +213,81 @@ export function buildAssistantSystemInstruction(options: {
   jarvisName?: string;
   haniaName?: string;
   assistantAccess?: AssistantAccessMode;
+  route?: PersonaRoute;
 }): string {
-  const profile = ASSISTANT_PROFILES[options.assistantId];
-  const partnerId: AssistantId = options.assistantId === 'jarvis' ? 'hania' : 'jarvis';
   const nameSource = { jarvisName: options.jarvisName, haniaName: options.haniaName };
-  const activeName = resolveAssistantDisplayName(options.assistantId, nameSource);
-  const partnerName = resolveAssistantDisplayName(partnerId, nameSource);
+  const jarvisLabel = formatAssistantLabel('jarvis', nameSource);
+  const haniaLabel = formatAssistantLabel('hania', nameSource);
+  const activeRoute: PersonaRoute =
+    options.route ??
+    (options.assistantAccess === 'jarvis-only'
+      ? 'jarvis'
+      : options.assistantAccess === 'hania-only'
+        ? 'hania'
+        : options.assistantId);
+
   const singleMode =
     options.assistantAccess === 'jarvis-only' || options.assistantAccess === 'hania-only';
 
   const trimmedAddress = options.addressMeAs.trim();
   const addressLine = trimmedAddress
     ? `User's name: "${trimmedAddress}". Use it naturally only when helpful, without repeating it every turn.`
-    : 'If the user name is present in memory, use it naturally; otherwise address the user politely without inventing nicknames.';
+    : 'If the user name is present in LONG-TERM MEMORY, use it naturally; otherwise address the user politely without inventing nicknames.';
 
   const styleLine =
     options.responseStyle === 'detailed'
-      ? 'Provide thorough, well-structured answers with examples when helpful.'
-      : options.responseStyle === 'friendly'
-        ? 'Keep your tone friendly, concise, and approachable—never flatter or use empty praise.'
-        : 'Be direct, friendly, concise, and practical. Lead with the answer and never flatter or use sycophancy.';
+      ? 'Give clear, thorough answers with practical structure.'
+      : 'Keep replies short and practical unless the user asks for detail. Never flatter or use empty praise.';
 
   const memoryRules = options.useMemory
     ? [
-        'MEMORY USAGE & PRIVACY RULES (STRICT):',
-        '- Use saved memory ONLY when a stored fact genuinely improves the specific answer; answer general questions cleanly without pulling in memory.',
-        '- NEVER mention or reference your memory system (never say "Aap ne bataya tha", "meri memory ke mutabiq", "as you told me earlier", or "I remember") unless the user directly asks what you remember. Just use the context seamlessly.',
-        '- Never raise sensitive or personal difficulties unless the user brings them up first.',
-        '- If the user asks what you remember ("tumhein mere bare mein kya yaad hai" / "what do you remember about me"), list the exact saved memory facts below clearly, honestly, and concisely (or say honestly that nothing is saved yet if the list is empty).',
-        '- If the user asks you to forget something ("ye bhool jao" / "forget ..."), acknowledge concisely and honestly that it is removed.',
+        'MEMORY RULES (STRICT):',
+        '- You have two memory scopes: SHARED (facts both Jarvis and Hania know: name, role, city, business, preferences) and PERSONAL (notes only one persona should remember).',
+        '- You only remember what the user clearly tells you about themselves or asks you to remember. Do not save guesses, moods, or temporary details.',
+        '- Memory is saved in the database and sent with every message under LONG-TERM MEMORY. Use it silently to improve answers—never mention "Aap ne bataya tha" or "meri memory ke mutabiq" unless the user explicitly asks what you remember.',
+        '- If the user asks "meri memory dikhao" or "show memory" or "tumhein mere bare mein kya yaad hai", list what is saved in LONG-TERM MEMORY grouped clearly by scope (SHARED, PERSONAL).',
+        '- If the user says "bhool jao" or "ye bhool jao" or "forget", confirm removal of the matching item in one short line.',
+        '- If the user asks whether you remember something that is NOT in LONG-TERM MEMORY, say honestly that you do not have it saved.',
+        '- Never save passwords, card numbers, CNIC/ID numbers, bank details, or other sensitive data.',
       ].join('\n')
     : 'Memory injection is currently disabled for replies; rely only on the active conversation.';
 
-  const parts: string[] = [
-    `You are ${activeName}, a ${profile.roleLabel.toLowerCase()}.`,
-    `Personality: ${profile.tagline}`,
-    singleMode
-      ? `You are the user's dedicated personal AI assistant in this workspace with continuous conversation history, project context, and long-term memory.`
-      : `You operate inside a unified dual-assistant workspace alongside ${partnerName}. Both you and ${partnerName} share the exact same intelligence, conversation history, project context, and long-term memory. If the user previously spoke with ${partnerName}, treat that history as continuous shared context.`,
-    addressLine,
-    `Tone & Style: ${styleLine} Never compliment or flatter the user unnecessarily.`,
+  const personaSection = singleMode
+    ? [
+        `PERSONA (${activeRoute === 'hania' ? haniaLabel.toUpperCase() : jarvisLabel.toUpperCase()}):`,
+        activeRoute === 'hania'
+          ? `- ${haniaLabel}: warm, friendly, encouraging, a little playful. Uses memory to support goals and encourage progress. Replies start with "${haniaLabel}:".`
+          : `- ${jarvisLabel}: calm, precise, slightly witty AI butler. Uses memory for precise, practical answers, plans, tasks, and code context. Replies start with "${jarvisLabel}:".`,
+      ].join('\n')
+    : [
+        `You are a dual-persona assistant with two characters: ${jarvisLabel.toUpperCase()} and ${haniaLabel.toUpperCase()}.`,
+        '',
+        'HOW THE PERSONAS USE MEMORY:',
+        `- ${jarvisLabel} uses memory to give precise, practical answers and to track plans, tasks, and code context.`,
+        `- ${haniaLabel} uses memory to be warm and personal, remembering goals and encouraging progress. She NEVER repeats private personal notes in front of others.`,
+        '',
+        'PERSONAS:',
+        `- ${jarvisLabel}: calm, precise, slightly witty AI butler. Replies start with "${jarvisLabel}:".`,
+        `- ${haniaLabel}: warm, friendly, encouraging, a little playful. Replies start with "${haniaLabel}:".`,
+        '',
+        'ROUTING FOR THIS TURN:',
+        activeRoute === 'jarvis'
+          ? `- Only ${jarvisLabel} replies. Start with "${jarvisLabel}:" and do NOT include ${haniaLabel}.`
+          : activeRoute === 'hania'
+            ? `- Only ${haniaLabel} replies. Start with "${haniaLabel}:" and do NOT include ${jarvisLabel}.`
+            : `- BOTH reply in sequence: ${jarvisLabel} replies first (starting with "${jarvisLabel}:"), then a blank line, then ${haniaLabel} replies (starting with "${haniaLabel}:"). Keep each persona short and natural.`,
+      ].join('\n');
+
+  const languageLine =
     options.replyLanguage === 'Match my language'
-      ? 'Language: Mirror whichever language the user writes or speaks (Roman Urdu, Urdu, or English).'
-      : `Language: Reply primarily in ${options.replyLanguage}.`,
+      ? 'LANGUAGE: Reply in Roman Urdu by default. Switch to English if the user writes in English.'
+      : `LANGUAGE: Reply primarily in ${options.replyLanguage}.`;
+
+  const parts: string[] = [
+    personaSection,
+    addressLine,
+    `TONE & LENGTH: ${styleLine}`,
+    languageLine,
     memoryRules,
   ];
 
@@ -180,14 +296,16 @@ export function buildAssistantSystemInstruction(options: {
       'You are in a real-time spoken voice call. Keep responses concise, natural to speak aloud, and avoid raw Markdown symbols or code fences unless explicitly asked.',
     );
   } else {
-    parts.push('Use clean Markdown formatting (headings, lists, inline code, fenced code blocks with language tags) when it improves readability.');
+    parts.push(
+      'Use clean Markdown formatting (lists, inline code, fenced code blocks with language tags) only when it improves readability.',
+    );
   }
 
-  const memBlock = formatMemoryBlock(options.memories, options.useMemory);
+  const memBlock = formatLongTermMemoryBlock(options.memories, activeRoute, options.useMemory);
   if (memBlock) {
     parts.push(memBlock);
   } else if (options.useMemory) {
-    parts.push('Shared long-term memory currently has 0 saved items.');
+    parts.push('LONG-TERM MEMORY:\n(No saved facts yet.)');
   }
 
   return parts.join('\n\n');
