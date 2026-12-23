@@ -8,6 +8,7 @@ import type {
   Project,
 } from '../types.ts';
 import { deriveMemoryTitle, inferMemorySection, isSafeDurableMemory } from './memory.ts';
+import { parseNaturalReminderTime } from './sounds.ts';
 
 export interface CrossChatTaskItem {
   conversationId: string;
@@ -251,7 +252,7 @@ export function deriveTurnSkills(options: {
  */
 export function mergeExtractedTasks(
   existing: ChatTask[],
-  candidates: Array<{ text: string; meta?: string }>,
+  candidates: Array<{ text: string; meta?: string; dueAt?: string }>,
   assistantId: AssistantId,
 ): ChatTask[] {
   const norm = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9\s]/g, '');
@@ -265,6 +266,10 @@ export function mergeExtractedTasks(
     const key = norm(cleanText);
     if (!key || seen.has(key)) continue;
     seen.add(key);
+    const dueAt =
+      item.dueAt && !Number.isNaN(new Date(item.dueAt).getTime())
+        ? item.dueAt
+        : parseNaturalReminderTime(cleanText);
     additions.push({
       id: `task_ai_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       text: cleanText,
@@ -272,6 +277,7 @@ export function mergeExtractedTasks(
       meta: item.meta?.trim() || `Auto · ${assistantId.toUpperCase()}`,
       source: 'ai',
       createdAt: now,
+      ...(dueAt ? { dueAt, reminded: false } : {}),
     });
   }
   return additions.length > 0 ? [...existing, ...additions] : existing;

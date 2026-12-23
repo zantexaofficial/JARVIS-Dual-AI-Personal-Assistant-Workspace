@@ -150,7 +150,9 @@ export async function createInteractionWithFallback(params: {
     for (const model of modelCandidates.slice(0, 1)) {
       for (let i = 0; i < Math.min(keys.length, 2); i++) {
         const k = keys[i];
-        const toolKey = `${keyFingerprint(k)}:${model}`;
+        const keyFp = keyFingerprint(k);
+        const toolKey = `${keyFp}:${model}`;
+        if ((toolsDisabledUntil.get(keyFp) ?? 0) > now) continue;
         if ((toolsDisabledUntil.get(toolKey) ?? 0) > now) continue;
         if ((pairCooldownUntil.get(toolKey) ?? 0) > now) continue;
         candidates.push({ key: k, keyIdx: i, model, useTools: true });
@@ -219,20 +221,31 @@ export async function createInteractionWithFallback(params: {
     } catch (err) {
       lastError = err;
       const cooldownMs = classifyCooldownMs(err);
-      const fpKey = `${keyFingerprint(cand.key)}:${cand.model}`;
+      const keyFp = keyFingerprint(cand.key);
+      const fpKey = `${keyFp}:${cand.model}`;
+      const isExpectedToolFallback = cand.useTools && isToolOrQuotaError(err);
+
       if (cand.useTools) {
         if (isToolOrQuotaError(err)) {
           skipRemainingTools = true;
-          toolsDisabledUntil.set(fpKey, Date.now() + Math.max(cooldownMs, 5 * 60 * 1000));
+          const disableMs = Math.max(cooldownMs, 60 * 60 * 1000);
+          toolsDisabledUntil.set(keyFp, Date.now() + disableMs);
+          toolsDisabledUntil.set(fpKey, Date.now() + disableMs);
         }
       } else if (cooldownMs > 0) {
         pairCooldownUntil.set(fpKey, Date.now() + cooldownMs);
       }
 
-      console.warn(
-        `[GeminiMultiKey] Attempt #${attempts} (key #${cand.keyIdx + 1} ${cand.key.slice(0, 6)}..., model ${cand.model}${cand.useTools ? ' +tools' : ''}) failed; trying next fallback:`,
-        extractReadableError(err),
-      );
+      if (isExpectedToolFallback) {
+        console.info(
+          `[GeminiMultiKey] Google Search tool unavailable on key #${cand.keyIdx + 1}; continuing without search tool.`,
+        );
+      } else {
+        console.warn(
+          `[GeminiMultiKey] Attempt #${attempts} (key #${cand.keyIdx + 1} ${cand.key.slice(0, 6)}..., model ${cand.model}${cand.useTools ? ' +tools' : ''}) failed; trying next fallback:`,
+          extractReadableError(err),
+        );
+      }
     }
   }
 

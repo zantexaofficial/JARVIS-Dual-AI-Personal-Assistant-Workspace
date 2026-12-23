@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowUp,
   AudioLines,
+  Bell,
   BookOpen,
   Brain,
   Calendar,
@@ -41,6 +42,7 @@ import type {
   MemoryItem,
   Project,
 } from '../types.ts';
+import { formatReminderLabel, toDatetimeLocalValue } from '../utils/sounds.ts';
 import {
   ASSISTANT_PROFILES,
   formatAssistantLabel,
@@ -78,6 +80,7 @@ interface HomeViewProps {
   onExportConversation: (id: string) => void;
   onToggleTask: (convId: string, taskId: string) => void;
   onAddTask: (convId: string, text: string) => void;
+  onUpdateTaskReminder?: (convId: string, taskId: string, dueAt: string | undefined) => void;
   onDeleteTask: (convId: string, taskId: string) => void;
   onExtractWorkspaceIntel: (convId: string) => void;
   onLinkProject: (convId: string, projectId: string | undefined) => void;
@@ -225,6 +228,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onExportConversation,
   onToggleTask,
   onAddTask,
+  onUpdateTaskReminder,
   onDeleteTask,
   onExtractWorkspaceIntel,
   onLinkProject,
@@ -251,6 +255,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [rightTab, setRightTab] = useState<RightTab>('tasks');
   const [taskScope, setTaskScope] = useState<'all' | 'chat'>('all');
   const [newTaskText, setNewTaskText] = useState('');
+  const [editingReminderKey, setEditingReminderKey] = useState<string | null>(null);
   const [newMemoryText, setNewMemoryText] = useState('');
   const [newMemoryCategory, setNewMemoryCategory] = useState<MemoryItem['category']>('fact');
   const [previewFile, setPreviewFile] = useState<SharedFileEntry | null>(null);
@@ -1672,74 +1677,171 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   )}
 
                   <div className="space-y-2">
-                    {displayedTasks.map(({ conversationId, conversationTitle, task }) => (
-                      <div
-                        key={`${conversationId}:${task.id}`}
-                        className="flex items-start gap-2.5 rounded-xl border p-2.5 transition-colors"
-                        style={{
-                          backgroundColor: 'var(--bg-card-solid)',
-                          borderColor: 'var(--border-card)',
-                          boxShadow: 'var(--shadow-bubble)',
-                        }}
-                      >
-                        <input
-                          type="checkbox"
-                          tabIndex={rightOpen ? 0 : -1}
-                          checked={task.done}
-                          onChange={() => onToggleTask(conversationId, task.id)}
-                          aria-label={`Toggle task ${task.text}`}
-                          className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[#C2511F]"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div
-                            className={`text-[13px] leading-snug font-medium ${
-                              task.done ? 'line-through opacity-55' : ''
-                            }`}
-                          >
-                            {task.text}
-                          </div>
-                          <div
-                            className="mt-1 flex flex-wrap items-center gap-1 text-[11px] font-medium"
-                            style={{ color: 'var(--text-faint)' }}
-                          >
-                            <span
-                              style={{
-                                color:
-                                  task.source === 'ai'
+                    {displayedTasks.map(({ conversationId, conversationTitle, task }) => {
+                      const taskKey = `${conversationId}:${task.id}`;
+                      const reminderLabel = formatReminderLabel(task.snoozedUntil || task.dueAt);
+                      const isEditingReminder = editingReminderKey === taskKey;
+                      return (
+                        <div
+                          key={taskKey}
+                          className="rounded-xl border p-2.5 transition-colors"
+                          style={{
+                            backgroundColor: 'var(--bg-card-solid)',
+                            borderColor: 'var(--border-card)',
+                            boxShadow: 'var(--shadow-bubble)',
+                          }}
+                        >
+                          <div className="flex items-start gap-2.5">
+                            <input
+                              type="checkbox"
+                              tabIndex={rightOpen ? 0 : -1}
+                              checked={task.done}
+                              onChange={() => onToggleTask(conversationId, task.id)}
+                              aria-label={`Toggle task ${task.text}`}
+                              className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[#C2511F]"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div
+                                className={`text-[13px] leading-snug font-medium ${
+                                  task.done ? 'line-through opacity-55' : ''
+                                }`}
+                              >
+                                {task.text}
+                              </div>
+                              <div
+                                className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] font-medium"
+                                style={{ color: 'var(--text-faint)' }}
+                              >
+                                <span
+                                  style={{
+                                    color:
+                                      task.source === 'ai'
+                                        ? profile.accentStrongHex
+                                        : 'var(--text-faint)',
+                                  }}
+                                >
+                                  {task.meta || (task.source === 'ai' ? 'Auto AI' : 'Manual')}
+                                </span>
+                                {reminderLabel && !task.done && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span
+                                      className="inline-flex items-center gap-1"
+                                      style={{
+                                        color: task.reminded
+                                          ? '#C2511F'
+                                          : profile.accentStrongHex,
+                                      }}
+                                    >
+                                      <Bell size={10} />
+                                      {reminderLabel}
+                                    </span>
+                                  </>
+                                )}
+                                {taskScope === 'all' && conversationId !== activeConv.id && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <button
+                                      type="button"
+                                      tabIndex={rightOpen ? 0 : -1}
+                                      onClick={() => onSelectConversation(conversationId)}
+                                      className="jv-focus max-w-[140px] truncate border-0 bg-transparent p-0 text-left text-[11px] font-medium underline-offset-2 hover:underline"
+                                      style={{ color: 'var(--text-muted)' }}
+                                    >
+                                      {conversationTitle}
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                            {onUpdateTaskReminder && !task.done && (
+                              <button
+                                type="button"
+                                tabIndex={rightOpen ? 0 : -1}
+                                aria-label="Set task reminder"
+                                title={reminderLabel ? `Reminder: ${reminderLabel}` : 'Set reminder'}
+                                onClick={() =>
+                                  setEditingReminderKey(isEditingReminder ? null : taskKey)
+                                }
+                                className="jv-focus rounded border-0 bg-transparent p-1 opacity-65 hover:opacity-100"
+                                style={{
+                                  color: reminderLabel
                                     ? profile.accentStrongHex
                                     : 'var(--text-faint)',
-                              }}
+                                }}
+                              >
+                                <Bell size={13} />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              tabIndex={rightOpen ? 0 : -1}
+                              aria-label="Delete task"
+                              onClick={() => onDeleteTask(conversationId, task.id)}
+                              className="jv-focus rounded border-0 bg-transparent p-1 opacity-55 hover:opacity-100"
+                              style={{ color: 'var(--text-faint)' }}
                             >
-                              {task.meta || (task.source === 'ai' ? 'Auto AI' : 'Manual')}
-                            </span>
-                            {taskScope === 'all' && conversationId !== activeConv.id && (
-                              <>
-                                <span aria-hidden="true">·</span>
+                              <X size={13} />
+                            </button>
+                          </div>
+
+                          {isEditingReminder && onUpdateTaskReminder && (
+                            <div
+                              className="mt-2 flex items-center gap-1.5 border-t pt-2"
+                              style={{ borderColor: 'var(--border-soft)' }}
+                            >
+                              <input
+                                type="datetime-local"
+                                aria-label="Reminder date and time"
+                                defaultValue={toDatetimeLocalValue(task.snoozedUntil || task.dueAt)}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  if (!val) return;
+                                  const parsed = new Date(val);
+                                  if (!Number.isNaN(parsed.getTime())) {
+                                    onUpdateTaskReminder(conversationId, task.id, parsed.toISOString());
+                                  }
+                                }}
+                                className="h-8 min-w-0 flex-1 rounded-lg border px-2 text-[11.5px] outline-none"
+                                style={{
+                                  borderColor: 'var(--border-card)',
+                                  backgroundColor: 'var(--bg-editor)',
+                                  color: 'var(--text-primary)',
+                                }}
+                              />
+                              {(task.dueAt || task.snoozedUntil) && (
                                 <button
                                   type="button"
-                                  tabIndex={rightOpen ? 0 : -1}
-                                  onClick={() => onSelectConversation(conversationId)}
-                                  className="jv-focus max-w-[140px] truncate border-0 bg-transparent p-0 text-left text-[11px] font-medium underline-offset-2 hover:underline"
-                                  style={{ color: 'var(--text-muted)' }}
+                                  onClick={() => {
+                                    onUpdateTaskReminder(conversationId, task.id, undefined);
+                                    setEditingReminderKey(null);
+                                  }}
+                                  className="h-8 rounded-lg border px-2 text-[11px] font-semibold"
+                                  style={{
+                                    borderColor: 'var(--border-card)',
+                                    backgroundColor: 'var(--bg-card-solid)',
+                                    color: 'var(--text-muted)',
+                                  }}
                                 >
-                                  {conversationTitle}
+                                  Clear
                                 </button>
-                              </>
-                            )}
-                          </div>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setEditingReminderKey(null)}
+                                className="h-8 rounded-lg border-0 px-2 text-[11px] font-semibold"
+                                style={{
+                                  backgroundColor: profile.accentStrongHex,
+                                  color: '#fff',
+                                }}
+                              >
+                                Done
+                              </button>
+                            </div>
+                          )}
                         </div>
-                        <button
-                          type="button"
-                          tabIndex={rightOpen ? 0 : -1}
-                          aria-label="Delete task"
-                          onClick={() => onDeleteTask(conversationId, task.id)}
-                          className="jv-focus rounded border-0 bg-transparent p-1 opacity-55 hover:opacity-100"
-                          style={{ color: 'var(--text-faint)' }}
-                        >
-                          <X size={13} />
-                        </button>
-                      </div>
-                    ))}
+                      );
+                    })}
 
                     {displayedTasks.length === 0 && (
                       <div

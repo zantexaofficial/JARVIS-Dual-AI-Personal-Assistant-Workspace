@@ -43,6 +43,9 @@ export interface ChatTask {
   meta?: string;
   source?: 'ai' | 'manual';
   createdAt?: string;
+  dueAt?: string;
+  reminded?: boolean;
+  snoozedUntil?: string;
 }
 
 export interface Conversation {
@@ -127,6 +130,8 @@ export interface GeneralSettings {
   language: string;
   startupScreen: 'home' | 'projects' | 'live-voice';
   notifications: boolean;
+  soundEffectsEnabled?: boolean;
+  soundVolume?: number; // 0 - 1
   addressMeAs: string;
   quietHours: string;
   dailyBriefing: boolean;

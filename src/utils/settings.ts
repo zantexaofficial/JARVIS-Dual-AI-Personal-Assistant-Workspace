@@ -5,6 +5,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
     language: 'English',
     startupScreen: 'home',
     notifications: true,
+    soundEffectsEnabled: true,
+    soundVolume: 0.85,
     addressMeAs: '',
     quietHours: '10 pm to 7 am',
     dailyBriefing: true,
@@ -70,8 +72,15 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
           ? 'hania'
           : 'jarvis';
 
+  const soundVol = Number(raw.general?.soundVolume);
+
   return {
-    general: { ...DEFAULT_SETTINGS.general, ...(raw.general ?? {}) },
+    general: {
+      ...DEFAULT_SETTINGS.general,
+      ...(raw.general ?? {}),
+      soundEffectsEnabled: raw.general?.soundEffectsEnabled !== false,
+      soundVolume: Number.isFinite(soundVol) ? Math.min(1, Math.max(0, soundVol)) : 0.85,
+    },
     appearance: {
       ...DEFAULT_SETTINGS.appearance,
       ...(raw.appearance ?? {}),

@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
   ArrowLeft,
+  Bell,
+  Check,
   Loader2,
   MessageSquare,
   PanelRight,
@@ -42,6 +44,13 @@ import type {
   UserProfile,
 } from './types.ts';
 import { INITIAL_STATE } from './data/seedData.ts';
+import {
+  formatReminderLabel,
+  parseNaturalReminderTime,
+  playAppSound,
+  showBrowserNotification,
+  stopAppSound,
+} from './utils/sounds.ts';
 import {
   buildExportSnapshot,
   clearPersistedState,
@@ -138,12 +147,74 @@ export default function App() {
   storeRef.current = store;
   const swipeStartRef = useRef<{ x: number; y: number; ignore: boolean } | null>(null);
   const lastFailedRequestRef = useRef<FailedRequestSnapshot | null>(null);
+  const [activeReminder, setActiveReminder] = useState<{
+    convId: string;
+    taskId: string;
+    text: string;
+    dueAt: string;
+  } | null>(null);
 
   const remoteMemoryIdsRef = useRef<Set<string>>(new Set());
   const remoteConvIdsRef = useRef<Set<string>>(new Set());
   const remoteProjectIdsRef = useRef<Set<string>>(new Set());
   const syncEnabledRef = useRef(false);
   const prevSyncSnapshotRef = useRef<PersistedState | null>(null);
+
+  // Auto task reminder scheduler: plays task_reminder.mp3 ringtone + in-app & browser notification
+  useEffect(() => {
+    const checkReminders = () => {
+      const nowMs = Date.now();
+      const snapshot = storeRef.current;
+      let triggered: { convId: string; taskId: string; text: string; dueAt: string } | null = null;
+
+      for (const conv of snapshot.conversations) {
+        if (conv.archived) continue;
+        for (const task of conv.tasks) {
+          if (task.done || task.reminded) continue;
+          const targetIso = task.snoozedUntil || task.dueAt;
+          if (!targetIso) continue;
+          const dueMs = new Date(targetIso).getTime();
+          if (!Number.isNaN(dueMs) && dueMs <= nowMs) {
+            triggered = { convId: conv.id, taskId: task.id, text: task.text, dueAt: targetIso };
+            break;
+          }
+        }
+        if (triggered) break;
+      }
+
+      if (!triggered) return;
+      const hit = triggered;
+      setStore((prev) => ({
+        ...prev,
+        conversations: prev.conversations.map((c) =>
+          c.id === hit.convId
+            ? {
+                ...c,
+                tasks: c.tasks.map((t) =>
+                  t.id === hit.taskId ? { ...t, reminded: true } : t,
+                ),
+                updatedAt: new Date().toISOString(),
+              }
+            : c,
+        ),
+      }));
+      setActiveReminder(hit);
+
+      if (snapshot.settings.general.soundEffectsEnabled !== false) {
+        playAppSound('task_reminder', {
+          enabled: true,
+          volume: snapshot.settings.general.soundVolume ?? 0.85,
+          loop: true,
+        });
+      }
+      if (snapshot.settings.general.notifications !== false) {
+        showBrowserNotification('Task Reminder', hit.text);
+      }
+    };
+
+    const interval = window.setInterval(checkReminders, 15_000);
+    return () => window.clearInterval(interval);
+  }, []);
 
   // Firebase Auth Gate & Cloud Workspace Hydration
   useEffect(() => {
@@ -498,20 +569,31 @@ export default function App() {
             nextMemories = mergeExtractedMemories(nextMemories, extractedMemories, payload.assistantId);
           }
 
+          let addedTaskCount = 0;
+          const nextConversations =
+            extractedTasks.length > 0
+              ? prev.conversations.map((c) => {
+                  if (c.id !== convId) return c;
+                  const merged = mergeExtractedTasks(c.tasks, extractedTasks, payload.assistantId);
+                  addedTaskCount = merged.length - c.tasks.length;
+                  return {
+                    ...c,
+                    tasks: merged,
+                    updatedAt: new Date().toISOString(),
+                  };
+                })
+              : prev.conversations;
+
+          if (addedTaskCount > 0 && prev.settings.general.soundEffectsEnabled !== false) {
+            playAppSound('task_created', {
+              enabled: true,
+              volume: prev.settings.general.soundVolume ?? 0.85,
+            });
+          }
+
           return {
             ...prev,
-            conversations:
-              extractedTasks.length > 0
-                ? prev.conversations.map((c) =>
-                    c.id === convId
-                      ? {
-                          ...c,
-                          tasks: mergeExtractedTasks(c.tasks, extractedTasks, payload.assistantId),
-                          updatedAt: new Date().toISOString(),
-                        }
-                      : c,
-                  )
-                : prev.conversations,
+            conversations: nextConversations,
             memories: nextMemories,
           };
         });
@@ -756,6 +838,12 @@ export default function App() {
             assistantMsgId,
           };
           setErrorBanner(msg);
+          if (storeRef.current.settings.general.soundEffectsEnabled !== false) {
+            playAppSound('error', {
+              enabled: true,
+              volume: storeRef.current.settings.general.soundVolume ?? 0.85,
+            });
+          }
           setStore((prev) => ({
             ...prev,
             conversations: prev.conversations.map((c) =>
@@ -1577,7 +1665,11 @@ export default function App() {
                 }))
               }
               onExportConversation={handleExportConversation}
-              onToggleTask={(convId, taskId) =>
+              onToggleTask={(convId, taskId) => {
+                if (activeReminder?.convId === convId && activeReminder.taskId === taskId) {
+                  stopAppSound('task_reminder');
+                  setActiveReminder(null);
+                }
                 setStore((prev) => ({
                   ...prev,
                   conversations: prev.conversations.map((c) =>
@@ -1590,9 +1682,10 @@ export default function App() {
                         }
                       : c,
                   ),
-                }))
-              }
-              onAddTask={(convId, text) =>
+                }));
+              }}
+              onAddTask={(convId, text) => {
+                const autoDueAt = parseNaturalReminderTime(text);
                 setStore((prev) => ({
                   ...prev,
                   conversations: prev.conversations.map((c) =>
@@ -1607,14 +1700,49 @@ export default function App() {
                               done: false,
                               source: 'manual',
                               createdAt: new Date().toISOString(),
+                              ...(autoDueAt ? { dueAt: autoDueAt, reminded: false } : {}),
                             },
                           ],
+                          updatedAt: new Date().toISOString(),
+                        }
+                      : c,
+                  ),
+                }));
+                if (storeRef.current.settings.general.soundEffectsEnabled !== false) {
+                  playAppSound('task_created', {
+                    enabled: true,
+                    volume: storeRef.current.settings.general.soundVolume ?? 0.85,
+                  });
+                }
+              }}
+              onUpdateTaskReminder={(convId, taskId, dueAt) =>
+                setStore((prev) => ({
+                  ...prev,
+                  conversations: prev.conversations.map((c) =>
+                    c.id === convId
+                      ? {
+                          ...c,
+                          tasks: c.tasks.map((t) =>
+                            t.id === taskId
+                              ? {
+                                  ...t,
+                                  dueAt,
+                                  snoozedUntil: undefined,
+                                  reminded: false,
+                                }
+                              : t,
+                          ),
+                          updatedAt: new Date().toISOString(),
                         }
                       : c,
                   ),
                 }))
               }
-              onDeleteTask={(convId, taskId) =>
+              onDeleteTask={(convId, taskId) => {
+                if (activeReminder?.convId === convId && activeReminder.taskId === taskId) {
+                  stopAppSound('task_reminder');
+                  setActiveReminder(null);
+                }
                 setStore((prev) => ({
                   ...prev,
                   conversations: prev.conversations.map((c) =>
@@ -1622,8 +1750,8 @@ export default function App() {
                       ? { ...c, tasks: c.tasks.filter((t) => t.id !== taskId) }
                       : c,
                   ),
-                }))
-              }
+                }));
+              }}
               onExtractWorkspaceIntel={(convId) => {
                 const conv = storeRef.current.conversations.find((c) => c.id === convId);
                 if (!conv || conv.messages.length === 0) return;
@@ -2160,6 +2288,122 @@ export default function App() {
                   No matching conversations
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+      {activeReminder && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="fixed top-3 right-3 z-[120] w-[min(300px,calc(100vw-24px))] rounded-xl border p-2.5 backdrop-blur-md"
+          style={{
+            backgroundColor: 'var(--bg-card-solid)',
+            borderColor: 'var(--border-card)',
+            boxShadow: '0 10px 30px rgba(24, 14, 6, 0.16), 0 1px 2px rgba(24, 14, 6, 0.08)',
+          }}
+        >
+          <div className="flex items-start gap-2.5">
+            <div
+              className="relative mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+              style={{ backgroundColor: 'rgba(194, 81, 31, 0.12)', color: '#C2511F' }}
+            >
+              <Bell size={14} />
+              <span className="pulse-soft absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-[#C2511F]" />
+            </div>
+
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium" style={{ color: 'var(--text-faint)' }}>
+                  <span className="font-semibold text-[#C2511F]">Reminder</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="truncate">
+                    {formatReminderLabel(activeReminder.dueAt) || 'Now'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Stop reminder"
+                  title="Stop ringtone"
+                  onClick={() => {
+                    stopAppSound('task_reminder');
+                    setActiveReminder(null);
+                  }}
+                  className="-mr-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-0 bg-transparent opacity-60 transition-opacity hover:opacity-100"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+
+              <div
+                className="mt-0.5 line-clamp-2 text-[12.5px] leading-snug font-semibold"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {activeReminder.text}
+              </div>
+
+              <div className="mt-2 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopAppSound('task_reminder');
+                    const { convId, taskId } = activeReminder;
+                    setStore((prev) => ({
+                      ...prev,
+                      conversations: prev.conversations.map((c) =>
+                        c.id === convId
+                          ? {
+                              ...c,
+                              tasks: c.tasks.map((t) =>
+                                t.id === taskId ? { ...t, done: true, reminded: true } : t,
+                              ),
+                              updatedAt: new Date().toISOString(),
+                            }
+                          : c,
+                      ),
+                    }));
+                    setActiveReminder(null);
+                  }}
+                  className="inline-flex h-6 items-center gap-1 rounded-md border-0 px-2.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90"
+                  style={{ backgroundColor: '#C2511F' }}
+                >
+                  <Check size={11} strokeWidth={2.5} /> Done
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopAppSound('task_reminder');
+                    const { convId, taskId } = activeReminder;
+                    const snoozedUntil = new Date(Date.now() + 5 * 60_000).toISOString();
+                    setStore((prev) => ({
+                      ...prev,
+                      conversations: prev.conversations.map((c) =>
+                        c.id === convId
+                          ? {
+                              ...c,
+                              tasks: c.tasks.map((t) =>
+                                t.id === taskId
+                                  ? { ...t, snoozedUntil, reminded: false }
+                                  : t,
+                              ),
+                              updatedAt: new Date().toISOString(),
+                            }
+                          : c,
+                      ),
+                    }));
+                    setActiveReminder(null);
+                  }}
+                  className="h-6 rounded-md border px-2 text-[11px] font-medium transition-colors hover:opacity-85"
+                  style={{
+                    borderColor: 'var(--border-card)',
+                    backgroundColor: 'var(--bg-editor)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  +5m
+                </button>
+              </div>
             </div>
           </div>
         </div>

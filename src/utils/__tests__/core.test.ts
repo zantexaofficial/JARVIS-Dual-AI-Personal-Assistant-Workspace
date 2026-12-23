@@ -12,6 +12,11 @@ import {
 } from '../assistant.ts';
 import { parseInlineMarkdown, parseMarkdownBlocks, sanitizeUrl } from '../markdown.ts';
 import {
+  formatReminderLabel,
+  parseNaturalReminderTime,
+  SOUND_CATALOG,
+} from '../sounds.ts';
+import {
   buildProjectPreviewHtml,
   buildSortedTreeRows,
   deleteNodeFromProject,
@@ -862,4 +867,26 @@ test('selection-based persona routing, privacy-scoped LONG-TERM MEMORY, and CRUD
   assert.equal(detectShowMemoryIntent('show memory'), true);
   assert.equal(detectShowMemoryIntent('hello kaise ho'), false);
   assert.match(formatMemoryUpdatedDate('2026-11-29T12:00:00.000Z'), /^Updated Nov 29$/);
+});
+
+test('custom sound catalog maps uploaded MP3s and reminder parser handles English and Roman Urdu', () => {
+  assert.equal(SOUND_CATALOG.task_created.src, '/sounds/task_created.mp3');
+  assert.equal(SOUND_CATALOG.task_reminder.src, '/sounds/task_reminder.mp3');
+  assert.equal(SOUND_CATALOG.error.src, '/sounds/error.mp3');
+
+  const now = new Date('2026-12-23T10:00:00.000Z').getTime();
+  const in15 = parseNaturalReminderTime('Call Ali in 15 minutes', now);
+  assert.equal(in15, new Date(now + 15 * 60_000).toISOString());
+
+  const urduMin = parseNaturalReminderTime('10 min baad paani peena hai', now);
+  assert.equal(urduMin, new Date(now + 10 * 60_000).toISOString());
+
+  const in2h = parseNaturalReminderTime('2 ghante baad report bhejni hai', now);
+  assert.equal(in2h, new Date(now + 2 * 3_600_000).toISOString());
+
+  const noTime = parseNaturalReminderTime('Buy groceries sometime', now);
+  assert.equal(noTime, undefined);
+
+  assert.match(formatReminderLabel(in15, now) ?? '', /^Today,/);
+  assert.equal(formatReminderLabel(undefined, now), null);
 });

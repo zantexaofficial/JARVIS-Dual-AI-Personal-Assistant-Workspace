@@ -12,9 +12,11 @@ import {
   LogOut,
   Mic,
   Plus,
+  Play,
   Search,
   Settings as SettingsIcon,
   Sparkles,
+  Square,
   Sun,
   Trash2,
   Upload,
@@ -43,6 +45,13 @@ import {
   normalizeMemoryItem,
   type AddMemoryOptions,
 } from '../utils/memory.ts';
+import {
+  playAppSound,
+  requestBrowserNotificationPermission,
+  SOUND_LIST,
+  stopAppSound,
+  type AppSoundId,
+} from '../utils/sounds.ts';
 import { countChangedSettingsFields, normalizeSettings } from '../utils/settings.ts';
 import { filterSettingsCategories, type SettingsCategoryConfig } from '../utils/navigation.ts';
 import { ConfirmModal } from './ConfirmModal.tsx';
@@ -189,9 +198,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [memCommandStatus, setMemCommandStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const [testingVoice, setTestingVoice] = useState<AssistantId | null>(null);
+  const [testingSound, setTestingSound] = useState<AppSoundId | null>(null);
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+    return Notification.permission;
+  });
   const [confirmKind, setConfirmKind] = useState<'memories' | 'history' | 'reset' | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    return () => {
+      stopAppSound();
+    };
+  }, []);
 
   useEffect(() => {
     setDraft(settings);
@@ -629,6 +649,134 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       setDraft({ ...draft, general: { ...draft.general, dailyBriefing: v } })
                     }
                   />
+
+                  <div className="mt-6 border-t pt-5" style={{ borderColor: 'var(--border-soft)' }}>
+                    <h2 className="m-0 text-[15px] font-semibold">Sounds &amp; reminders</h2>
+                    <p className="mt-0.5 mb-2 text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
+                      Custom ringtones and alerts for tasks, reminders, and errors.
+                    </p>
+
+                    <ToggleRow
+                      label="App sound effects"
+                      desc="Play your uploaded sounds for created tasks, due reminders, and errors."
+                      checked={draft.general.soundEffectsEnabled !== false}
+                      onChange={(v) =>
+                        setDraft({
+                          ...draft,
+                          general: { ...draft.general, soundEffectsEnabled: v },
+                        })
+                      }
+                    />
+
+                    <FieldRow
+                      label="Alert volume"
+                      desc={`${Math.round((draft.general.soundVolume ?? 0.85) * 100)}% volume for task ringtones and UI sounds.`}
+                    >
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        aria-label="Alert volume"
+                        value={draft.general.soundVolume ?? 0.85}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            general: {
+                              ...draft.general,
+                              soundVolume: Number(e.target.value),
+                            },
+                          })
+                        }
+                        className="w-full accent-[#C2511F] sm:w-[190px]"
+                      />
+                    </FieldRow>
+
+                    <FieldRow
+                      label="Browser alerts"
+                      desc={
+                        notifPerm === 'granted'
+                          ? 'Desktop notifications are enabled for due task reminders.'
+                          : notifPerm === 'denied'
+                            ? 'Blocked in browser settings. In-app reminder banners still work.'
+                            : notifPerm === 'unsupported'
+                              ? 'This browser uses in-app reminder banners only.'
+                              : 'Allow pop-up notifications when a task reminder is due.'
+                      }
+                    >
+                      <button
+                        type="button"
+                        disabled={notifPerm === 'granted' || notifPerm === 'unsupported'}
+                        onClick={async () => {
+                          const perm = await requestBrowserNotificationPermission();
+                          setNotifPerm(perm);
+                        }}
+                        className="jv-focus h-9 rounded-lg border px-3 text-[12.5px] font-semibold disabled:opacity-60"
+                        style={{
+                          borderColor: 'var(--border-card)',
+                          backgroundColor: 'var(--bg-card-solid)',
+                          color: notifPerm === 'granted' ? '#2E8B57' : 'var(--text-primary)',
+                        }}
+                      >
+                        {notifPerm === 'granted'
+                          ? 'Enabled'
+                          : notifPerm === 'denied'
+                            ? 'Blocked'
+                            : notifPerm === 'unsupported'
+                              ? 'In-app only'
+                              : 'Enable alerts'}
+                      </button>
+                    </FieldRow>
+
+                    <div className="mt-3 divide-y rounded-xl border" style={{ borderColor: 'var(--border-soft)' }}>
+                      {SOUND_LIST.map((sound) => {
+                        const isPlaying = testingSound === sound.id;
+                        return (
+                          <div
+                            key={sound.id}
+                            className="flex items-center justify-between gap-3 px-3.5 py-2.5"
+                            style={{ borderColor: 'var(--border-soft)' }}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-[13.5px] font-medium">{sound.label}</div>
+                              <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                                {sound.description}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isPlaying) {
+                                  stopAppSound(sound.id);
+                                  setTestingSound(null);
+                                  return;
+                                }
+                                setTestingSound(sound.id);
+                                playAppSound(sound.id, {
+                                  enabled: true,
+                                  volume: draft.general.soundVolume ?? 0.85,
+                                  loop: false,
+                                });
+                                window.setTimeout(() => {
+                                  setTestingSound((prev) => (prev === sound.id ? null : prev));
+                                }, sound.id === 'task_reminder' ? 6000 : 2800);
+                              }}
+                              aria-label={`${isPlaying ? 'Stop' : 'Preview'} ${sound.label}`}
+                              className="jv-focus inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-semibold"
+                              style={{
+                                borderColor: isPlaying ? '#C2511F' : 'var(--border-card)',
+                                backgroundColor: isPlaying ? 'var(--bg-active)' : 'var(--bg-card-solid)',
+                                color: 'var(--text-primary)',
+                              }}
+                            >
+                              {isPlaying ? <Square size={11} /> : <Play size={11} />}
+                              {isPlaying ? 'Stop' : 'Preview'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
               )}
 
