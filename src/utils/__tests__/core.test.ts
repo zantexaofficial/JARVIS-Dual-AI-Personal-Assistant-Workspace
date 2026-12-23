@@ -980,3 +980,26 @@ test('custom sound catalog maps all 6 audio files and reminder parser handles En
   );
   assert.equal(mergedDaily[0].repeat, 'daily');
 });
+
+test('cleanErrorMessage sanitizes raw JSON/offline errors and generateSmartChatTitle cleans titles', async () => {
+  const { cleanErrorMessage, generateSmartChatTitle } = await import('../chatRetry.ts');
+
+  // JSON error with authInfo (as seen in user screenshot)
+  const rawJsonErr = JSON.stringify({
+    error: 'Failed to get document because the client is offline.',
+    authInfo: { userId: 'jIRWe123' },
+  });
+  assert.equal(cleanErrorMessage(rawJsonErr), 'You are offline — cached workspace active.');
+
+  // Plain offline error
+  assert.equal(cleanErrorMessage(new Error('the client is offline')), 'You are offline — cached workspace active.');
+
+  // Permission denied
+  assert.equal(cleanErrorMessage('PERMISSION_DENIED: User not allowed'), 'Access restricted or session expired. Please sign in again.');
+
+  // Smart chat title strips fillers and capitalizes
+  assert.equal(generateSmartChatTitle('hey jarvis please check my web push reminders'), 'Check my web push reminders');
+  assert.equal(generateSmartChatTitle('is me kuch issues hain wo fix karo please now'), 'Kuch issues hain wo fix...');
+  assert.equal(generateSmartChatTitle(''), 'New Chat');
+});
+

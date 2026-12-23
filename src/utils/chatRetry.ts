@@ -87,3 +87,47 @@ export function removeFailedAssistantTurn(
   }
   return messages;
 }
+
+export function generateSmartChatTitle(promptText: string): string {
+  const stripped = promptText
+    .replace(/^(?:(?:hey|hi|hello|suno|bhai|yaar|jarvis|hania|please|can you|could you|help me with|mujhe|mujhe batao|is me)\b[:,\s]*)+/gi, '')
+    .replace(/[\n\r]+/g, ' ')
+    .trim();
+  const cleaned = stripped || promptText.trim();
+  if (!cleaned) return 'New Chat';
+  const words = cleaned.split(/\s+/);
+  const titleWords = words.slice(0, 5);
+  let title = titleWords.join(' ');
+  if (words.length > 5) title += '...';
+  return title.charAt(0).toUpperCase() + title.slice(1);
+}
+
+export function cleanErrorMessage(error: unknown): string {
+  let rawMsg = error instanceof Error ? error.message : String(error);
+  try {
+    const parsed = JSON.parse(rawMsg);
+    if (parsed && typeof parsed.error === 'string') {
+      rawMsg = parsed.error;
+    } else if (parsed && typeof parsed.message === 'string') {
+      rawMsg = parsed.message;
+    }
+  } catch {
+    // not json
+  }
+  const lower = rawMsg.toLowerCase();
+  if (lower.includes('offline') || lower.includes('the client is offline')) {
+    return 'You are offline — cached workspace active.';
+  }
+  if (
+    lower.includes('permission_denied') ||
+    lower.includes('permission-denied') ||
+    lower.includes('missing or insufficient permissions')
+  ) {
+    return 'Access restricted or session expired. Please sign in again.';
+  }
+  if (rawMsg.length > 90 || rawMsg.startsWith('{') || rawMsg.includes('authInfo')) {
+    return 'A cloud operation failed. Please check your network and retry.';
+  }
+  return rawMsg;
+}
+

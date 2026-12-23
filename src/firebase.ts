@@ -41,27 +41,15 @@ export interface FirestoreErrorInfo {
   };
 }
 
+export { cleanErrorMessage } from './utils/chatRetry.ts';
+import { cleanErrorMessage } from './utils/chatRetry.ts';
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null,
 ): never {
-  let rawMsg = error instanceof Error ? error.message : String(error);
-  try {
-    const parsed = JSON.parse(rawMsg);
-    if (parsed && typeof parsed.error === 'string') {
-      rawMsg = parsed.error;
-    }
-  } catch {
-    // not json
-  }
-  const cleanMessage = rawMsg.includes('offline')
-    ? 'Unable to sync with cloud. Check your connection.'
-    : rawMsg.includes('PERMISSION_DENIED')
-      ? 'Access restricted or session expired.'
-      : rawMsg.length > 100
-        ? 'A cloud operation failed. Please try again.'
-        : rawMsg;
+  const cleanMessage = cleanErrorMessage(error);
 
   const errInfo: FirestoreErrorInfo = {
     error: cleanMessage,

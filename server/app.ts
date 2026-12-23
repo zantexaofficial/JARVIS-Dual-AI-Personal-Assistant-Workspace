@@ -1070,6 +1070,8 @@ app.post('/api/workspace/analyze', async (req, res) => {
           '- Also leave "memories" empty when operations already covers it; fill "forgetTargets" only with short delete keywords if any.',
         ].join('\n')
       : 'MEMORY CRUD RULES: Return empty "operations", "memories", and "forgetTargets" arrays.',
+    'CONVERSATION TITLE RULE:',
+    '- In "title", provide a clean, professional, concise 2 to 5 words title summarizing the topic of the conversation (e.g. "Web Push Notifications", "Website Bug Fixes", "Workout & Diet Plan", "React Performance"). Never copy the user message verbatim or output generic titles.',
   ].join('\n');
 
   const inputPayload = [
@@ -1091,6 +1093,7 @@ app.post('/api/workspace/analyze', async (req, res) => {
         schema: {
           type: 'object',
           properties: {
+            title: { type: 'string', description: 'Concise 2-5 word AI-generated topic title' },
             tasks: {
               type: 'array',
               items: {
@@ -1276,7 +1279,13 @@ app.post('/api/workspace/analyze', async (req, res) => {
           .map((t) => t.trim().slice(0, 80))
       : [];
 
-    res.json({ tasks, taskUpdates, operations, memories, forgetTargets });
+    const title =
+      typeof (parsed as { title?: unknown })?.title === 'string' &&
+      ((parsed as { title: string }).title.trim())
+        ? (parsed as { title: string }).title.trim().slice(0, 45)
+        : undefined;
+
+    res.json({ title, tasks, taskUpdates, operations, memories, forgetTargets });
   } catch (err) {
     const errorText = extractReadableError(err);
     console.error('[api/workspace/analyze] error:', err);
@@ -1453,6 +1462,111 @@ app.post('/api/push/send', async (req, res) => {
     res.status(502).json({ error: msg });
   }
 });
+
+const activeRemindersStore = new Map<
+  string,
+  {
+    subscription: any;
+    tasks: Array<{
+      taskId: string;
+      convId: string;
+      text: string;
+      dueAt: string;
+      repeat?: string;
+      notified?: boolean;
+    }>;
+  }
+>();
+
+app.post('/api/push/sync-reminders', (req, res) => {
+  const body = req.body ?? {};
+  if (!isValidPushSubscription(body.subscription)) {
+    res.status(400).json({ error: 'Valid Web Push subscription required.' });
+    return;
+  }
+  const endpoint = body.subscription.endpoint;
+  const tasks = Array.isArray(body.tasks) ? body.tasks : [];
+  activeRemindersStore.set(endpoint, { subscription: body.subscription, tasks });
+  res.json({ ok: true, synced: tasks.length });
+});
+
+function computeNextRepeatDueAtServer(
+  currentDueIso: string,
+  repeat: string,
+  nowMs: number,
+): string | undefined {
+  const base = new Date(currentDueIso);
+  if (Number.isNaN(base.getTime())) return undefined;
+  const next = new Date(base.getTime());
+  next.setSeconds(0, 0);
+
+  if (repeat === 'daily') {
+    do {
+      next.setDate(next.getDate() + 1);
+    } while (next.getTime() <= nowMs);
+    return next.toISOString();
+  }
+  if (repeat === 'weekdays') {
+    do {
+      next.setDate(next.getDate() + 1);
+    } while (next.getTime() <= nowMs || next.getDay() === 0 || next.getDay() === 6);
+    return next.toISOString();
+  }
+  if (repeat === 'weekly') {
+    do {
+      next.setDate(next.getDate() + 7);
+    } while (next.getTime() <= nowMs);
+    return next.toISOString();
+  }
+  return undefined;
+}
+
+// Background push notification interval for closed tabs / offline reminders
+setInterval(async () => {
+  const cfg = getVapidConfig();
+  if (!cfg) return;
+  const nowMs = Date.now();
+  for (const [endpoint, entry] of activeRemindersStore.entries()) {
+    for (const t of entry.tasks) {
+      if (!t.dueAt || t.notified) continue;
+      const dueMs = new Date(t.dueAt).getTime();
+      if (!Number.isNaN(dueMs) && dueMs <= nowMs) {
+        t.notified = true;
+        try {
+          webPush.setVapidDetails(cfg.subject, cfg.publicKey, cfg.privateKey);
+          await webPush.sendNotification(
+            entry.subscription,
+            JSON.stringify({
+              title: t.repeat && t.repeat !== 'none' ? `${t.repeat.toUpperCase()} Reminder` : 'Task Reminder',
+              body: t.text,
+              url: '/',
+              convId: t.convId,
+              taskId: t.taskId,
+              repeat: t.repeat,
+            }),
+          );
+
+          // If repeating reminder, advance to next due slot automatically
+          if (t.repeat && t.repeat !== 'none') {
+            const nextSlot = computeNextRepeatDueAtServer(t.dueAt, t.repeat, nowMs);
+            if (nextSlot) {
+              t.dueAt = nextSlot;
+              t.notified = false;
+            }
+          }
+        } catch (err: any) {
+          const status = err?.statusCode || err?.status;
+          if (status === 404 || status === 410) {
+            // Subscription expired or unregistered
+            activeRemindersStore.delete(endpoint);
+            break;
+          }
+          console.warn('[background push reminder] failed:', err);
+        }
+      }
+    }
+  }
+}, 15000);
 
 // Ensure Express middleware errors return clean JSON instead of opaque 500 HTML
 app.use(

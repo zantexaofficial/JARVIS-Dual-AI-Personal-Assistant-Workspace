@@ -55,6 +55,7 @@ import {
   playAppSound,
   showBrowserNotification,
   stopAppSound,
+  syncPendingRemindersToPushServer,
 } from './utils/sounds.ts';
 import {
   buildExportSnapshot,
@@ -89,10 +90,12 @@ import {
 } from './utils/assistant.ts';
 import { resolveHorizontalSwipeAction, shouldHideMobileFooter } from './utils/navigation.ts';
 import {
+  generateSmartChatTitle,
   removeFailedAssistantTurn,
   resolveRetryTarget,
   type FailedRequestSnapshot,
 } from './utils/chatRetry.ts';
+import { cleanErrorMessage } from './firebase.ts';
 import { PrimarySidebar, MobileFooterNav } from './components/PrimarySidebar.tsx';
 import { HomeView } from './components/HomeView.tsx';
 import { ProjectsHubView } from './components/ProjectsHubView.tsx';
@@ -125,7 +128,27 @@ export default function App() {
   const [store, setStore] = useState<PersistedState>(INITIAL_STATE);
   const [screen, setScreen] = useState<ScreenId>('home');
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [activeConversationId, setActiveConversationId] = useState<string>('');
+  const [activeConversationIdState, setActiveConversationIdRaw] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      return window.sessionStorage.getItem('jv_session_active_conv') || '';
+    }
+    return '';
+  });
+
+  const setActiveConversationId = useCallback((id: string) => {
+    setActiveConversationIdRaw(id);
+    if (typeof window !== 'undefined') {
+      try {
+        if (id) {
+          window.sessionStorage.setItem('jv_session_active_conv', id);
+        } else {
+          window.sessionStorage.removeItem('jv_session_active_conv');
+        }
+      } catch {}
+    }
+  }, []);
+
+  const activeConversationId = activeConversationIdState;
   const [activeProjectId, setActiveProjectId] = useState<string>('');
   const [leftOpen, setLeftOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
@@ -374,6 +397,32 @@ export default function App() {
     return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
   }, [applyTaskCompleteOrAdvance, applyTaskSnooze5m]);
 
+  // Auto sync pending reminders to background Web Push server for closed tabs / lock-screen delivery
+  useEffect(() => {
+    const pending: Array<{
+      taskId: string;
+      convId: string;
+      text: string;
+      dueAt: string;
+      repeat?: string;
+    }> = [];
+    for (const conv of store.conversations) {
+      if (conv.archived) continue;
+      for (const t of conv.tasks) {
+        if (!t.done && !t.reminded && (t.snoozedUntil || t.dueAt)) {
+          pending.push({
+            taskId: t.id,
+            convId: conv.id,
+            text: t.text,
+            dueAt: t.snoozedUntil || t.dueAt!,
+            repeat: t.repeat,
+          });
+        }
+      }
+    }
+    void syncPendingRemindersToPushServer(pending);
+  }, [store.conversations]);
+
   // Handle ?reminderAction=... query params when the app opens from a background notification button
   useEffect(() => {
     if (typeof window === 'undefined' || !authReady || workspaceLoading) return;
@@ -440,15 +489,32 @@ export default function App() {
         remoteProjectIdsRef.current = snap.remoteProjectIds;
         prevSyncSnapshotRef.current = hydrated;
 
-        setStore(hydrated);
         setScreen(profile.settings.general.startupScreen || 'home');
-        setActiveConversationId(snap.conversations[0]?.id || '');
+
+        const sessionConvId =
+          typeof window !== 'undefined'
+            ? window.sessionStorage.getItem('jv_session_active_conv')
+            : null;
+
+        if (sessionConvId && snap.conversations.some((c) => c.id === sessionConvId)) {
+          setActiveConversationId(sessionConvId);
+        } else if (!sessionConvId) {
+          // Fresh launch (browser was closed or opened in new tab): open a clean new chat like ChatGPT/Claude
+          const fresh = createEmptyConversation();
+          hydrated.conversations = [fresh, ...hydrated.conversations];
+          setActiveConversationId(fresh.id);
+        } else {
+          setActiveConversationId(snap.conversations[0]?.id || '');
+        }
+
+        setStore(hydrated);
         setActiveProjectId(snap.projects[0]?.id || '');
         syncEnabledRef.current = profile.onboardingCompleted;
       } catch (err) {
-        setErrorBanner(
-          err instanceof Error ? err.message : 'Unable to load your workspace from cloud storage.',
-        );
+        const cleanMsg = cleanErrorMessage(err);
+        if (!cleanMsg.toLowerCase().includes('offline')) {
+          setErrorBanner(cleanMsg);
+        }
       } finally {
         setWorkspaceLoading(false);
       }
@@ -686,6 +752,7 @@ export default function App() {
         });
         if (!resp.ok) return;
         const data = (await resp.json()) as {
+          title?: string;
           tasks?: Array<{ text: string; meta?: string; dueAt?: string; repeat?: TaskRepeat }>;
           taskUpdates?: Array<{
             action: 'complete' | 'reschedule' | 'delete';
@@ -871,7 +938,23 @@ export default function App() {
               nextTasks = merged;
             }
 
-            return touched ? { ...c, tasks: nextTasks, updatedAt: nowIso } : c;
+            let nextTitle = c.title;
+            if (
+              c.id === convId &&
+              data.title &&
+              typeof data.title === 'string' &&
+              data.title.trim() &&
+              (c.title === 'New conversation' ||
+                c.messages.length <= 4 ||
+                c.title.endsWith('…') ||
+                c.title.endsWith('...') ||
+                c.title.length > 35)
+            ) {
+              nextTitle = data.title.trim().slice(0, 45);
+              touched = true;
+            }
+
+            return touched ? { ...c, title: nextTitle, tasks: nextTasks, updatedAt: nowIso } : c;
           });
 
           if (completedAnyTask && prev.settings.general.soundEffectsEnabled !== false) {
@@ -1153,7 +1236,7 @@ export default function App() {
             ),
           }));
         } else {
-          const msg = err instanceof Error ? err.message : 'Unable to reach assistant.';
+          const msg = cleanErrorMessage(err);
           lastFailedRequestRef.current = {
             convId,
             promptText,
@@ -1161,7 +1244,9 @@ export default function App() {
             attachments,
             assistantMsgId,
           };
-          setErrorBanner(msg);
+          if (!msg.toLowerCase().includes('offline')) {
+            setErrorBanner(msg);
+          }
           if (storeRef.current.settings.general.soundEffectsEnabled !== false) {
             playAppSound('error', {
               enabled: true,

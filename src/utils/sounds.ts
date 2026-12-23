@@ -660,3 +660,41 @@ export async function sendTestBackgroundNotification(): Promise<{
     message: 'Could not display a browser notification in this iframe/browser.',
   };
 }
+
+export async function syncPendingRemindersToPushServer(
+  tasks: Array<{ taskId: string; convId: string; text: string; dueAt: string; repeat?: string }>,
+): Promise<boolean> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+    return false;
+  }
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    let subJson: unknown = null;
+    if (sub) {
+      subJson = sub.toJSON();
+    } else {
+      const stored = window.localStorage.getItem('jv_push_subscription');
+      if (stored) {
+        try {
+          const parsed = JSON.parse(stored);
+          if (parsed?.endpoint) subJson = parsed;
+        } catch {}
+      }
+    }
+    if (!subJson) return false;
+
+    const resp = await fetch('/api/push/sync-reminders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        subscription: subJson,
+        tasks,
+      }),
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+

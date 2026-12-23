@@ -450,9 +450,17 @@ export function groupConversationsByDate(
 }
 
 export function deriveConversationTitle(firstPrompt: string): string {
-  const clean = firstPrompt.replace(/\s+/g, ' ').trim();
+  const clean = firstPrompt
+    .replace(/^(?:hey|hi|hello|suno|bhai|yaar|jarvis|hania|please|can you|could you|help me with|mujhe|mujhe batao)\b[:,\s]*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!clean) return 'New conversation';
-  return clean.length > 42 ? `${clean.slice(0, 42).trim()}…` : clean;
+  const words = clean.split(' ');
+  if (words.length > 5) {
+    const truncated = words.slice(0, 5).join(' ');
+    return (truncated.charAt(0).toUpperCase() + truncated.slice(1)).slice(0, 38) + '…';
+  }
+  return clean.charAt(0).toUpperCase() + clean.slice(1);
 }
 
 export function filterConversationsByQuery(

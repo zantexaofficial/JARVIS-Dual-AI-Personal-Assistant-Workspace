@@ -218,6 +218,71 @@ interface SpeechRecognitionInstance {
   stop: () => void;
 }
 
+function OfflineToastNotice() {
+  const [offlineDismissed, setOfflineDismissed] = useState(false);
+  const [isOnline, setIsOnline] = useState(
+    typeof navigator !== 'undefined' ? navigator.onLine : true,
+  );
+
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      setOfflineDismissed(false);
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+      setOfflineDismissed(false);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isOnline || offlineDismissed) return;
+    const timer = window.setTimeout(() => {
+      setOfflineDismissed(true);
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [isOnline, offlineDismissed]);
+
+  if (isOnline || offlineDismissed) return null;
+
+  return (
+    <div className="w-full max-w-[720px] shrink-0 px-3 pb-2 sm:px-6 animate-in fade-in slide-in-from-bottom-2 duration-300">
+      <div
+        role="status"
+        className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px] shadow-sm backdrop-blur-md"
+        style={{
+          backgroundColor: 'var(--bg-card-solid)',
+          borderColor: 'var(--border-card)',
+          color: 'var(--text-primary)',
+        }}
+      >
+        <div className="flex items-center gap-2">
+          <span className="relative flex h-2 w-2">
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75" />
+            <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-500" />
+          </span>
+          <span className="font-medium">Offline mode — cached workspace active</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setOfflineDismissed(true)}
+          aria-label="Dismiss offline notice"
+          className="jv-hover jv-focus rounded-md border-0 bg-transparent p-1 opacity-60 transition-opacity hover:opacity-100"
+          style={{ color: 'var(--text-muted)' }}
+        >
+          <X size={13} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export const HomeView: React.FC<HomeViewProps> = ({
   conversations,
   activeConversationId,
@@ -946,71 +1011,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         )}
 
         {/* Professional auto-hiding Offline Toast notice right above composer */}
-        {(() => {
-          const [offlineDismissed, setOfflineDismissed] = useState(false);
-          const [isOnline, setIsOnline] = useState(
-            typeof navigator !== 'undefined' ? navigator.onLine : true,
-          );
-
-          useEffect(() => {
-            const handleOnline = () => {
-              setIsOnline(true);
-              setOfflineDismissed(false);
-            };
-            const handleOffline = () => {
-              setIsOnline(false);
-              setOfflineDismissed(false);
-            };
-            window.addEventListener('online', handleOnline);
-            window.addEventListener('offline', handleOffline);
-            return () => {
-              window.removeEventListener('online', handleOnline);
-              window.removeEventListener('offline', handleOffline);
-            };
-          }, []);
-
-          // Auto hide after 3 seconds when offline
-          useEffect(() => {
-            if (isOnline || offlineDismissed) return;
-            const timer = window.setTimeout(() => {
-              setOfflineDismissed(true);
-            }, 3000);
-            return () => window.clearTimeout(timer);
-          }, [isOnline, offlineDismissed]);
-
-          if (isOnline || offlineDismissed) return null;
-
-          return (
-            <div className="w-full max-w-[720px] shrink-0 px-3 pb-2 sm:px-6">
-              <div
-                role="status"
-                className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px] shadow-sm backdrop-blur-md"
-                style={{
-                  backgroundColor: 'var(--bg-card-solid)',
-                  borderColor: 'var(--border-card)',
-                  color: 'var(--text-primary)',
-                }}
-              >
-                <div className="flex items-center gap-2">
-                  <span className="relative flex h-2 w-2">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75" />
-                    <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-500" />
-                  </span>
-                  <span className="font-medium">Offline mode — cached workspace active</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setOfflineDismissed(true)}
-                  aria-label="Dismiss offline notice"
-                  className="jv-hover jv-focus rounded-md border-0 bg-transparent p-1 opacity-60 transition-opacity hover:opacity-100"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  <X size={13} />
-                </button>
-              </div>
-            </div>
-          );
-        })()}
+        <OfflineToastNotice />
 
         {/* Claude-Style Floating Chat Composer (seamless matching bottom canvas, zero divider line) */}
         <div
