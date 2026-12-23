@@ -254,11 +254,17 @@ export function mergeExtractedTasks(
   existing: ChatTask[],
   candidates: Array<{ text: string; meta?: string; dueAt?: string }>,
   assistantId: AssistantId,
+  fallbackSourceText?: string,
+  nowMs: number = Date.now(),
 ): ChatTask[] {
   const norm = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9\s]/g, '');
   const seen = new Set(existing.map((t) => norm(t.text)));
   const additions: ChatTask[] = [];
-  const now = new Date().toISOString();
+  const now = new Date(nowMs).toISOString();
+  const fallbackDueAt =
+    fallbackSourceText && candidates.length === 1
+      ? parseNaturalReminderTime(fallbackSourceText, nowMs)
+      : undefined;
 
   for (const item of candidates) {
     const cleanText = item.text.trim().slice(0, 140);
@@ -266,10 +272,18 @@ export function mergeExtractedTasks(
     const key = norm(cleanText);
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    const dueAt =
-      item.dueAt && !Number.isNaN(new Date(item.dueAt).getTime())
-        ? item.dueAt
-        : parseNaturalReminderTime(cleanText);
+
+    let dueAt: string | undefined;
+    if (item.dueAt) {
+      const d = new Date(item.dueAt);
+      if (!Number.isNaN(d.getTime())) {
+        dueAt = d.toISOString();
+      }
+    }
+    if (!dueAt) {
+      dueAt = parseNaturalReminderTime(cleanText, nowMs) ?? fallbackDueAt;
+    }
+
     additions.push({
       id: `task_ai_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       text: cleanText,

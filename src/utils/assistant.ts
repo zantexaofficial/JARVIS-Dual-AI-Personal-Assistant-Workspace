@@ -172,6 +172,11 @@ export function formatMemoryBlock(
   return formatLongTermMemoryBlock(memories, route, enabled);
 }
 
+export interface AssistantOpenTaskSummary {
+  text: string;
+  dueAt?: string;
+}
+
 export function buildAssistantSystemInstruction(options: {
   assistantId: AssistantId;
   addressMeAs: string;
@@ -184,6 +189,8 @@ export function buildAssistantSystemInstruction(options: {
   haniaName?: string;
   assistantAccess?: AssistantAccessMode;
   route?: PersonaRoute;
+  currentLocalTime?: string;
+  openTasks?: AssistantOpenTaskSummary[];
 }): string {
   const nameSource = { jarvisName: options.jarvisName, haniaName: options.haniaName };
   const jarvisLabel = formatAssistantLabel('jarvis', nameSource);
@@ -221,6 +228,14 @@ export function buildAssistantSystemInstruction(options: {
       ].join('\n')
     : 'Memory injection is currently disabled for replies; rely only on the active conversation.';
 
+  const taskRules = [
+    'TASKS & REMINDERS (BUILT-IN APP FEATURE):',
+    '- The app automatically tracks tasks, schedules reminders with a ringtone and notification popup, and updates/completes them based on the conversation.',
+    '- When the user asks you to remind them or set a task/alarm with a time (e.g. "2 minute baad call yaad dilana", "5:30 pm pe meeting"), confirm naturally in one short line with the exact time—NEVER claim that you cannot set reminders or timers.',
+    '- When the user asks about their tasks or upcoming reminders, answer accurately from OPEN TASKS & REMINDERS below. If none are listed, say honestly that no open tasks or reminders are saved.',
+    '- When the user asks to mark a task done, reschedule, or delete a reminder, confirm clearly and naturally.',
+  ].join('\n');
+
   const personaSection = singleMode
     ? [
         `PERSONA (${activeLabel.toUpperCase()}):`,
@@ -248,7 +263,20 @@ export function buildAssistantSystemInstruction(options: {
     `TONE & LENGTH: ${styleLine}`,
     languageLine,
     memoryRules,
+    taskRules,
   ];
+
+  if (options.currentLocalTime?.trim()) {
+    parts.push(`USER CURRENT LOCAL TIME: ${options.currentLocalTime.trim()}`);
+  }
+
+  const openTasks = Array.isArray(options.openTasks) ? options.openTasks.slice(0, 20) : [];
+  if (openTasks.length > 0) {
+    const taskLines = openTasks.map((t) =>
+      t.dueAt ? `- ${t.text} (Reminder: ${t.dueAt})` : `- ${t.text} (No reminder time)`,
+    );
+    parts.push(`OPEN TASKS & REMINDERS:\n${taskLines.join('\n')}`);
+  }
 
   if (options.liveVoice) {
     parts.push(

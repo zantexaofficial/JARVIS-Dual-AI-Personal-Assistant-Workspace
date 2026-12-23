@@ -1787,56 +1787,100 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
                           {isEditingReminder && onUpdateTaskReminder && (
                             <div
-                              className="mt-2 flex items-center gap-1.5 border-t pt-2"
+                              className="mt-2 space-y-1.5 border-t pt-2"
                               style={{ borderColor: 'var(--border-soft)' }}
                             >
-                              <input
-                                type="datetime-local"
-                                aria-label="Reminder date and time"
-                                defaultValue={toDatetimeLocalValue(task.snoozedUntil || task.dueAt)}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  if (!val) return;
-                                  const parsed = new Date(val);
-                                  if (!Number.isNaN(parsed.getTime())) {
-                                    onUpdateTaskReminder(conversationId, task.id, parsed.toISOString());
-                                  }
-                                }}
-                                className="h-8 min-w-0 flex-1 rounded-lg border px-2 text-[11.5px] outline-none"
-                                style={{
-                                  borderColor: 'var(--border-card)',
-                                  backgroundColor: 'var(--bg-editor)',
-                                  color: 'var(--text-primary)',
-                                }}
-                              />
-                              {(task.dueAt || task.snoozedUntil) && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    onUpdateTaskReminder(conversationId, task.id, undefined);
-                                    setEditingReminderKey(null);
+                              <div className="flex flex-wrap items-center gap-1">
+                                {[
+                                  {
+                                    label: '+2m',
+                                    getIso: () => new Date(Date.now() + 2 * 60_000).toISOString(),
+                                  },
+                                  {
+                                    label: '+10m',
+                                    getIso: () => new Date(Date.now() + 10 * 60_000).toISOString(),
+                                  },
+                                  {
+                                    label: '+1h',
+                                    getIso: () => new Date(Date.now() + 3_600_000).toISOString(),
+                                  },
+                                  {
+                                    label: 'Tmrw 9am',
+                                    getIso: () => {
+                                      const d = new Date();
+                                      d.setDate(d.getDate() + 1);
+                                      d.setHours(9, 0, 0, 0);
+                                      return d.toISOString();
+                                    },
+                                  },
+                                ].map((preset) => (
+                                  <button
+                                    key={preset.label}
+                                    type="button"
+                                    onClick={() => {
+                                      onUpdateTaskReminder(conversationId, task.id, preset.getIso());
+                                      setEditingReminderKey(null);
+                                    }}
+                                    className="rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition-opacity hover:opacity-85"
+                                    style={{
+                                      borderColor: 'var(--border-card)',
+                                      backgroundColor: 'var(--bg-editor)',
+                                      color: 'var(--text-secondary)',
+                                    }}
+                                  >
+                                    {preset.label}
+                                  </button>
+                                ))}
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="datetime-local"
+                                  aria-label="Reminder date and time"
+                                  defaultValue={toDatetimeLocalValue(task.snoozedUntil || task.dueAt)}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    if (!val) return;
+                                    const parsed = new Date(val);
+                                    if (!Number.isNaN(parsed.getTime())) {
+                                      onUpdateTaskReminder(conversationId, task.id, parsed.toISOString());
+                                    }
                                   }}
-                                  className="h-8 rounded-lg border px-2 text-[11px] font-semibold"
+                                  className="h-8 min-w-0 flex-1 rounded-lg border px-2 text-[11.5px] outline-none"
                                   style={{
                                     borderColor: 'var(--border-card)',
-                                    backgroundColor: 'var(--bg-card-solid)',
-                                    color: 'var(--text-muted)',
+                                    backgroundColor: 'var(--bg-editor)',
+                                    color: 'var(--text-primary)',
+                                  }}
+                                />
+                                {(task.dueAt || task.snoozedUntil) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onUpdateTaskReminder(conversationId, task.id, undefined);
+                                      setEditingReminderKey(null);
+                                    }}
+                                    className="h-8 rounded-lg border px-2 text-[11px] font-semibold"
+                                    style={{
+                                      borderColor: 'var(--border-card)',
+                                      backgroundColor: 'var(--bg-card-solid)',
+                                      color: 'var(--text-muted)',
+                                    }}
+                                  >
+                                    Clear
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingReminderKey(null)}
+                                  className="h-8 rounded-lg border-0 px-2 text-[11px] font-semibold"
+                                  style={{
+                                    backgroundColor: profile.accentStrongHex,
+                                    color: '#fff',
                                   }}
                                 >
-                                  Clear
+                                  Done
                                 </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => setEditingReminderKey(null)}
-                                className="h-8 rounded-lg border-0 px-2 text-[11px] font-semibold"
-                                style={{
-                                  backgroundColor: profile.accentStrongHex,
-                                  color: '#fff',
-                                }}
-                              >
-                                Done
-                              </button>
+                              </div>
                             </div>
                           )}
                         </div>

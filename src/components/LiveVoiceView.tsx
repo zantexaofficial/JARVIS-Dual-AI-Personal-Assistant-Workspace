@@ -18,6 +18,7 @@ import {
 } from '../utils/assistant.ts';
 import { MiniOrbDot } from './JarvisLogo.tsx';
 import { HologramCanvas } from './HologramCanvas.tsx';
+import { playAppSound } from '../utils/sounds.ts';
 
 interface LiveVoiceViewProps {
   activeAssistant: AssistantId;
@@ -488,6 +489,12 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
     wsReadyForAudioRef.current = true;
     setConn('live');
     setMode('listening');
+    if (settings.general.soundEffectsEnabled !== false) {
+      playAppSound('voice_connect', {
+        enabled: true,
+        volume: settings.general.soundVolume ?? 0.85,
+      });
+    }
     setItems((prev) => [
       ...prev,
       {

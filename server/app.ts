@@ -574,6 +574,23 @@ app.post('/api/chat', async (req, res) => {
   const route =
     explicitRoute ?? resolvePersonaRouting(message, assistantAccess, customNames, assistantId);
 
+  const clientLocalTime =
+    typeof body.clientLocalTime === 'string' ? body.clientLocalTime.trim().slice(0, 80) : '';
+  const openTasks = Array.isArray(body.openTasks)
+    ? body.openTasks
+        .filter(
+          (t: unknown): t is { text: string; dueAt?: string } =>
+            Boolean(t) &&
+            typeof t === 'object' &&
+            typeof (t as { text?: unknown }).text === 'string',
+        )
+        .slice(0, 20)
+        .map((t: { text: string; dueAt?: string }) => ({
+          text: t.text.trim().slice(0, 120),
+          dueAt: typeof t.dueAt === 'string' && t.dueAt.trim() ? t.dueAt.trim().slice(0, 64) : undefined,
+        }))
+    : [];
+
   const systemInstruction = buildAssistantSystemInstruction({
     assistantId,
     addressMeAs,
@@ -585,6 +602,8 @@ app.post('/api/chat', async (req, res) => {
     haniaName: customNames.haniaName,
     assistantAccess,
     route,
+    currentLocalTime: clientLocalTime,
+    openTasks,
   });
 
   const inputPayload = buildChatInteractionInput(history, message, validImages);
@@ -966,6 +985,41 @@ app.post('/api/workspace/analyze', async (req, res) => {
     return;
   }
 
+  const clientNowIso =
+    typeof body.clientNowIso === 'string' && !Number.isNaN(new Date(body.clientNowIso).getTime())
+      ? new Date(body.clientNowIso).toISOString()
+      : new Date().toISOString();
+  const clientLocalTime =
+    typeof body.clientLocalTime === 'string' ? body.clientLocalTime.trim().slice(0, 100) : clientNowIso;
+  const clientTzOffsetMinutes =
+    typeof body.clientTzOffsetMinutes === 'number' && Number.isFinite(body.clientTzOffsetMinutes)
+      ? body.clientTzOffsetMinutes
+      : 0;
+  const tzSign = clientTzOffsetMinutes <= 0 ? '+' : '-';
+  const absOff = Math.abs(Math.round(clientTzOffsetMinutes));
+  const tzOffsetLabel = `UTC${tzSign}${String(Math.floor(absOff / 60)).padStart(2, '0')}:${String(absOff % 60).padStart(2, '0')}`;
+
+  const existingTaskItems = Array.isArray(body.existingTaskItems)
+    ? body.existingTaskItems
+        .filter(
+          (t: unknown): t is { id: string; text: string; dueAt?: string; done?: boolean } =>
+            Boolean(t) &&
+            typeof t === 'object' &&
+            typeof (t as { id?: unknown }).id === 'string' &&
+            typeof (t as { text?: unknown }).text === 'string',
+        )
+        .slice(0, 30)
+    : [];
+  const existingTaskContext =
+    existingTaskItems.length > 0
+      ? existingTaskItems
+          .map(
+            (t: { id: string; text: string; dueAt?: string; done?: boolean }) =>
+              `- [id=${t.id}] [done=${Boolean(t.done)}] ${t.text}${t.dueAt ? ` (dueAt=${t.dueAt})` : ''}`,
+          )
+          .join('\n')
+      : existingTasks.map((t: string) => `- ${t}`).join('\n');
+
   const existingMemoryContext =
     structuredExisting.length > 0
       ? structuredExisting
@@ -977,18 +1031,28 @@ app.post('/api/workspace/analyze', async (req, res) => {
       : legacyExistingStrings.map((s: string) => `- ${s}`).join('\n');
 
   const systemInstruction = [
-    `You are the strict dual-persona memory CRUD and task analyzer for ${activeDisplayName}.`,
-    'Inspect the conversation turn and return strict JSON with: "tasks", "operations", "memories", and "forgetTargets".',
+    `You are the strict dual-persona memory CRUD, task, and reminder scheduler for ${activeDisplayName}.`,
+    `CURRENT USER TIME: ${clientLocalTime} (timezone offset ${tzOffsetLabel}, exact UTC ISO: ${clientNowIso}).`,
+    'Inspect the conversation turn and return strict JSON with: "tasks", "taskUpdates", "operations", "memories", and "forgetTargets".',
     captureTasks
-      ? 'TASKS RULES: Extract ONLY concrete, actionable follow-up tasks or deliverables discussed or committed to in this conversation (max 3). Skip vague ideas or items already in Existing Tasks. Keep each task under 95 characters starting with a verb.'
-      : 'TASKS RULES: Return an empty "tasks" array.',
+      ? [
+          'TASKS & REMINDERS RULES (CRITICAL):',
+          '- Extract concrete, actionable follow-up tasks or reminders the user asks to remember/do/schedule (max 3). Skip vague ideas or exact duplicates already in Existing Tasks.',
+          '- IMPORTANT: Even if the Assistant reply says "Done, I set your reminder", you are the tool that actually creates it — you MUST STILL emit the task in `tasks` unless it is already listed under Existing Tasks!',
+          '- Keep each task `text` concise (under 95 characters, action-oriented).',
+          '- If the user mentions ANY time or relative duration (e.g. "in 2 minutes", "2 min baad", "ek minute baad", "aadha ghanta", "5:30 pm", "shaam 6 baje", "subah 9 baje", "kal 10 baje", "parso 11 baje"), compute the EXACT future UTC ISO-8601 timestamp using CURRENT USER TIME and timezone offset, and put it in `dueAt`! Example: if UTC is 2026-12-23T10:00:00.000Z and user says "2 min baad", set `dueAt` to "2026-12-23T10:02:00.000Z".',
+          '- If NO time is mentioned, omit `dueAt` (or set empty string "").',
+          '- Put a short readable label in `meta` if a reminder time is set (e.g. "Reminder · 5:30 PM").',
+          '- TASK UPDATES: If the user asks to complete/done, reschedule, or delete an EXISTING task listed under Existing Tasks, emit an item in `taskUpdates` referencing its EXACT `id` with `action`: "complete", "reschedule" (with new ISO `dueAt`), or "delete".',
+        ].join('\n')
+      : 'TASKS RULES: Return empty "tasks" and "taskUpdates" arrays.',
     captureMemory
       ? [
           'MEMORY CRUD RULES (STRICT — FOLLOW EVERY RULE):',
           '- Emit structured "operations" (max 3) with action: "add", "update", or "delete".',
           '- Save ONLY durable facts the user explicitly states about themselves that remain true tomorrow (name, role, city, business, skills, preferences, active projects, goals).',
           '- ZERO INFERENCE: Never assume unstated labels. "mujhe React pasand hai" -> "User likes React", NOT "User is a frontend developer".',
-          '- NO TEMPORARY STATE: Never save today\'s mood, tomorrow\'s meeting, greetings, one-off questions, or small talk.',
+          '- NO TEMPORARY STATE: Never save today\'s mood, tomorrow\'s meeting, reminders, alarms, greetings, one-off questions, or small talk into memories (reminders go into `tasks`, NOT `operations`!).',
           '- NEVER SAVE SECRETS/PII: Never save passwords, PINs, card numbers, CVVs, CNIC/ID numbers, API keys, or bank/IBAN details.',
           '- UPDATE EXISTING IN PLACE: If the user changes/corrects/expands an existing memory (e.g. city, name, role, project status), emit action="update" referencing its EXACT existing `id` instead of adding a duplicate!',
           '- DELETE: If the user says "bhool jao", "ye bhool jao", "forget", "remove", or "delete", emit action="delete" referencing its exact `id` (or `matchQuery` keywords).',
@@ -1003,7 +1067,7 @@ app.post('/api/workspace/analyze', async (req, res) => {
 
   const inputPayload = [
     transcript ? `Conversation transcript:\n${transcript}` : `User message:\n${userMessage}\n\nAssistant reply:\n${assistantReply}`,
-    existingTasks.length > 0 ? `Existing Tasks:\n- ${existingTasks.join('\n- ')}` : '',
+    existingTaskContext ? `Existing Tasks:\n${existingTaskContext}` : 'Existing Tasks: (none yet)',
     existingMemoryContext ? `Existing Memories:\n${existingMemoryContext}` : 'Existing Memories: (none yet)',
   ]
     .filter(Boolean)
@@ -1027,8 +1091,21 @@ app.post('/api/workspace/analyze', async (req, res) => {
                 properties: {
                   text: { type: 'string' },
                   meta: { type: 'string' },
+                  dueAt: { type: 'string', description: 'UTC ISO-8601 timestamp if a reminder time was requested' },
                 },
                 required: ['text'],
+              },
+            },
+            taskUpdates: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  action: { type: 'string', enum: ['complete', 'reschedule', 'delete'] },
+                  id: { type: 'string' },
+                  dueAt: { type: 'string' },
+                },
+                required: ['action', 'id'],
               },
             },
             operations: {
@@ -1069,7 +1146,7 @@ app.post('/api/workspace/analyze', async (req, res) => {
               items: { type: 'string' },
             },
           },
-          required: ['tasks', 'operations', 'memories', 'forgetTargets'],
+          required: ['tasks', 'taskUpdates', 'operations', 'memories', 'forgetTargets'],
         },
       },
       store: false,
@@ -1079,6 +1156,7 @@ app.post('/api/workspace/analyze', async (req, res) => {
     const cleanedJson = rawText.replace(/^```(?:json)?\n?/i, '').replace(/\n?```$/i, '').trim();
     let parsed: {
       tasks?: unknown[];
+      taskUpdates?: unknown[];
       operations?: unknown[];
       memories?: unknown[];
       forgetTargets?: unknown[];
@@ -1086,18 +1164,58 @@ app.post('/api/workspace/analyze', async (req, res) => {
     try {
       parsed = JSON.parse(cleanedJson) as typeof parsed;
     } catch {
-      parsed = { tasks: [], operations: [], memories: [], forgetTargets: [] };
+      parsed = { tasks: [], taskUpdates: [], operations: [], memories: [], forgetTargets: [] };
     }
 
     const tasks = captureTasks && Array.isArray(parsed.tasks)
       ? parsed.tasks
-          .filter((item): item is { text: string; meta?: string } => Boolean(item) && typeof item === 'object' && typeof (item as { text?: unknown }).text === 'string')
+          .filter(
+            (item): item is { text: string; meta?: string; dueAt?: string } =>
+              Boolean(item) &&
+              typeof item === 'object' &&
+              typeof (item as { text?: unknown }).text === 'string',
+          )
           .slice(0, 3)
-          .map((t) => ({
-            text: t.text.trim().slice(0, 120),
-            meta: typeof t.meta === 'string' && t.meta.trim() ? t.meta.trim().slice(0, 40) : undefined,
-          }))
+          .map((t) => {
+            let dueAt: string | undefined;
+            if (typeof t.dueAt === 'string' && t.dueAt.trim()) {
+              const d = new Date(t.dueAt.trim());
+              if (!Number.isNaN(d.getTime())) dueAt = d.toISOString();
+            }
+            return {
+              text: t.text.trim().slice(0, 120),
+              meta: typeof t.meta === 'string' && t.meta.trim() ? t.meta.trim().slice(0, 40) : undefined,
+              ...(dueAt ? { dueAt } : {}),
+            };
+          })
           .filter((t) => t.text.length >= 4)
+      : [];
+
+    const validTaskActions = new Set(['complete', 'reschedule', 'delete']);
+    const taskUpdates = captureTasks && Array.isArray(parsed.taskUpdates)
+      ? parsed.taskUpdates
+          .filter(
+            (item): item is { action: string; id: string; dueAt?: string } =>
+              Boolean(item) &&
+              typeof item === 'object' &&
+              typeof (item as { action?: unknown }).action === 'string' &&
+              validTaskActions.has((item as { action: string }).action) &&
+              typeof (item as { id?: unknown }).id === 'string' &&
+              (item as { id: string }).id.trim().length > 0,
+          )
+          .slice(0, 5)
+          .map((u) => {
+            let dueAt: string | undefined;
+            if (typeof u.dueAt === 'string' && u.dueAt.trim()) {
+              const d = new Date(u.dueAt.trim());
+              if (!Number.isNaN(d.getTime())) dueAt = d.toISOString();
+            }
+            return {
+              action: u.action as 'complete' | 'reschedule' | 'delete',
+              id: u.id.trim().slice(0, 120),
+              ...(dueAt ? { dueAt } : {}),
+            };
+          })
       : [];
 
     const operations = captureMemory
@@ -1138,11 +1256,11 @@ app.post('/api/workspace/analyze', async (req, res) => {
           .map((t) => t.trim().slice(0, 80))
       : [];
 
-    res.json({ tasks, operations, memories, forgetTargets });
+    res.json({ tasks, taskUpdates, operations, memories, forgetTargets });
   } catch (err) {
     const errorText = extractReadableError(err);
     console.error('[api/workspace/analyze] error:', err);
-    res.status(502).json({ error: errorText, tasks: [], operations: [], memories: [], forgetTargets: [] });
+    res.status(502).json({ error: errorText, tasks: [], taskUpdates: [], operations: [], memories: [], forgetTargets: [] });
   }
 });
 

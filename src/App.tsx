@@ -46,6 +46,7 @@ import type {
 import { INITIAL_STATE } from './data/seedData.ts';
 import {
   formatReminderLabel,
+  isExplicitReminderIntent,
   parseNaturalReminderTime,
   playAppSound,
   showBrowserNotification,
@@ -160,8 +161,12 @@ export default function App() {
   const syncEnabledRef = useRef(false);
   const prevSyncSnapshotRef = useRef<PersistedState | null>(null);
 
-  // Auto task reminder scheduler: plays task_reminder.mp3 ringtone + in-app & browser notification
+  const [, setReminderClockTick] = useState(0);
+  const reminderVoiceAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  // Auto task reminder scheduler: checks every 4s + on tab focus, rings, shows popup/notification & optionally speaks aloud
   useEffect(() => {
+    let voiceTimer: number | null = null;
     const checkReminders = () => {
       const nowMs = Date.now();
       const snapshot = storeRef.current;
@@ -210,10 +215,62 @@ export default function App() {
       if (snapshot.settings.general.notifications !== false) {
         showBrowserNotification('Task Reminder', hit.text);
       }
+      if (snapshot.settings.voice.voiceOutputEnabled) {
+        if (voiceTimer) window.clearTimeout(voiceTimer);
+        voiceTimer = window.setTimeout(() => {
+          const activeId = resolveAllowedAssistant(
+            storeRef.current.activeAssistant,
+            storeRef.current.settings.ai.assistantAccess,
+          );
+          const voice = getVoiceForAssistant(activeId, storeRef.current.settings);
+          fetch('/api/tts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              text: `Reminder: ${hit.text}`,
+              assistantId: activeId,
+              voice,
+            }),
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data: { audioBase64?: string } | null) => {
+              if (!data?.audioBase64) return;
+              stopAppSound('task_reminder');
+              if (reminderVoiceAudioRef.current) {
+                reminderVoiceAudioRef.current.pause();
+              }
+              const audio = new Audio(`data:audio/wav;base64,${data.audioBase64}`);
+              audio.volume = storeRef.current.settings.voice.volume;
+              audio.playbackRate = storeRef.current.settings.voice.speechSpeed;
+              reminderVoiceAudioRef.current = audio;
+              audio.play().catch(() => {});
+            })
+            .catch(() => {});
+        }, 1200);
+      }
     };
 
-    const interval = window.setInterval(checkReminders, 15_000);
-    return () => window.clearInterval(interval);
+    checkReminders();
+    const interval = window.setInterval(checkReminders, 4_000);
+    const labelTick = window.setInterval(() => {
+      const hasOpenTimedTask = storeRef.current.conversations.some(
+        (c) => !c.archived && c.tasks.some((t) => !t.done && Boolean(t.snoozedUntil || t.dueAt)),
+      );
+      if (hasOpenTimedTask) {
+        setReminderClockTick(Date.now());
+      }
+    }, 30_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') checkReminders();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      window.clearInterval(interval);
+      window.clearInterval(labelTick);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (voiceTimer) window.clearTimeout(voiceTimer);
+    };
   }, []);
 
   // Firebase Auth Gate & Cloud Workspace Hydration
@@ -473,6 +530,14 @@ export default function App() {
 
       setAnalyzingWorkspace(true);
       try {
+        const now = new Date();
+        const existingTaskPool = [
+          ...(conv?.tasks ?? []),
+          ...snap.conversations
+            .filter((c) => !c.archived && c.id !== convId)
+            .flatMap((c) => c.tasks.filter((t) => !t.done)),
+        ].slice(0, 30);
+
         const resp = await fetch('/api/workspace/analyze', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -485,14 +550,24 @@ export default function App() {
             haniaName: snap.settings.ai.haniaName,
             captureMemory,
             captureTasks,
-            existingTasks: (conv?.tasks ?? []).map((t) => t.text),
+            clientNowIso: now.toISOString(),
+            clientLocalTime: now.toLocaleString(),
+            clientTzOffsetMinutes: now.getTimezoneOffset(),
+            existingTasks: existingTaskPool.map((t) => t.text),
+            existingTaskItems: existingTaskPool.map((t) => ({
+              id: t.id,
+              text: t.text,
+              dueAt: t.snoozedUntil || t.dueAt,
+              done: t.done,
+            })),
             existingMemories: snap.memories.map((m) => m.content),
             existingMemoryItems: snap.memories,
           }),
         });
         if (!resp.ok) return;
         const data = (await resp.json()) as {
-          tasks?: Array<{ text: string; meta?: string }>;
+          tasks?: Array<{ text: string; meta?: string; dueAt?: string }>;
+          taskUpdates?: Array<{ action: 'complete' | 'reschedule' | 'delete'; id: string; dueAt?: string }>;
           operations?: MemoryOperation[];
           memories?: Array<{
             title?: string;
@@ -504,10 +579,28 @@ export default function App() {
           }>;
           forgetTargets?: string[];
         };
-        const extractedTasks = Array.isArray(data.tasks) ? data.tasks : [];
+        let extractedTasks = Array.isArray(data.tasks) ? data.tasks : [];
+        const taskUpdates = Array.isArray(data.taskUpdates) ? data.taskUpdates : [];
         const rawOps = Array.isArray(data.operations) ? data.operations : [];
         const extractedMemories = Array.isArray(data.memories) ? data.memories : [];
         const forgetTargets = Array.isArray(data.forgetTargets) ? data.forgetTargets : [];
+
+        // Explicit local reminder fallback if user clearly asked to set a timed reminder but analyzer skipped it
+        if (
+          captureTasks &&
+          extractedTasks.length === 0 &&
+          taskUpdates.length === 0 &&
+          payload.userMessage &&
+          isExplicitReminderIntent(payload.userMessage)
+        ) {
+          const fallbackDueAt = parseNaturalReminderTime(payload.userMessage, now.getTime());
+          if (fallbackDueAt) {
+            const cleanFallback = payload.userMessage.replace(/\s+/g, ' ').trim().slice(0, 90);
+            if (cleanFallback.length >= 3) {
+              extractedTasks = [{ text: cleanFallback, dueAt: fallbackDueAt }];
+            }
+          }
+        }
 
         // Execute structured CRUD operations first when returned by the analyzer
         const opResult =
@@ -552,9 +645,12 @@ export default function App() {
           extractedMemories.length > 0 ||
           matchedForget.length > 0;
 
-        if (extractedTasks.length === 0 && !hasMemoryMutation) {
+        if (extractedTasks.length === 0 && taskUpdates.length === 0 && !hasMemoryMutation) {
           return;
         }
+
+        let completedAnyTask = false;
+        let stoppedActiveReminder = false;
 
         setStore((prev) => {
           let nextMemories = prev.memories;
@@ -570,24 +666,82 @@ export default function App() {
           }
 
           let addedTaskCount = 0;
-          const nextConversations =
-            extractedTasks.length > 0
-              ? prev.conversations.map((c) => {
-                  if (c.id !== convId) return c;
-                  const merged = mergeExtractedTasks(c.tasks, extractedTasks, payload.assistantId);
-                  addedTaskCount = merged.length - c.tasks.length;
-                  return {
-                    ...c,
-                    tasks: merged,
-                    updatedAt: new Date().toISOString(),
-                  };
-                })
-              : prev.conversations;
+          const updateMap = new Map(taskUpdates.map((u) => [u.id, u]));
+          const nowIso = new Date().toISOString();
 
-          if (addedTaskCount > 0 && prev.settings.general.soundEffectsEnabled !== false) {
+          const nextConversations = prev.conversations.map((c) => {
+            let nextTasks = c.tasks;
+            let touched = false;
+
+            if (updateMap.size > 0) {
+              const filtered = [];
+              for (const task of nextTasks) {
+                const upd = updateMap.get(task.id);
+                if (!upd) {
+                  filtered.push(task);
+                  continue;
+                }
+                touched = true;
+                if (upd.action === 'delete') {
+                  if (activeReminder?.taskId === task.id) stoppedActiveReminder = true;
+                  continue;
+                }
+                if (upd.action === 'complete') {
+                  if (!task.done) completedAnyTask = true;
+                  if (activeReminder?.taskId === task.id) stoppedActiveReminder = true;
+                  filtered.push({ ...task, done: true, reminded: true });
+                  continue;
+                }
+                if (upd.action === 'reschedule' && upd.dueAt && !Number.isNaN(new Date(upd.dueAt).getTime())) {
+                  if (activeReminder?.taskId === task.id) stoppedActiveReminder = true;
+                  filtered.push({
+                    ...task,
+                    dueAt: new Date(upd.dueAt).toISOString(),
+                    snoozedUntil: undefined,
+                    reminded: false,
+                    done: false,
+                  });
+                  continue;
+                }
+                filtered.push(task);
+              }
+              nextTasks = filtered;
+            }
+
+            if (c.id === convId && extractedTasks.length > 0) {
+              const merged = mergeExtractedTasks(
+                nextTasks,
+                extractedTasks,
+                payload.assistantId,
+                payload.userMessage,
+                now.getTime(),
+              );
+              addedTaskCount = merged.length - nextTasks.length;
+              if (addedTaskCount > 0) touched = true;
+              nextTasks = merged;
+            }
+
+            return touched ? { ...c, tasks: nextTasks, updatedAt: nowIso } : c;
+          });
+
+          if (completedAnyTask && prev.settings.general.soundEffectsEnabled !== false) {
+            playAppSound('task_done', {
+              enabled: true,
+              volume: prev.settings.general.soundVolume ?? 0.85,
+            });
+          } else if (addedTaskCount > 0 && prev.settings.general.soundEffectsEnabled !== false) {
             playAppSound('task_created', {
               enabled: true,
               volume: prev.settings.general.soundVolume ?? 0.85,
+            });
+          } else if (
+            ((opResult && (opResult.added.length > 0 || opResult.updated.length > 0)) ||
+              extractedMemories.length > 0) &&
+            prev.settings.general.soundEffectsEnabled !== false
+          ) {
+            playAppSound('memory_saved', {
+              enabled: true,
+              volume: (prev.settings.general.soundVolume ?? 0.85) * 0.75,
             });
           }
 
@@ -597,13 +751,19 @@ export default function App() {
             memories: nextMemories,
           };
         });
+
+        if (stoppedActiveReminder) {
+          stopAppSound('task_reminder');
+          reminderVoiceAudioRef.current?.pause();
+          setActiveReminder(null);
+        }
       } catch {
         // Silent fallback if offline or API not configured
       } finally {
         setAnalyzingWorkspace(false);
       }
     },
-    [firebaseUser],
+    [firebaseUser, activeReminder],
   );
 
   const streamAssistantReply = useCallback(
@@ -679,6 +839,17 @@ export default function App() {
       let accumulated = '';
 
       try {
+        const nowLocal = new Date();
+        const openTasks = snapshot.conversations
+          .filter((c) => !c.archived)
+          .flatMap((c) => c.tasks)
+          .filter((t) => !t.done)
+          .slice(0, 20)
+          .map((t) => ({
+            text: t.text,
+            dueAt: formatReminderLabel(t.snoozedUntil || t.dueAt, nowLocal.getTime()) || undefined,
+          }));
+
         const resp = await fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -697,6 +868,8 @@ export default function App() {
             useMemory: snapshot.settings.ai.useMemoryInReplies,
             webSearchEnabled: snapshot.settings.ai.webSearchEnabled,
             preferFallback: options?.preferFallback === true,
+            clientLocalTime: nowLocal.toLocaleString(),
+            openTasks,
             images,
             history,
           }),
@@ -1670,6 +1843,10 @@ export default function App() {
                   stopAppSound('task_reminder');
                   setActiveReminder(null);
                 }
+                const targetTask = storeRef.current.conversations
+                  .find((c) => c.id === convId)
+                  ?.tasks.find((t) => t.id === taskId);
+                const markingDone = Boolean(targetTask && !targetTask.done);
                 setStore((prev) => ({
                   ...prev,
                   conversations: prev.conversations.map((c) =>
@@ -1683,6 +1860,12 @@ export default function App() {
                       : c,
                   ),
                 }));
+                if (markingDone && storeRef.current.settings.general.soundEffectsEnabled !== false) {
+                  playAppSound('task_done', {
+                    enabled: true,
+                    volume: storeRef.current.settings.general.soundVolume ?? 0.85,
+                  });
+                }
               }}
               onAddTask={(convId, text) => {
                 const autoDueAt = parseNaturalReminderTime(text);
@@ -1777,7 +1960,7 @@ export default function App() {
                   ),
                 }))
               }
-              onAddMemory={(content, category) =>
+              onAddMemory={(content, category) => {
                 setStore((prev) => ({
                   ...prev,
                   memories: addMemoryItem(
@@ -1786,8 +1969,14 @@ export default function App() {
                     category,
                     resolveAllowedAssistant(prev.activeAssistant, prev.settings.ai.assistantAccess),
                   ),
-                }))
-              }
+                }));
+                if (storeRef.current.settings.general.soundEffectsEnabled !== false) {
+                  playAppSound('memory_saved', {
+                    enabled: true,
+                    volume: (storeRef.current.settings.general.soundVolume ?? 0.85) * 0.75,
+                  });
+                }
+              }}
               onDeleteMemory={(id) => {
                 if (firebaseUser.uid && remoteMemoryIdsRef.current.has(id)) {
                   remoteMemoryIdsRef.current.delete(id);
@@ -2047,6 +2236,12 @@ export default function App() {
               }
               return { ...prev, memories: nextMems };
             });
+            if (storeRef.current.settings.general.soundEffectsEnabled !== false) {
+              playAppSound('memory_saved', {
+                enabled: true,
+                volume: (storeRef.current.settings.general.soundVolume ?? 0.85) * 0.75,
+              });
+            }
           }}
           onUpdateMemory={(id, patch) => {
             setStore((prev) => {
@@ -2066,6 +2261,12 @@ export default function App() {
               });
               return { ...prev, memories: updatedList };
             });
+            if (storeRef.current.settings.general.soundEffectsEnabled !== false) {
+              playAppSound('memory_saved', {
+                enabled: true,
+                volume: (storeRef.current.settings.general.soundVolume ?? 0.85) * 0.75,
+              });
+            }
           }}
           onRunMemoryCommand={async (command: string) => {
             const snap = storeRef.current;
@@ -2327,6 +2528,7 @@ export default function App() {
                   title="Stop ringtone"
                   onClick={() => {
                     stopAppSound('task_reminder');
+                    reminderVoiceAudioRef.current?.pause();
                     setActiveReminder(null);
                   }}
                   className="-mr-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-0 bg-transparent opacity-60 transition-opacity hover:opacity-100"
@@ -2348,6 +2550,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     stopAppSound('task_reminder');
+                    reminderVoiceAudioRef.current?.pause();
                     const { convId, taskId } = activeReminder;
                     setStore((prev) => ({
                       ...prev,
@@ -2364,6 +2567,12 @@ export default function App() {
                       ),
                     }));
                     setActiveReminder(null);
+                    if (storeRef.current.settings.general.soundEffectsEnabled !== false) {
+                      playAppSound('task_done', {
+                        enabled: true,
+                        volume: storeRef.current.settings.general.soundVolume ?? 0.85,
+                      });
+                    }
                   }}
                   className="inline-flex h-6 items-center gap-1 rounded-md border-0 px-2.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90"
                   style={{ backgroundColor: '#C2511F' }}
@@ -2374,6 +2583,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     stopAppSound('task_reminder');
+                    reminderVoiceAudioRef.current?.pause();
                     const { convId, taskId } = activeReminder;
                     const snoozedUntil = new Date(Date.now() + 5 * 60_000).toISOString();
                     setStore((prev) => ({

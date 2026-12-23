@@ -13,6 +13,7 @@ import {
 import { parseInlineMarkdown, parseMarkdownBlocks, sanitizeUrl } from '../markdown.ts';
 import {
   formatReminderLabel,
+  isExplicitReminderIntent,
   parseNaturalReminderTime,
   SOUND_CATALOG,
 } from '../sounds.ts';
@@ -869,9 +870,12 @@ test('selection-based persona routing, privacy-scoped LONG-TERM MEMORY, and CRUD
   assert.match(formatMemoryUpdatedDate('2026-11-29T12:00:00.000Z'), /^Updated Nov 29$/);
 });
 
-test('custom sound catalog maps uploaded MP3s and reminder parser handles English and Roman Urdu', () => {
+test('custom sound catalog maps all 6 audio files and reminder parser handles English and Roman Urdu', () => {
   assert.equal(SOUND_CATALOG.task_created.src, '/sounds/task_created.mp3');
+  assert.equal(SOUND_CATALOG.task_done.src, '/sounds/task_done.wav');
   assert.equal(SOUND_CATALOG.task_reminder.src, '/sounds/task_reminder.mp3');
+  assert.equal(SOUND_CATALOG.memory_saved.src, '/sounds/memory_saved.wav');
+  assert.equal(SOUND_CATALOG.voice_connect.src, '/sounds/voice_connect.wav');
   assert.equal(SOUND_CATALOG.error.src, '/sounds/error.mp3');
 
   const now = new Date('2026-12-23T10:00:00.000Z').getTime();
@@ -884,9 +888,56 @@ test('custom sound catalog maps uploaded MP3s and reminder parser handles Englis
   const in2h = parseNaturalReminderTime('2 ghante baad report bhejni hai', now);
   assert.equal(in2h, new Date(now + 2 * 3_600_000).toISOString());
 
+  const wordUrdu = parseNaturalReminderTime('ek minute baad remind karna', now);
+  assert.equal(wordUrdu, new Date(now + 60_000).toISOString());
+
+  const halfHour = parseNaturalReminderTime('aadha ghanta baad call', now);
+  assert.equal(halfHour, new Date(now + 30 * 60_000).toISOString());
+
+  const oneAndHalf = parseNaturalReminderTime('derh ghanta baad meeting', now);
+  assert.equal(oneAndHalf, new Date(now + 90 * 60_000).toISOString());
+
+  const in30Sec = parseNaturalReminderTime('30 sec baad check oven', now);
+  assert.equal(in30Sec, new Date(now + 30_000).toISOString());
+
+  const parso11 = parseNaturalReminderTime('parso 11 baje meeting', now);
+  assert.ok(parso11 && new Date(parso11).getTime() > now);
+
   const noTime = parseNaturalReminderTime('Buy groceries sometime', now);
   assert.equal(noTime, undefined);
 
-  assert.match(formatReminderLabel(in15, now) ?? '', /^Today,/);
+  assert.equal(isExplicitReminderIntent('2 minute baad Ali ko call yaad dilana'), true);
+  assert.equal(isExplicitReminderIntent('Please remind me to drink water'), true);
+  assert.equal(isExplicitReminderIntent('Hello how are you today?'), false);
+
+  assert.equal(formatReminderLabel(new Date(now - 10_000).toISOString(), now), 'Due now');
+  assert.equal(formatReminderLabel(new Date(now + 5 * 60_000).toISOString(), now), 'in 5m');
+  assert.match(formatReminderLabel(in2h, now) ?? '', /^Today,/);
   assert.equal(formatReminderLabel(undefined, now), null);
+
+  // mergeExtractedTasks falls back to raw user message when AI strips the time phrase
+  const mergedWithFallback = mergeExtractedTasks(
+    [],
+    [{ text: 'Call Ali' }],
+    'jarvis',
+    '2 min baad Ali ko call karne ka yaad dilana',
+    now,
+  );
+  assert.equal(mergedWithFallback[0].dueAt, new Date(now + 2 * 60_000).toISOString());
+
+  // buildAssistantSystemInstruction injects current local time and open tasks/reminders
+  const awarePrompt = buildAssistantSystemInstruction({
+    assistantId: 'jarvis',
+    addressMeAs: 'Ali',
+    responseStyle: 'direct',
+    replyLanguage: 'Match my language',
+    memories: [],
+    useMemory: false,
+    currentLocalTime: '2026-12-23 15:00:00',
+    openTasks: [{ text: 'Call Ali', dueAt: 'in 2m' }],
+  });
+  assert.match(awarePrompt, /USER CURRENT LOCAL TIME:/);
+  assert.match(awarePrompt, /OPEN TASKS & REMINDERS:/);
+  assert.match(awarePrompt, /Call Ali/);
+  assert.match(awarePrompt, /in 2m/);
 });
