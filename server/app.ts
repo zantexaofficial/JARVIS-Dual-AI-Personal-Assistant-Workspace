@@ -50,7 +50,31 @@ export const apiKey = getApiKeys()[0] || '';
 
 function isToolOrQuotaError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err ?? '');
-  return /429|quota|RESOURCE_EXHAUSTED|search|grounding|tool|timeout|aborted/i.test(msg);
+  return /429|quota|RESOURCE_EXHAUSTED|free\s*tier|billing|403|PERMISSION_DENIED|unavailable|search|grounding|tool|timeout|aborted/i.test(
+    msg,
+  );
+}
+
+// Short in-memory cooldown cache to skip quota-limited (key, model) pairs and unavailable tools
+const pairCooldownUntil = new Map<string, number>();
+const toolsDisabledUntil = new Map<string, number>();
+
+function keyFingerprint(key: string): string {
+  return `${key.slice(0, 8)}:${key.length}`;
+}
+
+function classifyCooldownMs(err: unknown): number {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  if (/free\s*tier|billing|403|PERMISSION_DENIED|per\s*day|requests\s*per\s*day/i.test(msg)) {
+    return 10 * 60 * 1000; // 10 minutes
+  }
+  if (/429|quota|RESOURCE_EXHAUSTED/i.test(msg)) {
+    return 60 * 1000; // 1 minute
+  }
+  if (/503|high\s*demand|UNAVAILABLE/i.test(msg)) {
+    return 25 * 1000; // 25 seconds
+  }
+  return 0;
 }
 
 async function runInteractionAttempt(params: {
@@ -110,68 +134,105 @@ export async function createInteractionWithFallback(params: {
       ? [...rawKeys.slice(1), rawKeys[0]]
       : rawKeys;
 
-  const requestedModel = params.model || 'gemini-helium';
+  const requestedModel = params.model || 'gemini-3.5-flash-lite';
   const isTts = requestedModel.includes('tts');
   const modelCandidates = isTts
     ? Array.from(new Set([requestedModel, 'gemini-3.8-flash-tts']))
     : params.preferFallback
-      ? Array.from(new Set(['gemini-3.5-flash-lite', 'gemini-helium', requestedModel]))
-      : Array.from(new Set([requestedModel, 'gemini-helium', 'gemini-3.5-flash-lite']));
+      ? Array.from(new Set(['gemini-3.5-flash-lite', 'gemini-helium']))
+      : Array.from(new Set([requestedModel, 'gemini-3.5-flash-lite', 'gemini-helium']));
 
   const hasTools = Array.isArray(params.tools) && params.tools.length > 0;
-  const toolPasses: boolean[] = hasTools ? [true, false] : [false];
+  const now = Date.now();
+  const candidates: Array<{ key: string; keyIdx: number; model: string; useTools: boolean }> = [];
+
+  if (hasTools) {
+    for (const model of modelCandidates.slice(0, 1)) {
+      for (let i = 0; i < Math.min(keys.length, 2); i++) {
+        const k = keys[i];
+        const toolKey = `${keyFingerprint(k)}:${model}`;
+        if ((toolsDisabledUntil.get(toolKey) ?? 0) > now) continue;
+        if ((pairCooldownUntil.get(toolKey) ?? 0) > now) continue;
+        candidates.push({ key: k, keyIdx: i, model, useTools: true });
+      }
+    }
+  }
+
+  const activeNonTool: Array<{ key: string; keyIdx: number; model: string; useTools: boolean }> = [];
+  const cooledNonTool: Array<{ key: string; keyIdx: number; model: string; useTools: boolean }> = [];
+  for (const model of modelCandidates) {
+    for (let i = 0; i < Math.min(keys.length, 4); i++) {
+      const k = keys[i];
+      const pairKey = `${keyFingerprint(k)}:${model}`;
+      const entry = { key: k, keyIdx: i, model, useTools: false };
+      if ((pairCooldownUntil.get(pairKey) ?? 0) > now) {
+        cooledNonTool.push(entry);
+      } else {
+        activeNonTool.push(entry);
+      }
+    }
+  }
+  candidates.push(...activeNonTool);
+  // If every pair is in cooldown, still allow one fresh pass so recovered keys aren't blocked
+  if (activeNonTool.length === 0) {
+    candidates.push(...cooledNonTool);
+  }
 
   let lastError: unknown = null;
   let attempts = 0;
-  const maxAttempts = isTts ? 4 : 6;
+  const maxAttempts = isTts ? 4 : 8;
   const perAttemptTimeoutMs = isTts ? 20000 : 14000;
+  let skipRemainingTools = false;
 
-  for (const useTools of toolPasses) {
-    // Limit keys tried when tools (e.g. google_search) are active so we drop tools fast instead of hanging
-    const modelsForPass = useTools ? modelCandidates.slice(0, 1) : modelCandidates;
-    const keysForPass = useTools ? keys.slice(0, 2) : keys.slice(0, 4);
+  for (const cand of candidates) {
+    if (attempts >= maxAttempts) break;
+    if (cand.useTools && skipRemainingTools) continue;
+    attempts += 1;
 
-    for (const model of modelsForPass) {
-      for (let i = 0; i < keysForPass.length; i++) {
-        if (attempts >= maxAttempts) break;
-        attempts += 1;
-        const key = keysForPass[i];
-        try {
-          const { preferFallback: _pf, tools: _tools, ...sdkParams } = params;
-          const requestPayload: Record<string, unknown> = {
-            ...sdkParams,
-            model,
-          };
-          if (useTools && params.tools) {
-            requestPayload.tools = params.tools;
-          }
-          if (model === 'gemini-helium' && !isTts && !params.generation_config) {
-            requestPayload.generation_config = { thinking_level: 'minimal' };
-          }
-          // Non-helium/non-gemini-3.5-flash-lite fallback safety: omit unsupported thinking_level if switching models
-          if (model === 'gemini-3.5-flash-lite' && !isTts) {
-            delete requestPayload.generation_config;
-          }
-
-          const result = await runInteractionAttempt({
-            apiKey: key,
-            apiVersion: params.apiVersion,
-            requestPayload,
-            timeoutMs: perAttemptTimeoutMs,
-          });
-          return result;
-        } catch (err) {
-          lastError = err;
-          console.error(
-            `[GeminiMultiKey] API Key #${i + 1} (masked: ${key.slice(0, 6)}...) with model ${model}${useTools ? ' +tools' : ''} failed:`,
-            extractReadableError(err)
-          );
-          if (useTools && isToolOrQuotaError(err)) {
-            break;
-          }
-        }
+    try {
+      const { preferFallback: _pf, tools: _tools, ...sdkParams } = params;
+      const requestPayload: Record<string, unknown> = {
+        ...sdkParams,
+        model: cand.model,
+      };
+      if (cand.useTools && params.tools) {
+        requestPayload.tools = params.tools;
       }
-      if (attempts >= maxAttempts) break;
+      if (cand.model === 'gemini-helium' && !isTts && !params.generation_config) {
+        requestPayload.generation_config = { thinking_level: 'minimal' };
+      }
+      // gemini-3.5-flash-lite does not accept thinking_level from gemini-helium payloads
+      if (cand.model === 'gemini-3.5-flash-lite' && !isTts) {
+        delete requestPayload.generation_config;
+      }
+
+      const result = await runInteractionAttempt({
+        apiKey: cand.key,
+        apiVersion: params.apiVersion,
+        requestPayload,
+        timeoutMs: perAttemptTimeoutMs,
+      });
+      // Clear cooldown on success
+      const successKey = `${keyFingerprint(cand.key)}:${cand.model}`;
+      pairCooldownUntil.delete(successKey);
+      return result;
+    } catch (err) {
+      lastError = err;
+      const cooldownMs = classifyCooldownMs(err);
+      const fpKey = `${keyFingerprint(cand.key)}:${cand.model}`;
+      if (cand.useTools) {
+        if (isToolOrQuotaError(err)) {
+          skipRemainingTools = true;
+          toolsDisabledUntil.set(fpKey, Date.now() + Math.max(cooldownMs, 5 * 60 * 1000));
+        }
+      } else if (cooldownMs > 0) {
+        pairCooldownUntil.set(fpKey, Date.now() + cooldownMs);
+      }
+
+      console.warn(
+        `[GeminiMultiKey] Attempt #${attempts} (key #${cand.keyIdx + 1} ${cand.key.slice(0, 6)}..., model ${cand.model}${cand.useTools ? ' +tools' : ''}) failed; trying next fallback:`,
+        extractReadableError(err),
+      );
     }
   }
 
@@ -494,10 +555,11 @@ app.post('/api/chat', async (req, res) => {
   const webSearchEnabled = body.webSearchEnabled === true;
   const history = Array.isArray(body.history) ? (body.history as IncomingHistoryMessage[]) : [];
   const explicitRoute =
-    body.route === 'jarvis' || body.route === 'hania' || body.route === 'both'
+    body.route === 'jarvis' || body.route === 'hania'
       ? (body.route as PersonaRoute)
       : undefined;
-  const route = explicitRoute ?? resolvePersonaRouting(message, assistantAccess, customNames);
+  const route =
+    explicitRoute ?? resolvePersonaRouting(message, assistantAccess, customNames, assistantId);
 
   const systemInstruction = buildAssistantSystemInstruction({
     assistantId,
@@ -536,11 +598,10 @@ app.post('/api/chat', async (req, res) => {
 
   try {
     const stream = await createInteractionWithFallback({
-      model: 'gemini-helium',
+      model: 'gemini-3.5-flash-lite',
       input: inputPayload,
       system_instruction: systemInstruction,
       ...(webSearchEnabled ? { tools: [{ type: 'google_search' }] } : {}),
-      generation_config: { thinking_level: 'minimal' },
       stream: true,
       store: false,
       preferFallback: body.preferFallback === true,
@@ -674,10 +735,9 @@ app.post('/api/ide/assist', async (req, res) => {
 
   try {
     const interaction: any = await createInteractionWithFallback({
-      model: 'gemini-helium',
+      model: 'gemini-3.5-flash-lite',
       input: userTask,
       system_instruction: systemInstruction,
-      generation_config: { thinking_level: 'low' },
       store: false,
       preferFallback: body.preferFallback === true,
     });
@@ -833,10 +893,9 @@ app.post('/api/workspace/analyze', async (req, res) => {
 
   try {
     const interaction: any = await createInteractionWithFallback({
-      model: 'gemini-helium',
+      model: 'gemini-3.5-flash-lite',
       input: inputPayload,
       system_instruction: systemInstruction,
-      generation_config: { thinking_level: 'minimal' },
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -1017,10 +1076,9 @@ app.post('/api/workspace/memory-command', async (req, res) => {
 
   try {
     const interaction: any = await createInteractionWithFallback({
-      model: 'gemini-helium',
+      model: 'gemini-3.5-flash-lite',
       input: inputPayload,
       system_instruction: systemInstruction,
-      generation_config: { thinking_level: 'minimal' },
       response_format: {
         type: 'text',
         mime_type: 'application/json',

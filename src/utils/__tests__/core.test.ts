@@ -79,7 +79,7 @@ test('assistant profiles share memory and keep distinct voices', () => {
     liveVoice: true,
   });
   assert.match(haniaPrompt, /HANIA/);
-  assert.match(haniaPrompt, /JARVIS/);
+  assert.match(haniaPrompt, /Jarvis/i);
   assert.match(haniaPrompt, /Prefers concise TypeScript examples/);
   assert.match(haniaPrompt, /voice call/i);
 
@@ -752,20 +752,32 @@ import {
   parseMemoryScopeHint,
 } from '../memory.ts';
 
-test('dual-persona routing, privacy-scoped LONG-TERM MEMORY, and CRUD operations work strictly', () => {
-  // Routing rules
-  assert.equal(resolvePersonaRouting('Jarvis check my code'), 'jarvis');
-  assert.equal(resolvePersonaRouting('Hania encourage me today'), 'hania');
-  assert.equal(resolvePersonaRouting('dono batao'), 'both');
-  assert.equal(resolvePersonaRouting('both help me plan'), 'both');
-  assert.equal(resolvePersonaRouting('What is TypeScript?'), 'both');
-  assert.equal(resolvePersonaRouting('Jarvis and Hania hi'), 'both');
-  assert.equal(resolvePersonaRouting('Hania help', 'jarvis-only'), 'jarvis');
-  assert.equal(resolvePersonaRouting('Jarvis help', 'hania-only'), 'hania');
+test('selection-based persona routing, privacy-scoped LONG-TERM MEMORY, and CRUD operations work strictly', () => {
+  // Routing strictly follows the selected persona (never outputs both at once)
+  assert.equal(resolvePersonaRouting('What is TypeScript?', 'both', undefined, 'jarvis'), 'jarvis');
+  assert.equal(resolvePersonaRouting('What is TypeScript?', 'both', undefined, 'hania'), 'hania');
+  assert.equal(resolvePersonaRouting('dono batao', 'both', undefined, 'jarvis'), 'jarvis');
+  assert.equal(resolvePersonaRouting('both help me plan', 'both', undefined, 'hania'), 'hania');
+  assert.equal(resolvePersonaRouting('Hania help', 'jarvis-only', undefined, 'hania'), 'jarvis');
+  assert.equal(resolvePersonaRouting('Jarvis help', 'hania-only', undefined, 'jarvis'), 'hania');
   assert.equal(
-    resolvePersonaRouting('Aria check this', 'both', { jarvisName: 'Nova', haniaName: 'Aria' }),
-    'hania',
+    resolvePersonaRouting('Aria check this', 'both', { jarvisName: 'Nova', haniaName: 'Aria' }, 'jarvis'),
+    'jarvis',
   );
+
+  // System prompt enforces single selected persona only
+  const jarvisOnlyTurn = buildAssistantSystemInstruction({
+    assistantId: 'jarvis',
+    route: 'jarvis',
+    addressMeAs: 'Babar',
+    responseStyle: 'direct',
+    replyLanguage: 'Match my language',
+    memories: [],
+    useMemory: true,
+    assistantAccess: 'both',
+  });
+  assert.match(jarvisOnlyTurn, /Respond ONLY as Jarvis/i);
+  assert.match(jarvisOnlyTurn, /never include both personas/i);
 
   // Scoped privacy isolation
   const scoped = [

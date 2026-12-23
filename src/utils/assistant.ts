@@ -111,48 +111,18 @@ export function getGreetingByHour(hour: number, addressMeAs: string): string {
 
 export type PersonaRoute = 'jarvis' | 'hania' | 'both';
 
-function escapeRegExp(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 /**
- * Dual-persona routing rules:
- * - Only "Jarvis" mentioned -> jarvis
- * - Only "Hania" mentioned -> hania
- * - "dono" or "both", or broad question with no name -> both (Jarvis first, then Hania)
+ * Selection-based persona routing:
+ * - Strictly follows the user's selected assistant (Jarvis OR Hania), honoring access mode.
+ * - Never outputs both personas simultaneously.
  */
 export function resolvePersonaRouting(
-  message: string,
+  _message: string,
   assistantAccess?: AssistantAccessMode,
-  customNames?: { jarvisName?: string; haniaName?: string },
+  _customNames?: { jarvisName?: string; haniaName?: string },
+  selectedAssistant: AssistantId = 'jarvis',
 ): PersonaRoute {
-  if (assistantAccess === 'jarvis-only') return 'jarvis';
-  if (assistantAccess === 'hania-only') return 'hania';
-
-  const clean = message.trim().toLowerCase();
-  if (!clean) return 'both';
-
-  if (/\b(?:dono|both)\b/i.test(clean)) return 'both';
-
-  const jarvisTokens = ['jarvis'];
-  if (customNames?.jarvisName?.trim()) {
-    jarvisTokens.push(customNames.jarvisName.trim().toLowerCase());
-  }
-  const haniaTokens = ['hania'];
-  if (customNames?.haniaName?.trim()) {
-    haniaTokens.push(customNames.haniaName.trim().toLowerCase());
-  }
-
-  const mentionsJarvis = Array.from(new Set(jarvisTokens)).some((tok) =>
-    new RegExp(`\\b${escapeRegExp(tok)}\\b`, 'i').test(clean),
-  );
-  const mentionsHania = Array.from(new Set(haniaTokens)).some((tok) =>
-    new RegExp(`\\b${escapeRegExp(tok)}\\b`, 'i').test(clean),
-  );
-
-  if (mentionsJarvis && !mentionsHania) return 'jarvis';
-  if (mentionsHania && !mentionsJarvis) return 'hania';
-  return 'both';
+  return resolveAllowedAssistant(selectedAssistant, assistantAccess);
 }
 
 export function formatLongTermMemoryBlock(
@@ -218,14 +188,13 @@ export function buildAssistantSystemInstruction(options: {
   const nameSource = { jarvisName: options.jarvisName, haniaName: options.haniaName };
   const jarvisLabel = formatAssistantLabel('jarvis', nameSource);
   const haniaLabel = formatAssistantLabel('hania', nameSource);
-  const activeRoute: PersonaRoute =
-    options.route ??
-    (options.assistantAccess === 'jarvis-only'
-      ? 'jarvis'
-      : options.assistantAccess === 'hania-only'
-        ? 'hania'
-        : options.assistantId);
-
+  const selectedPersona: AssistantId =
+    options.route === 'hania' || options.route === 'jarvis'
+      ? resolveAllowedAssistant(options.route, options.assistantAccess)
+      : resolveAllowedAssistant(options.assistantId, options.assistantAccess);
+  const activeRoute: PersonaRoute = selectedPersona;
+  const activeLabel = selectedPersona === 'hania' ? haniaLabel : jarvisLabel;
+  const otherLabel = selectedPersona === 'hania' ? jarvisLabel : haniaLabel;
   const singleMode =
     options.assistantAccess === 'jarvis-only' || options.assistantAccess === 'hania-only';
 
@@ -254,28 +223,18 @@ export function buildAssistantSystemInstruction(options: {
 
   const personaSection = singleMode
     ? [
-        `PERSONA (${activeRoute === 'hania' ? haniaLabel.toUpperCase() : jarvisLabel.toUpperCase()}):`,
-        activeRoute === 'hania'
-          ? `- ${haniaLabel}: warm, friendly, encouraging, a little playful. Uses memory to support goals and encourage progress. Replies start with "${haniaLabel}:".`
-          : `- ${jarvisLabel}: calm, precise, slightly witty AI butler. Uses memory for precise, practical answers, plans, tasks, and code context. Replies start with "${jarvisLabel}:".`,
+        `PERSONA (${activeLabel.toUpperCase()}):`,
+        selectedPersona === 'hania'
+          ? `- You are ${haniaLabel}: warm, friendly, encouraging, a little playful. Use memory to support goals and encourage progress.`
+          : `- You are ${jarvisLabel}: calm, precise, slightly witty AI butler. Use memory for precise, practical answers, plans, tasks, and code context.`,
+        `- Reply directly as ${activeLabel} only. Do NOT prefix your reply with "${activeLabel}:".`,
       ].join('\n')
     : [
-        `You are a dual-persona assistant with two characters: ${jarvisLabel.toUpperCase()} and ${haniaLabel.toUpperCase()}.`,
-        '',
-        'HOW THE PERSONAS USE MEMORY:',
-        `- ${jarvisLabel} uses memory to give precise, practical answers and to track plans, tasks, and code context.`,
-        `- ${haniaLabel} uses memory to be warm and personal, remembering goals and encouraging progress. She NEVER repeats private personal notes in front of others.`,
-        '',
-        'PERSONAS:',
-        `- ${jarvisLabel}: calm, precise, slightly witty AI butler. Replies start with "${jarvisLabel}:".`,
-        `- ${haniaLabel}: warm, friendly, encouraging, a little playful. Replies start with "${haniaLabel}:".`,
-        '',
-        'ROUTING FOR THIS TURN:',
-        activeRoute === 'jarvis'
-          ? `- Only ${jarvisLabel} replies. Start with "${jarvisLabel}:" and do NOT include ${haniaLabel}.`
-          : activeRoute === 'hania'
-            ? `- Only ${haniaLabel} replies. Start with "${haniaLabel}:" and do NOT include ${jarvisLabel}.`
-            : `- BOTH reply in sequence: ${jarvisLabel} replies first (starting with "${jarvisLabel}:"), then a blank line, then ${haniaLabel} replies (starting with "${haniaLabel}:"). Keep each persona short and natural.`,
+        `PERSONA (${activeLabel.toUpperCase()}):`,
+        selectedPersona === 'hania'
+          ? `- You are ${haniaLabel}: warm, friendly, encouraging, a little playful. Use memory to be warm and personal, remembering goals and encouraging progress.`
+          : `- You are ${jarvisLabel}: calm, precise, slightly witty AI butler. Use memory to give precise, practical answers and track plans, tasks, and code context.`,
+        `- The user currently has ${activeLabel} selected inside the ${jarvisLabel} & ${haniaLabel} workspace. Respond ONLY as ${activeLabel}. Never speak as ${otherLabel}, never include both personas in one reply, and do NOT prefix your message with "${activeLabel}:".`,
       ].join('\n');
 
   const languageLine =

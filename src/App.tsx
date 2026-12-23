@@ -604,6 +604,7 @@ export default function App() {
           body: JSON.stringify({
             message: promptText,
             assistantId,
+            route: assistantId,
             assistantAccess: snapshot.settings.ai.assistantAccess,
             jarvisName: snapshot.settings.ai.jarvisName,
             haniaName: snapshot.settings.ai.haniaName,
