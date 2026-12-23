@@ -120,13 +120,15 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
   ]);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const wsModeRef = useRef<'direct' | 'proxy'>('direct');
   const wsReadyForAudioRef = useRef(false);
   const inputCtxRef = useRef<AudioContext | null>(null);
   const outputCtxRef = useRef<AudioContext | null>(null);
   const inputAnalyserRef = useRef<AnalyserNode | null>(null);
   const outputAnalyserRef = useRef<AnalyserNode | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const processorRef = useRef<AudioNode | null>(null);
+  const workletUrlRef = useRef<string | null>(null);
   const activeSourcesRef = useRef<Set<AudioScheduledSourceNode>>(new Set());
   const nextStartTimeRef = useRef<number>(0);
   const mutedRef = useRef(muted);
@@ -205,6 +207,10 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
       // ignore
     }
     processorRef.current = null;
+    if (workletUrlRef.current) {
+      URL.revokeObjectURL(workletUrlRef.current);
+      workletUrlRef.current = null;
+    }
 
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
@@ -225,7 +231,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
     if (wsRef.current) {
       const ws = wsRef.current;
       wsRef.current = null;
-      if (ws.readyState === WebSocket.OPEN) {
+      if (ws.readyState === WebSocket.OPEN && wsModeRef.current === 'proxy') {
         try {
           ws.send(JSON.stringify({ type: 'stop' }));
         } catch {
@@ -351,7 +357,33 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
     }, duration * 1000 + 60);
   };
 
-  const attachMicAnalyser = (stream: MediaStream) => {
+  const sendAudioChunk = (channel: Float32Array) => {
+    let sum = 0;
+    for (let i = 0; i < channel.length; i++) sum += channel[i] * channel[i];
+    const rms = Math.sqrt(sum / channel.length);
+    setMicLevel(mutedRef.current ? 0 : Math.min(1, rms * 5.2));
+
+    if (
+      !mutedRef.current &&
+      wsReadyForAudioRef.current &&
+      wsRef.current?.readyState === WebSocket.OPEN
+    ) {
+      const data = floatTo16BitPcmBase64(channel);
+      if (wsModeRef.current === 'direct') {
+        wsRef.current.send(
+          JSON.stringify({
+            realtimeInput: {
+              audio: { mimeType: 'audio/pcm;rate=16000', data },
+            },
+          }),
+        );
+      } else {
+        wsRef.current.send(JSON.stringify({ type: 'audio', audio: data }));
+      }
+    }
+  };
+
+  const attachMicAnalyser = async (stream: MediaStream) => {
     const inCtx = new AudioContext({ sampleRate: 16000 });
     inputCtxRef.current = inCtx;
     if (inCtx.state === 'suspended') {
@@ -365,74 +397,126 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
     source.connect(inAnalyser);
     inputAnalyserRef.current = inAnalyser;
 
-    const processor = inCtx.createScriptProcessor(4096, 1, 1);
-    processorRef.current = processor;
-
-    // Route through a muted GainNode so onaudioprocess stays alive with zero speaker echo
+    // Route through a muted GainNode so capture stays alive with zero speaker echo
     const zeroGain = inCtx.createGain();
     zeroGain.gain.value = 0;
-
-    source.connect(processor);
-    processor.connect(zeroGain);
     zeroGain.connect(inCtx.destination);
 
-    processor.onaudioprocess = (e) => {
-      const channel = e.inputBuffer.getChannelData(0);
-      let sum = 0;
-      for (let i = 0; i < channel.length; i++) sum += channel[i] * channel[i];
-      const rms = Math.sqrt(sum / channel.length);
-      setMicLevel(mutedRef.current ? 0 : Math.min(1, rms * 5.2));
-
-      if (
-        !mutedRef.current &&
-        wsReadyForAudioRef.current &&
-        wsRef.current?.readyState === WebSocket.OPEN
-      ) {
-        wsRef.current.send(
-          JSON.stringify({
-            type: 'audio',
-            audio: floatTo16BitPcmBase64(channel),
-          }),
-        );
-      }
-    };
-  };
-
-  const startLive = async () => {
-    cleanupSession();
-    setErrorMsg(null);
-    setConn('connecting');
-    setMode('listening');
-
-    // Unlock output Web Audio context synchronously during click gesture
-    ensureOutputAudioReady();
-
-    // 1. Acquire microphone and attach real-time AnalyserNode immediately
-    let stream: MediaStream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      streamRef.current = stream;
-      attachMicAnalyser(stream);
-    } catch {
-      setConn('error');
-      setErrorMsg(
-        'Microphone access was denied or unavailable. Type a prompt in Conversation or tap Test Voice to run spoken audio.',
+    // Prefer modern AudioWorkletNode (avoids ScriptProcessorNode deprecation warning)
+    if (inCtx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+      const workletCode = `
+        class PcmCaptureProcessor extends AudioWorkletProcessor {
+          constructor() {
+            super();
+            this._buf = new Float32Array(2048);
+            this._offset = 0;
+          }
+          process(inputs) {
+            const ch = inputs[0] && inputs[0][0];
+            if (!ch) return true;
+            for (let i = 0; i < ch.length; i++) {
+              this._buf[this._offset++] = ch[i];
+              if (this._offset >= this._buf.length) {
+                this.port.postMessage(this._buf.slice(0));
+                this._offset = 0;
+              }
+            }
+            return true;
+          }
+        }
+        registerProcessor('pcm-capture-processor', PcmCaptureProcessor);
+      `;
+      const blobUrl = URL.createObjectURL(
+        new Blob([workletCode], { type: 'application/javascript' }),
       );
+      workletUrlRef.current = blobUrl;
+      await inCtx.audioWorklet.addModule(blobUrl);
+      const workletNode = new AudioWorkletNode(inCtx, 'pcm-capture-processor');
+      workletNode.port.onmessage = (ev: MessageEvent<Float32Array>) => {
+        if (ev.data) sendAudioChunk(ev.data);
+      };
+      source.connect(workletNode);
+      workletNode.connect(zeroGain);
+      processorRef.current = workletNode;
       return;
     }
 
-    // 2. Connect to server-side Gemini Live WebSocket bridge
+    // Legacy fallback only for browsers without AudioWorklet
+    const legacy = inCtx.createScriptProcessor(4096, 1, 1);
+    legacy.onaudioprocess = (e) => {
+      sendAudioChunk(e.inputBuffer.getChannelData(0));
+    };
+    source.connect(legacy);
+    legacy.connect(zeroGain);
+    processorRef.current = legacy;
+  };
+
+  const handleAssistantTranscript = (rawText: string) => {
+    const text = rawText.trim();
+    if (!text) return;
+    setItems((prev) => {
+      const last = prev[prev.length - 1];
+      if (last && last.role === 'assistant' && last.via === 'voice') {
+        return [...prev.slice(0, -1), { ...last, text: `${last.text} ${text}`.trim() }];
+      }
+      return [
+        ...prev,
+        {
+          id: `at_${Date.now()}_${Math.random()}`,
+          role: 'assistant',
+          assistantId: assistantRef.current,
+          via: 'voice',
+          text,
+        },
+      ];
+    });
+    onAppendSharedMessage('assistant', text, 'voice');
+  };
+
+  const handleUserTranscript = (rawText: string) => {
+    const text = rawText.trim();
+    if (!text) return;
+    setItems((prev) => [
+      ...prev,
+      { id: `ut_${Date.now()}_${Math.random()}`, role: 'user', via: 'voice', text },
+    ]);
+    onAppendSharedMessage('user', text, 'voice');
+    setMode('thinking');
+  };
+
+  const markConnected = () => {
+    wsReadyForAudioRef.current = true;
+    setConn('live');
+    setMode('listening');
+    setItems((prev) => [
+      ...prev,
+      {
+        id: `sys_${Date.now()}`,
+        role: 'sys',
+        via: 'voice',
+        text: `Connected to ${resolveAssistantDisplayName(assistantRef.current, settings)}`,
+      },
+    ]);
+  };
+
+  const decodeWsJson = async (data: unknown): Promise<Record<string, unknown> | null> => {
+    try {
+      if (typeof data === 'string') return JSON.parse(data) as Record<string, unknown>;
+      if (data instanceof Blob) return JSON.parse(await data.text()) as Record<string, unknown>;
+      if (data instanceof ArrayBuffer) {
+        return JSON.parse(new TextDecoder().decode(data)) as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  };
+
+  const startProxyWebSocket = (historySummary: string) => {
+    wsModeRef.current = 'proxy';
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(`${protocol}//${window.location.host}/api/live`);
     wsRef.current = ws;
-
-    const historySummary = sharedMessages
-      .slice(-8)
-      .map(
-        (m) =>
-          `${m.role === 'user' ? 'User' : (m.assistantId || 'jarvis').toUpperCase()}: ${m.content.slice(0, 260)}`,
-      )
-      .join('\n');
 
     ws.onopen = () => {
       const voice = getVoiceForAssistant(assistantRef.current, settings);
@@ -453,60 +537,17 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
       );
     };
 
-    ws.onmessage = (ev) => {
-      let msg: Record<string, unknown>;
-      try {
-        msg = JSON.parse(ev.data) as Record<string, unknown>;
-      } catch {
-        return;
-      }
-
+    ws.onmessage = async (ev) => {
+      const msg = await decodeWsJson(ev.data);
+      if (!msg) return;
       if (msg.type === 'connected') {
-        wsReadyForAudioRef.current = true;
-        setConn('live');
-        setMode('listening');
-        setItems((prev) => [
-          ...prev,
-          {
-            id: `sys_${Date.now()}`,
-            role: 'sys',
-            via: 'voice',
-            text: `Connected to ${resolveAssistantDisplayName(assistantRef.current, settings)}`,
-          },
-        ]);
+        markConnected();
       } else if (msg.type === 'audio' && typeof msg.audio === 'string') {
         schedulePcmChunk(msg.audio);
-      } else if (msg.type === 'inputTranscript' && typeof msg.text === 'string' && msg.text.trim()) {
-        const text = msg.text.trim();
-        setItems((prev) => [
-          ...prev,
-          { id: `ut_${Date.now()}_${Math.random()}`, role: 'user', via: 'voice', text },
-        ]);
-        onAppendSharedMessage('user', text, 'voice');
-        setMode('thinking');
-      } else if (
-        msg.type === 'outputTranscript' &&
-        typeof msg.text === 'string' &&
-        msg.text.trim()
-      ) {
-        const text = msg.text.trim();
-        setItems((prev) => {
-          const last = prev[prev.length - 1];
-          if (last && last.role === 'assistant' && last.via === 'voice') {
-            return [...prev.slice(0, -1), { ...last, text: `${last.text} ${text}`.trim() }];
-          }
-          return [
-            ...prev,
-            {
-              id: `at_${Date.now()}_${Math.random()}`,
-              role: 'assistant',
-              assistantId: assistantRef.current,
-              via: 'voice',
-              text,
-            },
-          ];
-        });
-        onAppendSharedMessage('assistant', text, 'voice');
+      } else if (msg.type === 'inputTranscript' && typeof msg.text === 'string') {
+        handleUserTranscript(msg.text);
+      } else if (msg.type === 'outputTranscript' && typeof msg.text === 'string') {
+        handleAssistantTranscript(msg.text);
       } else if (msg.type === 'interrupted') {
         stopAudioPlayback();
         setMode('listening');
@@ -533,6 +574,140 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
     };
   };
 
+  const startLive = async () => {
+    cleanupSession();
+    setErrorMsg(null);
+    setConn('connecting');
+    setMode('listening');
+
+    // Unlock output Web Audio context synchronously during click gesture
+    ensureOutputAudioReady();
+
+    // 1. Acquire microphone and attach real-time AudioWorklet + AnalyserNode
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      await attachMicAnalyser(stream);
+    } catch {
+      setConn('error');
+      setErrorMsg(
+        'Microphone access was denied or unavailable. Type a prompt in Conversation or tap Test Voice to run spoken audio.',
+      );
+      return;
+    }
+
+    const historySummary = sharedMessages
+      .slice(-8)
+      .map(
+        (m) =>
+          `${m.role === 'user' ? 'User' : (m.assistantId || 'jarvis').toUpperCase()}: ${m.content.slice(0, 260)}`,
+      )
+      .join('\n');
+
+    // 2. Mint single-use constrained ephemeral token (works on Vercel serverless & Node alike)
+    try {
+      const voice = getVoiceForAssistant(assistantRef.current, settings);
+      const tokenResp = await fetch('/api/live-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          assistantId: assistantRef.current,
+          voice,
+          addressMeAs: settings.general.addressMeAs,
+          replyLanguage: settings.ai.replyLanguage,
+          memories: settings.ai.useMemoryInReplies ? memories : [],
+          useMemory: settings.ai.useMemoryInReplies,
+          jarvisName: settings.ai.jarvisName,
+          haniaName: settings.ai.haniaName,
+          assistantAccess: settings.ai.assistantAccess,
+          historySummary,
+        }),
+      });
+
+      if (!tokenResp.ok) {
+        throw new Error(`live-token unavailable (${tokenResp.status})`);
+      }
+      const tokenData = (await tokenResp.json()) as {
+        token?: string;
+        wsUrl?: string;
+        model?: string;
+      };
+      if (!tokenData.token || !tokenData.wsUrl || !tokenData.model) {
+        throw new Error('Invalid live session token response.');
+      }
+
+      wsModeRef.current = 'direct';
+      const ws = new WebSocket(
+        `${tokenData.wsUrl}?access_token=${encodeURIComponent(tokenData.token)}`,
+      );
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ setup: { model: tokenData.model } }));
+      };
+
+      ws.onmessage = async (ev) => {
+        const msg = await decodeWsJson(ev.data);
+        if (!msg) return;
+
+        if (msg.setupComplete) {
+          markConnected();
+          return;
+        }
+
+        const sc = msg.serverContent as
+          | {
+              inputTranscription?: { text?: string };
+              outputTranscription?: { text?: string };
+              modelTurn?: { parts?: Array<{ inlineData?: { data?: string } }> };
+              interrupted?: boolean;
+              turnComplete?: boolean;
+            }
+          | undefined;
+
+        if (sc?.inputTranscription?.text) {
+          handleUserTranscript(sc.inputTranscription.text);
+        }
+        if (sc?.outputTranscription?.text) {
+          handleAssistantTranscript(sc.outputTranscription.text);
+        }
+        for (const part of sc?.modelTurn?.parts ?? []) {
+          if (part.inlineData?.data) {
+            schedulePcmChunk(part.inlineData.data);
+          }
+        }
+        if (sc?.interrupted) {
+          stopAudioPlayback();
+          setMode('listening');
+        }
+        if (sc?.turnComplete && activeSourcesRef.current.size === 0) {
+          setMode('listening');
+        }
+      };
+
+      ws.onerror = () => {
+        setErrorMsg('Live voice connection interrupted. Please try again or type below.');
+        setConn('error');
+        cleanupSession();
+      };
+
+      ws.onclose = (ev) => {
+        wsReadyForAudioRef.current = false;
+        if (ev.code !== 1000 && ev.code !== 1005 && connRef.current !== 'error') {
+          setErrorMsg(ev.reason || 'Live voice session closed unexpectedly.');
+          setConn('error');
+          cleanupSession();
+          return;
+        }
+        setConn((prev) => (prev === 'connecting' || prev === 'live' ? 'idle' : prev));
+      };
+    } catch {
+      // Fallback to Node server WebSocket proxy (/api/live) when running on dedicated Node host
+      startProxyWebSocket(historySummary);
+    }
+  };
+
   const handleEnd = () => {
     cleanupSession();
     setConn('idle');
@@ -557,7 +732,11 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
 
     if (conn === 'live' && wsRef.current?.readyState === WebSocket.OPEN) {
       setMode('thinking');
-      wsRef.current.send(JSON.stringify({ type: 'text', text }));
+      if (wsModeRef.current === 'direct') {
+        wsRef.current.send(JSON.stringify({ realtimeInput: { text } }));
+      } else {
+        wsRef.current.send(JSON.stringify({ type: 'text', text }));
+      }
       return;
     }
 

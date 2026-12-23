@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, Modality } from '@google/genai';
 import {
   buildAssistantSystemInstruction,
   ASSISTANT_PROFILES,
@@ -817,6 +817,111 @@ app.post('/api/tts', async (req, res) => {
     console.error('[api/tts] error:', err);
     res.status(502).json({ error: errorText });
   }
+});
+
+// Mint a single-use, short-lived constrained ephemeral token for direct Gemini Live Voice WebSocket
+// Works on Vercel serverless functions (which cannot hold persistent WS upgrades) without exposing API keys.
+app.post('/api/live-token', async (req, res) => {
+  const keys = getApiKeys();
+  if (keys.length === 0) {
+    res.status(503).json({ error: 'Server AI credentials are not configured yet. Please add GEMINI_API_KEY in Vercel environment variables.' });
+    return;
+  }
+
+  const body = req.body ?? {};
+  const assistantId = safeAssistantId(body.assistantId);
+  const assistantAccess = safeAssistantAccess(body.assistantAccess);
+  const customNames = safeCustomNames(body);
+  const voiceName = safeVoiceName(body.voice, assistantId);
+  const addressMeAs =
+    typeof body.addressMeAs === 'string' ? body.addressMeAs.slice(0, 40) : 'Boss';
+  const replyLanguage =
+    typeof body.replyLanguage === 'string' ? body.replyLanguage.slice(0, 40) : 'Match my language';
+  const memories = sanitizeMemories(body.memories);
+  const useMemory = body.useMemory !== false;
+  const historySummary =
+    typeof body.historySummary === 'string' ? body.historySummary.slice(0, 3000) : '';
+
+  const baseInstruction = buildAssistantSystemInstruction({
+    assistantId,
+    addressMeAs,
+    responseStyle: 'friendly',
+    replyLanguage,
+    memories,
+    useMemory,
+    liveVoice: true,
+    jarvisName: customNames.jarvisName,
+    haniaName: customNames.haniaName,
+    assistantAccess,
+  });
+
+  const systemInstruction = historySummary
+    ? `${baseInstruction}\n\nRecent shared conversation context:\n${historySummary}`
+    : baseInstruction;
+
+  const model = 'models/gemini-4-live';
+  const expireTime = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  const newSessionExpireTime = new Date(Date.now() + 2 * 60 * 1000).toISOString();
+
+  let lastError: unknown = null;
+  for (let i = 0; i < Math.min(keys.length, 4); i++) {
+    const key = keys[i];
+    try {
+      const client = new GoogleGenAI({
+        apiKey: key,
+        apiVersion: 'v1beta',
+        httpOptions: {
+          timeout: 12000,
+          headers: { 'User-Agent': 'aistudio-build' },
+        },
+      });
+      const token = await client.authTokens.create({
+        config: {
+          uses: 1,
+          expireTime,
+          newSessionExpireTime,
+          liveConnectConstraints: {
+            model,
+            config: {
+              responseModalities: [Modality.AUDIO],
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName },
+                },
+              },
+              systemInstruction: {
+                parts: [{ text: systemInstruction }],
+              },
+            },
+          },
+        },
+      });
+      if (!token?.name) {
+        throw new Error('Empty live session token returned.');
+      }
+      res.json({
+        token: token.name,
+        wsUrl:
+          'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained',
+        model,
+        assistantId,
+        voice: voiceName,
+      });
+      return;
+    } catch (err) {
+      lastError = err;
+      console.warn(
+        `[GeminiMultiKey] live-token key #${i + 1} (${key.slice(0, 6)}...) failed:`,
+        extractReadableError(err),
+      );
+    }
+  }
+
+  const errorText = extractReadableError(lastError || new Error('Unable to create live voice session token.'));
+  console.error('[api/live-token] error:', errorText);
+  res.status(502).json({ error: errorText });
 });
 
 // Automatic AI task & dual-persona long-term memory CRUD analyzer across conversations
