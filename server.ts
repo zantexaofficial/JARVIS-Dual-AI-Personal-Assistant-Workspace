@@ -10,7 +10,7 @@ import { buildAssistantSystemInstruction } from './src/utils/assistant.ts';
 import {
   app,
   extractReadableError,
-  liveAi,
+  connectLiveWithFallback,
   apiKey,
   safeAssistantAccess,
   safeAssistantId,
@@ -28,7 +28,7 @@ const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/api/live' });
 
 wss.on('connection', (clientWs: WebSocket) => {
-  let session: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
+  let session: Awaited<ReturnType<typeof connectLiveWithFallback>> | null = null;
   let closed = false;
 
   const safeSend = (payload: Record<string, unknown>) => {
@@ -95,7 +95,7 @@ wss.on('connection', (clientWs: WebSocket) => {
         : baseInstruction;
 
       try {
-        session = await liveAi.live.connect({
+        session = await connectLiveWithFallback({
           model: 'gemini-4-live',
           config: {
             responseModalities: [Modality.AUDIO],

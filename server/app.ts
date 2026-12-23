@@ -14,30 +14,100 @@ import type {
   ResponseStyle,
 } from '../src/types.ts';
 
-// Module-scope Gemini clients (API key stays strictly server-side)
-export const apiKey = process.env.GEMINI_API_KEY || '';
-export const ai = new GoogleGenAI({
-  apiKey,
-  httpOptions: {
-    headers: { 'User-Agent': 'aistudio-build' },
-  },
-});
+// --- Multi-Key 5-Key Fallback Architecture ---
+export function getApiKeys(): string[] {
+  const keys: string[] = [];
+  const primary = process.env.GEMINI_API_KEY || '';
+  if (primary) {
+    for (const k of primary.split(',')) {
+      const trimmed = k.trim();
+      if (trimmed && !keys.includes(trimmed)) keys.push(trimmed);
+    }
+  }
+  for (let i = 1; i <= 5; i++) {
+    const k = (process.env[`GEMINI_API_KEY_${i}`] || '').trim();
+    if (k && !keys.includes(k)) {
+      keys.push(k);
+    }
+  }
+  return keys;
+}
 
-export const liveAi = new GoogleGenAI({
-  apiKey,
-  apiVersion: 'v1beta',
-  httpOptions: {
-    headers: { 'User-Agent': 'aistudio-build' },
-  },
-});
+export const apiKey = getApiKeys()[0] || '';
 
-export const audioAi = new GoogleGenAI({
-  apiKey,
-  apiVersion: 'v1beta',
-  httpOptions: {
-    headers: { 'User-Agent': 'aistudio-build' },
-  },
-});
+export async function createInteractionWithFallback(params: {
+  input: unknown;
+  model: string;
+  system_instruction?: string;
+  tools?: unknown[];
+  stream?: boolean;
+  store?: boolean;
+  response_format?: unknown;
+  generation_config?: unknown;
+  apiVersion?: string;
+}) {
+  const keys = getApiKeys();
+  if (keys.length === 0) {
+    throw new Error('Server AI credentials are not configured yet. Please configure GEMINI_API_KEY or GEMINI_API_KEY_1.');
+  }
+
+  let lastError: unknown = null;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    try {
+      const client = new GoogleGenAI({
+        apiKey: key,
+        apiVersion: params.apiVersion,
+        httpOptions: {
+          headers: { 'User-Agent': 'aistudio-build' },
+        },
+      });
+      const result = await client.interactions.create(params as any);
+      return result;
+    } catch (err) {
+      lastError = err;
+      console.warn(`[GeminiMultiKey] API Key #${i + 1} failed:`, extractReadableError(err));
+    }
+  }
+
+  throw lastError || new Error('All configured Gemini API keys failed.');
+}
+
+export async function connectLiveWithFallback(params: {
+  model: string;
+  config: unknown;
+  callbacks: unknown;
+}) {
+  const keys = getApiKeys();
+  if (keys.length === 0) {
+    throw new Error('Server AI credentials are not configured yet.');
+  }
+
+  let lastError: unknown = null;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    try {
+      const client = new GoogleGenAI({
+        apiKey: key,
+        apiVersion: 'v1beta',
+        httpOptions: {
+          headers: { 'User-Agent': 'aistudio-build' },
+        },
+      });
+      const session = await client.live.connect({
+        model: params.model,
+        config: params.config as any,
+        callbacks: params.callbacks as any,
+      });
+      return session;
+    } catch (err) {
+      lastError = err;
+      console.warn(`[GeminiMultiKey] Live connect with API Key #${i + 1} failed:`, extractReadableError(err));
+    }
+  }
+
+  throw lastError || new Error('All configured Gemini API keys failed for Live Voice.');
+}
 
 const ALLOWED_VOICES = new Set([
   'Charon', 'Puck', 'Fenrir', 'Orus', 'Enceladus',
@@ -122,13 +192,13 @@ export function extractReadableError(err: unknown): string {
   if (err instanceof Error) {
     const rawMsg = (err.message || 'Unknown error').replace(/AIza[0-9A-Za-z_-]+/g, '[REDACTED]');
     if (/free tier is not available|billing/i.test(rawMsg)) {
-      return 'The Gemini API free tier is unavailable for the current API project. Enable billing or select another API key in Settings > Secrets.';
+      return 'The Gemini API free tier is unavailable for the current API project. Enable billing or check API keys in Settings > Secrets.';
     }
     if (/API key|API_KEY_INVALID|401|403|PERMISSION_DENIED/i.test(rawMsg)) {
-      return 'The Gemini API key is missing, invalid, or lacks permission. Check it in Settings > Secrets.';
+      return 'The Gemini API key is missing, invalid, or lacks permission. Check keys in Settings > Secrets.';
     }
     if (/429|quota|RESOURCE_EXHAUSTED/i.test(rawMsg)) {
-      return 'Rate limit or quota reached. Please wait a moment or check billing in Settings > Secrets.';
+      return 'Rate limit or quota reached across configured API keys. Please wait a moment or update API keys in Settings.';
     }
     if (/404|NOT_FOUND/i.test(rawMsg)) {
       return 'The requested AI model or endpoint was not found. Please check server configuration.';
@@ -143,12 +213,12 @@ app.use(express.json({ limit: '8mb' }));
 
 // Health check (exposes no secrets)
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, configured: Boolean(apiKey) });
+  res.json({ ok: true, configured: getApiKeys().length > 0, keyCount: getApiKeys().length });
 });
 
 // Streaming dual-assistant chat endpoint
 app.post('/api/chat', async (req, res) => {
-  if (!apiKey) {
+  if (getApiKeys().length === 0) {
     res.status(503).json({ error: 'Server AI credentials are not configured yet.' });
     return;
   }
@@ -197,7 +267,6 @@ app.post('/api/chat', async (req, res) => {
     assistantAccess,
   });
 
-  // Build plain prompt transcript with shared history for stateless replay compatibility
   const formattedTurns = formatConversationInput(history, message || 'Please inspect the attached image.');
   const textPayload =
     formattedTurns.length === 1
@@ -235,7 +304,7 @@ app.post('/api/chat', async (req, res) => {
   let sentAnyText = false;
 
   try {
-    const stream = await ai.interactions.create({
+    const stream = await createInteractionWithFallback({
       model: 'gemini-helium',
       input: inputPayload,
       system_instruction: systemInstruction,
@@ -244,7 +313,7 @@ app.post('/api/chat', async (req, res) => {
       store: false,
     });
 
-    for await (const event of stream) {
+    for await (const event of stream as any) {
       if (clientClosed) break;
       if (
         event.event_type === 'step.delta' &&
@@ -295,7 +364,7 @@ app.post('/api/chat', async (req, res) => {
 
 // Project IDE coding assistant endpoint
 app.post('/api/ide/assist', async (req, res) => {
-  if (!apiKey) {
+  if (getApiKeys().length === 0) {
     res.status(503).json({ error: 'Server AI credentials are not configured yet.' });
     return;
   }
@@ -363,7 +432,7 @@ app.post('/api/ide/assist', async (req, res) => {
     .join('\n\n');
 
   try {
-    const interaction = await ai.interactions.create({
+    const interaction: any = await createInteractionWithFallback({
       model: 'gemini-helium',
       input: userTask,
       system_instruction: systemInstruction,
@@ -393,7 +462,7 @@ app.post('/api/ide/assist', async (req, res) => {
 
 // Gemini TTS endpoint (unary WAV audio for distinct male/female voices)
 app.post('/api/tts', async (req, res) => {
-  if (!apiKey) {
+  if (getApiKeys().length === 0) {
     res.status(503).json({ error: 'Server AI credentials are not configured yet.' });
     return;
   }
@@ -416,8 +485,9 @@ app.post('/api/tts', async (req, res) => {
   const style = ASSISTANT_PROFILES[assistantId].voiceStyle;
 
   try {
-    const interaction = await audioAi.interactions.create({
+    const interaction: any = await createInteractionWithFallback({
       model: 'gemini-3.8-flash-lite-tts',
+      apiVersion: 'v1beta',
       input: [
         {
           type: 'text',
@@ -448,7 +518,7 @@ app.post('/api/tts', async (req, res) => {
 
 // Automatic AI task & selective long-term memory extraction across conversations
 app.post('/api/workspace/analyze', async (req, res) => {
-  if (!apiKey) {
+  if (getApiKeys().length === 0) {
     res.status(503).json({ error: 'Server AI credentials are not configured yet.', tasks: [], memories: [] });
     return;
   }
@@ -494,7 +564,7 @@ app.post('/api/workspace/analyze', async (req, res) => {
     .join('\n\n');
 
   try {
-    const interaction = await ai.interactions.create({
+    const interaction: any = await createInteractionWithFallback({
       model: 'gemini-helium',
       input: inputPayload,
       system_instruction: systemInstruction,
