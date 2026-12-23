@@ -17,20 +17,22 @@ import type {
 // --- Multi-Key 5-Key Fallback Architecture with Quote Sanitization ---
 export function getApiKeys(): string[] {
   const keys: string[] = [];
-  const rawPrimary = process.env.GEMINI_API_KEY || '';
-  if (rawPrimary) {
-    for (const k of rawPrimary.split(',')) {
-      const trimmed = k.trim().replace(/^["']|["']$/g, '');
-      if (trimmed && !keys.includes(trimmed)) keys.push(trimmed);
+  const pushKeys = (raw: string | undefined) => {
+    if (!raw) return;
+    for (const part of raw.split(',')) {
+      const trimmed = part.trim().replace(/^["']|["']$/g, '');
+      if (trimmed && !keys.includes(trimmed)) {
+        keys.push(trimmed);
+      }
     }
-  }
+  };
+
+  pushKeys(process.env.GEMINI_API_KEY);
+  pushKeys(process.env.GEMINI_API_KEYS);
   for (let i = 1; i <= 5; i++) {
-    const rawK = process.env[`GEMINI_API_KEY_${i}`] || '';
-    const trimmed = rawK.trim().replace(/^["']|["']$/g, '');
-    if (trimmed && !keys.includes(trimmed)) {
-      keys.push(trimmed);
-    }
+    pushKeys(process.env[`GEMINI_API_KEY_${i}`]);
   }
+  pushKeys(process.env.GOOGLE_API_KEY);
   return keys;
 }
 
@@ -52,16 +54,17 @@ export async function createInteractionWithFallback(params: {
     throw new Error('Server AI credentials are not configured yet. Please configure GEMINI_API_KEY in Vercel environment variables.');
   }
 
-  // Model fallback candidates for resilience across different API project tiers
-  const requestedModel = params.model || 'gemini-helium';
-  const modelCandidates = Array.from(
-    new Set([requestedModel, 'gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-4-neon'])
-  );
+  const requestedModel = params.model || 'gemini-3.5-flash-lite';
+  const isTts = requestedModel.includes('tts');
+  const modelCandidates = isTts
+    ? Array.from(new Set([requestedModel, 'gemini-3.8-flash-tts']))
+    : Array.from(new Set([requestedModel, 'gemini-3.5-flash-lite', 'gemini-helium']));
 
   let lastError: unknown = null;
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i];
-    for (const model of modelCandidates) {
+  // Fail over across all configured API keys (1 -> 2 -> 3 -> 4 -> 5) on the primary model first
+  for (const model of modelCandidates) {
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
       try {
         const client = new GoogleGenAI({
           apiKey: key,
@@ -70,10 +73,14 @@ export async function createInteractionWithFallback(params: {
             headers: { 'User-Agent': 'aistudio-build' },
           },
         });
-        const result = await client.interactions.create({
-          ...(params as any),
+        const requestPayload: Record<string, unknown> = {
+          ...params,
           model,
-        });
+        };
+        if (model === 'gemini-helium' && !isTts && !params.generation_config) {
+          requestPayload.generation_config = { thinking_level: 'minimal' };
+        }
+        const result = await client.interactions.create(requestPayload as any);
         return result;
       } catch (err) {
         lastError = err;
@@ -315,7 +322,11 @@ app.post('/api/chat', async (req, res) => {
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
-  res.flushHeaders?.();
+  try {
+    res.flushHeaders?.();
+  } catch {
+    // Ignore on serverless response wrappers that manage header flushing automatically
+  }
 
   let clientClosed = false;
   res.on('close', () => {
@@ -328,7 +339,7 @@ app.post('/api/chat', async (req, res) => {
 
   try {
     const stream = await createInteractionWithFallback({
-      model: 'gemini-helium',
+      model: 'gemini-3.5-flash-lite',
       input: inputPayload,
       system_instruction: systemInstruction,
       ...(webSearchEnabled ? { tools: [{ type: 'google_search' }] } : {}),
@@ -456,7 +467,7 @@ app.post('/api/ide/assist', async (req, res) => {
 
   try {
     const interaction: any = await createInteractionWithFallback({
-      model: 'gemini-helium',
+      model: 'gemini-3.5-flash-lite',
       input: userTask,
       system_instruction: systemInstruction,
       store: false,
@@ -588,7 +599,7 @@ app.post('/api/workspace/analyze', async (req, res) => {
 
   try {
     const interaction: any = await createInteractionWithFallback({
-      model: 'gemini-helium',
+      model: 'gemini-3.5-flash-lite',
       input: inputPayload,
       system_instruction: systemInstruction,
       response_format: {
@@ -675,3 +686,25 @@ app.post('/api/workspace/analyze', async (req, res) => {
     res.status(502).json({ error: errorText, tasks: [], memories: [] });
   }
 });
+
+// Ensure Express middleware errors return clean JSON instead of opaque 500 HTML
+app.use(
+  (
+    err: unknown,
+    _req: express.Request,
+    res: express.Response,
+    next: express.NextFunction,
+  ) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const status =
+      typeof (err as { status?: unknown })?.status === 'number'
+        ? (err as { status: number }).status
+        : 500;
+    console.error('[api] unhandled middleware error:', err);
+    res.status(status).json({ error: extractReadableError(err) });
+  },
+);
+

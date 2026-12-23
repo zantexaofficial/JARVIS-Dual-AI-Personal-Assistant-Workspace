@@ -17,14 +17,15 @@ export const PWAInstallButton: React.FC = () => {
         <button
           type="button"
           onClick={install}
-          className="jv-press jv-focus flex h-[38px] items-center gap-2 rounded-full border-0 px-3.5 text-[12.5px] font-extrabold text-[#120A03] shadow-sm transition-transform hover:scale-[1.02]"
+          className="jv-press jv-focus flex h-[38px] items-center gap-1.5 rounded-full border-0 px-3 text-[12px] font-extrabold text-[#120A03] shadow-sm transition-transform hover:scale-[1.02] sm:gap-2 sm:px-3.5 sm:text-[12.5px]"
           style={{
             background: 'linear-gradient(180deg, #FFD066, #F07B18)',
             boxShadow: '0 4px 16px rgba(240,123,24,0.32)',
           }}
         >
           <Download size={15} strokeWidth={2.4} />
-          <span className="hidden sm:inline">Install App</span>
+          <span>Install</span>
+          <span className="hidden sm:inline">App</span>
         </button>
       </Tooltip>
     );
