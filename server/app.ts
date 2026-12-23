@@ -14,20 +14,21 @@ import type {
   ResponseStyle,
 } from '../src/types.ts';
 
-// --- Multi-Key 5-Key Fallback Architecture ---
+// --- Multi-Key 5-Key Fallback Architecture with Quote Sanitization ---
 export function getApiKeys(): string[] {
   const keys: string[] = [];
-  const primary = process.env.GEMINI_API_KEY || '';
-  if (primary) {
-    for (const k of primary.split(',')) {
-      const trimmed = k.trim();
+  const rawPrimary = process.env.GEMINI_API_KEY || '';
+  if (rawPrimary) {
+    for (const k of rawPrimary.split(',')) {
+      const trimmed = k.trim().replace(/^["']|["']$/g, '');
       if (trimmed && !keys.includes(trimmed)) keys.push(trimmed);
     }
   }
   for (let i = 1; i <= 5; i++) {
-    const k = (process.env[`GEMINI_API_KEY_${i}`] || '').trim();
-    if (k && !keys.includes(k)) {
-      keys.push(k);
+    const rawK = process.env[`GEMINI_API_KEY_${i}`] || '';
+    const trimmed = rawK.trim().replace(/^["']|["']$/g, '');
+    if (trimmed && !keys.includes(trimmed)) {
+      keys.push(trimmed);
     }
   }
   return keys;
@@ -48,29 +49,43 @@ export async function createInteractionWithFallback(params: {
 }) {
   const keys = getApiKeys();
   if (keys.length === 0) {
-    throw new Error('Server AI credentials are not configured yet. Please configure GEMINI_API_KEY or GEMINI_API_KEY_1.');
+    throw new Error('Server AI credentials are not configured yet. Please configure GEMINI_API_KEY in Vercel environment variables.');
   }
+
+  // Model fallback candidates for resilience across different API project tiers
+  const requestedModel = params.model || 'gemini-helium';
+  const modelCandidates = Array.from(
+    new Set([requestedModel, 'gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-4-neon'])
+  );
 
   let lastError: unknown = null;
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
-    try {
-      const client = new GoogleGenAI({
-        apiKey: key,
-        apiVersion: params.apiVersion,
-        httpOptions: {
-          headers: { 'User-Agent': 'aistudio-build' },
-        },
-      });
-      const result = await client.interactions.create(params as any);
-      return result;
-    } catch (err) {
-      lastError = err;
-      console.warn(`[GeminiMultiKey] API Key #${i + 1} failed:`, extractReadableError(err));
+    for (const model of modelCandidates) {
+      try {
+        const client = new GoogleGenAI({
+          apiKey: key,
+          apiVersion: params.apiVersion,
+          httpOptions: {
+            headers: { 'User-Agent': 'aistudio-build' },
+          },
+        });
+        const result = await client.interactions.create({
+          ...(params as any),
+          model,
+        });
+        return result;
+      } catch (err) {
+        lastError = err;
+        console.error(
+          `[GeminiMultiKey] API Key #${i + 1} (masked: ${key.slice(0, 6)}...) with model ${model} failed:`,
+          extractReadableError(err)
+        );
+      }
     }
   }
 
-  throw lastError || new Error('All configured Gemini API keys failed.');
+  throw lastError || new Error('All configured Gemini API keys and fallback models failed.');
 }
 
 export async function connectLiveWithFallback(params: {
@@ -80,29 +95,37 @@ export async function connectLiveWithFallback(params: {
 }) {
   const keys = getApiKeys();
   if (keys.length === 0) {
-    throw new Error('Server AI credentials are not configured yet.');
+    throw new Error('Server AI credentials are not configured yet. Please configure GEMINI_API_KEY in Vercel environment variables.');
   }
+
+  const requestedModel = params.model || 'gemini-4-live';
+  const modelCandidates = Array.from(new Set([requestedModel, 'gemini-4-live', 'gemini-3.5-transcribe-live']));
 
   let lastError: unknown = null;
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
-    try {
-      const client = new GoogleGenAI({
-        apiKey: key,
-        apiVersion: 'v1beta',
-        httpOptions: {
-          headers: { 'User-Agent': 'aistudio-build' },
-        },
-      });
-      const session = await client.live.connect({
-        model: params.model,
-        config: params.config as any,
-        callbacks: params.callbacks as any,
-      });
-      return session;
-    } catch (err) {
-      lastError = err;
-      console.warn(`[GeminiMultiKey] Live connect with API Key #${i + 1} failed:`, extractReadableError(err));
+    for (const model of modelCandidates) {
+      try {
+        const client = new GoogleGenAI({
+          apiKey: key,
+          apiVersion: 'v1beta',
+          httpOptions: {
+            headers: { 'User-Agent': 'aistudio-build' },
+          },
+        });
+        const session = await client.live.connect({
+          model,
+          config: params.config as any,
+          callbacks: params.callbacks as any,
+        });
+        return session;
+      } catch (err) {
+        lastError = err;
+        console.error(
+          `[GeminiMultiKey] Live connect with API Key #${i + 1} and model ${model} failed:`,
+          extractReadableError(err)
+        );
+      }
     }
   }
 
@@ -192,16 +215,16 @@ export function extractReadableError(err: unknown): string {
   if (err instanceof Error) {
     const rawMsg = (err.message || 'Unknown error').replace(/AIza[0-9A-Za-z_-]+/g, '[REDACTED]');
     if (/free tier is not available|billing/i.test(rawMsg)) {
-      return 'The Gemini API free tier is unavailable for the current API project. Enable billing or check API keys in Settings > Secrets.';
+      return 'The Gemini API free tier is unavailable for the current API project. Enable billing or check API keys in Vercel environment settings.';
     }
     if (/API key|API_KEY_INVALID|401|403|PERMISSION_DENIED/i.test(rawMsg)) {
-      return 'The Gemini API key is missing, invalid, or lacks permission. Check keys in Settings > Secrets.';
+      return 'The Gemini API key is missing, invalid, or lacks permission. Check keys in Vercel environment settings.';
     }
     if (/429|quota|RESOURCE_EXHAUSTED/i.test(rawMsg)) {
-      return 'Rate limit or quota reached across configured API keys. Please wait a moment or update API keys in Settings.';
+      return 'Rate limit or quota reached across configured API keys. Please wait a moment or add additional keys in Vercel.';
     }
     if (/404|NOT_FOUND/i.test(rawMsg)) {
-      return 'The requested AI model or endpoint was not found. Please check server configuration.';
+      return 'The requested AI model was not found. Please check deployment settings.';
     }
     return rawMsg.slice(0, 260);
   }
@@ -219,7 +242,7 @@ app.get('/api/health', (_req, res) => {
 // Streaming dual-assistant chat endpoint
 app.post('/api/chat', async (req, res) => {
   if (getApiKeys().length === 0) {
-    res.status(503).json({ error: 'Server AI credentials are not configured yet.' });
+    res.status(503).json({ error: 'Server AI credentials are not configured yet. Please add GEMINI_API_KEY in Vercel environment variables.' });
     return;
   }
 
@@ -354,7 +377,7 @@ app.post('/api/chat', async (req, res) => {
     }
   } catch (err) {
     const errorText = extractReadableError(err);
-    console.error('[api/chat]', errorText);
+    console.error('[api/chat] error:', err);
     if (!clientClosed) {
       res.write(`data: ${JSON.stringify({ type: 'error', error: errorText })}\n\n`);
       res.end();
@@ -455,7 +478,7 @@ app.post('/api/ide/assist', async (req, res) => {
     });
   } catch (err) {
     const errorText = extractReadableError(err);
-    console.error('[api/ide/assist]', errorText);
+    console.error('[api/ide/assist] error:', err);
     res.status(502).json({ error: errorText });
   }
 });
@@ -511,7 +534,7 @@ app.post('/api/tts', async (req, res) => {
     res.json({ audioBase64: audio.data, mimeType: 'audio/wav', voice });
   } catch (err) {
     const errorText = extractReadableError(err);
-    console.error('[api/tts]', errorText);
+    console.error('[api/tts] error:', err);
     res.status(502).json({ error: errorText });
   }
 });
@@ -648,7 +671,7 @@ app.post('/api/workspace/analyze', async (req, res) => {
     res.json({ tasks, memories });
   } catch (err) {
     const errorText = extractReadableError(err);
-    console.error('[api/workspace/analyze]', errorText);
+    console.error('[api/workspace/analyze] error:', err);
     res.status(502).json({ error: errorText, tasks: [], memories: [] });
   }
 });

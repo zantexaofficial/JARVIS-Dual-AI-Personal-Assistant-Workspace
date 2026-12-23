@@ -7,6 +7,8 @@ import {
   Search,
   X,
 } from 'lucide-react';
+import { Tooltip } from './components/Tooltip.tsx';
+import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import type {
   AppSettings,
   AssistantId,
@@ -997,41 +999,43 @@ export default function App() {
         >
           {/* Left slot: circular 2-line sidebar button + back + active title */}
           <div className="flex min-w-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setLeftOpen(true)}
-              aria-label="Open sidebar"
-              title="Open sidebar (Ctrl+B)"
-              className={`jv-press jv-focus flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full border-0 transition-all md:h-9 md:w-9 ${
-                leftOpen ? 'lg:hidden' : ''
-              }`}
-              style={{
-                backgroundColor: topButtonBg,
-                color: isVoiceDark ? '#FFE9D2' : 'var(--text-primary)',
-                boxShadow: topButtonShadow,
-              }}
-            >
-              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                <line
-                  x1="4.5"
-                  y1="7.5"
-                  x2="15.5"
-                  y2="7.5"
-                  stroke="currentColor"
-                  strokeWidth="1.85"
-                  strokeLinecap="round"
-                />
-                <line
-                  x1="4.5"
-                  y1="12.5"
-                  x2="11"
-                  y2="12.5"
-                  stroke="currentColor"
-                  strokeWidth="1.85"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </button>
+            <Tooltip content="Open sidebar (Ctrl+B)" side="bottom">
+              <button
+                type="button"
+                onClick={() => setLeftOpen(true)}
+                aria-label="Open sidebar"
+                title="Open sidebar (Ctrl+B)"
+                className={`jv-press jv-focus flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full border-0 transition-all md:h-9 md:w-9 ${
+                  leftOpen ? 'lg:hidden' : ''
+                }`}
+                style={{
+                  backgroundColor: topButtonBg,
+                  color: isVoiceDark ? '#FFE9D2' : 'var(--text-primary)',
+                  boxShadow: topButtonShadow,
+                }}
+              >
+                <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <line
+                    x1="4.5"
+                    y1="7.5"
+                    x2="15.5"
+                    y2="7.5"
+                    stroke="currentColor"
+                    strokeWidth="1.85"
+                    strokeLinecap="round"
+                  />
+                  <line
+                    x1="4.5"
+                    y1="12.5"
+                    x2="11"
+                    y2="12.5"
+                    stroke="currentColor"
+                    strokeWidth="1.85"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </button>
+            </Tooltip>
 
             {screen === 'brand' && (
               <button
@@ -1062,63 +1066,70 @@ export default function App() {
           {/* Center slot: Jarvis / Hania switcher (always preserved) */}
           <div className="flex justify-center">{renderAssistantSwitch()}</div>
 
-          {/* Right slot: Claude-style realistic split-capsule (Search chats + Panel/Transcript) */}
-          <div className="flex items-center justify-end">
+          {/* Right slot: Claude-style realistic split-capsule (Search chats + Panel/Transcript) + PWA Install */}
+          <div className="flex items-center justify-end gap-2">
+            <PWAInstallButton />
             <div className="flex items-center gap-[2px]">
-              <button
-                type="button"
-                onClick={() => {
-                  setQuickSearchQuery('');
-                  setQuickSearchOpen(true);
-                }}
-                aria-label="Search chats"
-                title="Search chats (Ctrl+K)"
-                className={`jv-press jv-focus flex h-[42px] w-[44px] items-center justify-center border-0 transition-all md:h-9 md:w-10 ${
-                  hasRightCapsuleAction ? 'rounded-l-full rounded-r-[8px]' : 'rounded-full'
-                }`}
-                style={{
-                  backgroundColor: topButtonBg,
-                  color: isVoiceDark ? '#FFE9D2' : 'var(--text-primary)',
-                  boxShadow: topButtonShadow,
-                }}
-              >
-                <Search size={18} strokeWidth={1.9} />
-              </button>
-
-              {showRightToggle && (
+              <Tooltip content="Search chats (Ctrl+K)" side="bottom">
                 <button
                   type="button"
-                  onClick={() => setRightOpen((v) => !v)}
-                  aria-label={rightOpen ? 'Close panel' : 'Open panel'}
-                  aria-pressed={rightOpen}
-                  title={rightOpen ? 'Hide panel (Ctrl+Alt+B)' : 'Show panel (Ctrl+Alt+B)'}
-                  className="jv-press jv-focus flex h-[42px] w-[44px] items-center justify-center rounded-r-full rounded-l-[8px] border-0 transition-all md:h-9 md:w-10"
+                  onClick={() => {
+                    setQuickSearchQuery('');
+                    setQuickSearchOpen(true);
+                  }}
+                  aria-label="Search chats"
+                  title="Search chats (Ctrl+K)"
+                  className={`jv-press jv-focus flex h-[42px] w-[44px] items-center justify-center border-0 transition-all md:h-9 md:w-10 ${
+                    hasRightCapsuleAction ? 'rounded-l-full rounded-r-[8px]' : 'rounded-full'
+                  }`}
                   style={{
-                    backgroundColor: rightOpen ? 'var(--bg-active)' : topButtonBg,
-                    color: rightOpen ? 'var(--accent-strong)' : 'var(--text-primary)',
+                    backgroundColor: topButtonBg,
+                    color: isVoiceDark ? '#FFE9D2' : 'var(--text-primary)',
                     boxShadow: topButtonShadow,
                   }}
                 >
-                  <PanelRight size={18} strokeWidth={1.9} />
+                  <Search size={18} strokeWidth={1.9} />
                 </button>
+              </Tooltip>
+
+              {showRightToggle && (
+                <Tooltip content={rightOpen ? 'Hide panel (Ctrl+Alt+B)' : 'Show panel (Ctrl+Alt+B)'} side="bottom">
+                  <button
+                    type="button"
+                    onClick={() => setRightOpen((v) => !v)}
+                    aria-label={rightOpen ? 'Close panel' : 'Open panel'}
+                    aria-pressed={rightOpen}
+                    title={rightOpen ? 'Hide panel (Ctrl+Alt+B)' : 'Show panel (Ctrl+Alt+B)'}
+                    className="jv-press jv-focus flex h-[42px] w-[44px] items-center justify-center rounded-r-full rounded-l-[8px] border-0 transition-all md:h-9 md:w-10"
+                    style={{
+                      backgroundColor: rightOpen ? 'var(--bg-active)' : topButtonBg,
+                      color: rightOpen ? 'var(--accent-strong)' : 'var(--text-primary)',
+                      boxShadow: topButtonShadow,
+                    }}
+                  >
+                    <PanelRight size={18} strokeWidth={1.9} />
+                  </button>
+                </Tooltip>
               )}
 
               {screen === 'live-voice' && (
-                <button
-                  type="button"
-                  onClick={() => setLiveTranscriptOpen((v) => !v)}
-                  aria-label={liveTranscriptOpen ? 'Close transcript' : 'Open transcript'}
-                  aria-pressed={liveTranscriptOpen}
-                  title="Transcript"
-                  className="jv-press jv-focus flex h-[42px] w-[44px] items-center justify-center rounded-r-full rounded-l-[8px] border-0 transition-all md:h-9 md:w-10"
-                  style={{
-                    backgroundColor: liveTranscriptOpen ? 'rgba(255,194,77,0.22)' : topButtonBg,
-                    color: liveTranscriptOpen ? '#FFC24D' : '#FFE9D2',
-                    boxShadow: topButtonShadow,
-                  }}
-                >
-                  <MessageSquare size={17} strokeWidth={1.9} />
-                </button>
+                <Tooltip content={liveTranscriptOpen ? 'Close transcript' : 'Open transcript'} side="bottom">
+                  <button
+                    type="button"
+                    onClick={() => setLiveTranscriptOpen((v) => !v)}
+                    aria-label={liveTranscriptOpen ? 'Close transcript' : 'Open transcript'}
+                    aria-pressed={liveTranscriptOpen}
+                    title="Transcript"
+                    className="jv-press jv-focus flex h-[42px] w-[44px] items-center justify-center rounded-r-full rounded-l-[8px] border-0 transition-all md:h-9 md:w-10"
+                    style={{
+                      backgroundColor: liveTranscriptOpen ? 'rgba(255,194,77,0.22)' : topButtonBg,
+                      color: liveTranscriptOpen ? '#FFC24D' : '#FFE9D2',
+                      boxShadow: topButtonShadow,
+                    }}
+                  >
+                    <MessageSquare size={17} strokeWidth={1.9} />
+                  </button>
+                </Tooltip>
               )}
             </div>
           </div>
