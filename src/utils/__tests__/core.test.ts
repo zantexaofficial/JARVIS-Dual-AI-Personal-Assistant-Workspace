@@ -1003,3 +1003,47 @@ test('cleanErrorMessage sanitizes raw JSON/offline errors and generateSmartChatT
   assert.equal(generateSmartChatTitle(''), 'New Chat');
 });
 
+test('parseCachedWorkspaceSnapshot enforces UID isolation, normalizes settings, and rejects corrupt payloads', async () => {
+  const { parseCachedWorkspaceSnapshot } = await import('../storage.ts');
+
+  const validPayload = JSON.stringify({
+    version: 1,
+    uid: 'user_123',
+    savedAt: '2026-12-24T00:00:00.000Z',
+    profile: {
+      uid: 'user_123',
+      email: 'a@example.com',
+      displayName: 'User',
+      preferredName: 'Boss',
+      interests: ['Coding'],
+      activeAssistant: 'hania',
+      onboardingCompleted: true,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-24T00:00:00.000Z',
+      settings: { appearance: { theme: 'dark', reduceMotion: true } },
+    },
+    state: {
+      version: 1,
+      activeAssistant: 'hania',
+      conversations: [],
+      memories: [],
+      projects: [],
+      settings: { appearance: { theme: 'dark', reduceMotion: true } },
+    },
+  });
+
+  const hydrated = parseCachedWorkspaceSnapshot(validPayload, 'user_123');
+  assert.ok(hydrated);
+  assert.equal(hydrated.uid, 'user_123');
+  assert.equal(hydrated.state.activeAssistant, 'hania');
+  assert.equal(hydrated.state.settings.appearance.theme, 'dark');
+  assert.equal(hydrated.state.settings.appearance.reduceMotion, true);
+  assert.equal(hydrated.profile.settings.voice.speechSpeed, 1);
+
+  // Rejects mismatched UID, null, or invalid JSON
+  assert.equal(parseCachedWorkspaceSnapshot(validPayload, 'other_user'), null);
+  assert.equal(parseCachedWorkspaceSnapshot(null, 'user_123'), null);
+  assert.equal(parseCachedWorkspaceSnapshot('{not-json', 'user_123'), null);
+});
+
+

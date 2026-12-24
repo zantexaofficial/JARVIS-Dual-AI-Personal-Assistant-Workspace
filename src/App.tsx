@@ -4,7 +4,6 @@ import {
   ArrowLeft,
   Bell,
   Check,
-  Loader2,
   MessageSquare,
   PanelRight,
   Plus,
@@ -59,8 +58,13 @@ import {
 } from './utils/sounds.ts';
 import {
   buildExportSnapshot,
+  clearCachedWorkspaceSnapshot,
   clearPersistedState,
+  loadCachedWorkspaceSnapshot,
+  loadThemePreference,
   parseImportSnapshot,
+  saveCachedWorkspaceSnapshot,
+  saveThemePreference,
   type PersistedState,
 } from './utils/storage.ts';
 import { DEFAULT_SETTINGS, resolveEffectiveTheme } from './utils/settings.ts';
@@ -103,6 +107,7 @@ import { IdeView } from './components/IdeView.tsx';
 import { LiveVoiceView } from './components/LiveVoiceView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
 import { BrandView } from './components/BrandView.tsx';
+import { WorkspaceSkeleton } from './components/WorkspaceSkeleton.tsx';
 
 function createEmptyConversation(): Conversation {
   const now = new Date().toISOString();
@@ -125,7 +130,20 @@ export default function App() {
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
   const [syncNonce, setSyncNonce] = useState(0);
 
-  const [store, setStore] = useState<PersistedState>(INITIAL_STATE);
+  const [store, setStore] = useState<PersistedState>(() => {
+    const savedTheme = loadThemePreference();
+    if (!savedTheme) return INITIAL_STATE;
+    return {
+      ...INITIAL_STATE,
+      settings: {
+        ...INITIAL_STATE.settings,
+        appearance: {
+          ...INITIAL_STATE.settings.appearance,
+          theme: savedTheme,
+        },
+      },
+    };
+  });
   const [screen, setScreen] = useState<ScreenId>('home');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [activeConversationIdState, setActiveConversationIdRaw] = useState<string>(() => {
@@ -441,14 +459,27 @@ export default function App() {
     window.history.replaceState({}, '', nextUrl);
   }, [authReady, workspaceLoading, applyTaskCompleteOrAdvance, applyTaskSnooze5m]);
 
-  // Firebase Auth Gate & Cloud Workspace Hydration
+  // Firebase Auth Gate & Cloud Workspace Hydration (with instant UID-scoped cache boot)
   useEffect(() => {
+    let cancelled = false;
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       syncEnabledRef.current = false;
       if (!user) {
+        if (cancelled) return;
+        const savedTheme = loadThemePreference();
         setFirebaseUser(null);
         setUserProfile(null);
-        setStore(INITIAL_STATE);
+        setStore(
+          savedTheme
+            ? {
+                ...INITIAL_STATE,
+                settings: {
+                  ...INITIAL_STATE.settings,
+                  appearance: { ...INITIAL_STATE.settings.appearance, theme: savedTheme },
+                },
+              }
+            : INITIAL_STATE,
+        );
         setActiveConversationId('');
         setActiveProjectId('');
         remoteMemoryIdsRef.current = new Set();
@@ -456,6 +487,7 @@ export default function App() {
         remoteProjectIdsRef.current = new Set();
         prevSyncSnapshotRef.current = null;
         clearPersistedState();
+        clearCachedWorkspaceSnapshot();
         setWorkspaceLoading(false);
         setAuthReady(true);
         return;
@@ -469,11 +501,44 @@ export default function App() {
         return;
       }
 
-      setWorkspaceLoading(true);
-      setAuthReady(true);
+      const sessionConvId =
+        typeof window !== 'undefined'
+          ? window.sessionStorage.getItem('jv_session_active_conv')
+          : null;
+
+      // Instant optimistic boot from UID-scoped cache if onboarding already completed
+      const cached = loadCachedWorkspaceSnapshot(user.uid);
+      const hasWarmCache = Boolean(cached && cached.profile.onboardingCompleted);
+      if (hasWarmCache && cached) {
+        const cachedHydrated: PersistedState = {
+          ...cached.state,
+          activeAssistant: cached.state.activeAssistant || cached.profile.activeAssistant || 'jarvis',
+        };
+        let resolvedConvId = cachedHydrated.conversations[0]?.id || '';
+        if (sessionConvId && cachedHydrated.conversations.some((c) => c.id === sessionConvId)) {
+          resolvedConvId = sessionConvId;
+        } else if (!sessionConvId) {
+          const fresh = createEmptyConversation();
+          cachedHydrated.conversations = [fresh, ...cachedHydrated.conversations];
+          resolvedConvId = fresh.id;
+        }
+        setUserProfile(cached.profile);
+        setScreen(cached.profile.settings.general.startupScreen || 'home');
+        setActiveConversationId(resolvedConvId);
+        setStore(cachedHydrated);
+        setActiveProjectId(cachedHydrated.projects[0]?.id || '');
+        setWorkspaceLoading(false);
+        setAuthReady(true);
+      } else {
+        setWorkspaceLoading(true);
+        setAuthReady(true);
+      }
+
       try {
         const snap = await loadUserWorkspace(user.uid);
+        if (cancelled) return;
         const profile = snap.profile ?? (await ensureUserProfileDoc(user));
+        if (cancelled) return;
         setUserProfile(profile);
 
         const hydrated: PersistedState = {
@@ -489,38 +554,59 @@ export default function App() {
         remoteProjectIdsRef.current = snap.remoteProjectIds;
         prevSyncSnapshotRef.current = hydrated;
 
-        setScreen(profile.settings.general.startupScreen || 'home');
-
-        const sessionConvId =
-          typeof window !== 'undefined'
-            ? window.sessionStorage.getItem('jv_session_active_conv')
-            : null;
-
-        if (sessionConvId && snap.conversations.some((c) => c.id === sessionConvId)) {
-          setActiveConversationId(sessionConvId);
-        } else if (!sessionConvId) {
-          // Fresh launch (browser was closed or opened in new tab): open a clean new chat like ChatGPT/Claude
-          const fresh = createEmptyConversation();
-          hydrated.conversations = [fresh, ...hydrated.conversations];
-          setActiveConversationId(fresh.id);
+        if (!hasWarmCache) {
+          setScreen(profile.settings.general.startupScreen || 'home');
+          if (sessionConvId && snap.conversations.some((c) => c.id === sessionConvId)) {
+            setActiveConversationId(sessionConvId);
+          } else if (!sessionConvId) {
+            // Fresh launch (browser was closed or opened in new tab): open a clean new chat
+            const fresh = createEmptyConversation();
+            hydrated.conversations = [fresh, ...hydrated.conversations];
+            setActiveConversationId(fresh.id);
+          } else {
+            setActiveConversationId(snap.conversations[0]?.id || '');
+          }
+          setStore(hydrated);
+          setActiveProjectId(snap.projects[0]?.id || '');
         } else {
-          setActiveConversationId(snap.conversations[0]?.id || '');
+          // Reconcile cloud snapshot cleanly without clobbering any active unsent/new tab chat
+          const activeNowId =
+            typeof window !== 'undefined'
+              ? window.sessionStorage.getItem('jv_session_active_conv')
+              : null;
+          setStore((current) => {
+            const existingIds = new Set(hydrated.conversations.map((c) => c.id));
+            const localNewActive =
+              activeNowId && !existingIds.has(activeNowId)
+                ? current.conversations.find((c) => c.id === activeNowId)
+                : undefined;
+            return {
+              ...hydrated,
+              conversations: localNewActive
+                ? [localNewActive, ...hydrated.conversations]
+                : hydrated.conversations,
+            };
+          });
         }
 
-        setStore(hydrated);
-        setActiveProjectId(snap.projects[0]?.id || '');
+        saveCachedWorkspaceSnapshot(user.uid, profile, hydrated);
         syncEnabledRef.current = profile.onboardingCompleted;
       } catch (err) {
-        const cleanMsg = cleanErrorMessage(err);
-        if (!cleanMsg.toLowerCase().includes('offline')) {
-          setErrorBanner(cleanMsg);
+        if (!hasWarmCache) {
+          const cleanMsg = cleanErrorMessage(err);
+          if (!cleanMsg.toLowerCase().includes('offline')) {
+            setErrorBanner(cleanMsg);
+          }
         }
       } finally {
-        setWorkspaceLoading(false);
+        if (!cancelled) setWorkspaceLoading(false);
       }
     });
 
-    return () => unsubscribe();
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, [syncNonce]);
 
   // Debounced Firestore Cloud Sync (skips mid-stream deltas and no-op writes)
@@ -604,8 +690,10 @@ export default function App() {
         }
 
         prevSyncSnapshotRef.current = curr;
+        saveCachedWorkspaceSnapshot(uid, { ...userProfile, settings: curr.settings, activeAssistant: curr.activeAssistant }, curr);
       };
 
+      saveCachedWorkspaceSnapshot(uid, { ...userProfile, settings: curr.settings, activeAssistant: curr.activeAssistant }, curr);
       runSync().catch((err) => {
         console.error('Firestore background sync error:', err);
       });
@@ -650,12 +738,13 @@ export default function App() {
 
   const effectiveTheme = resolveEffectiveTheme(store.settings.appearance.theme, systemPrefersDark);
 
-  // Sync dark theme & reduce-motion classes on <html>
+  // Sync dark theme & reduce-motion classes on <html> and persist boot theme preference
   useEffect(() => {
     const root = document.documentElement;
     root.classList.toggle('dark', effectiveTheme === 'dark');
     root.classList.toggle('reduce-motion', store.settings.appearance.reduceMotion);
-  }, [effectiveTheme, store.settings.appearance.reduceMotion]);
+    saveThemePreference(store.settings.appearance.theme);
+  }, [effectiveTheme, store.settings.appearance.theme, store.settings.appearance.reduceMotion]);
 
   // Global keyboard shortcuts matching reference Settings screen
   useEffect(() => {
@@ -1727,20 +1816,21 @@ export default function App() {
 
   const handleSignOut = async () => {
     syncEnabledRef.current = false;
+    clearCachedWorkspaceSnapshot(firebaseUser?.uid);
     await signOut(auth);
   };
 
-  if (!authReady || workspaceLoading) {
+  const previewSkeleton =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('previewSkeleton') === '1';
+
+  if (previewSkeleton || !authReady || workspaceLoading) {
     return (
-      <div
-        className="aura-stage-bg flex h-full w-full flex-col items-center justify-center gap-3"
-        style={{ color: 'var(--text-primary)' }}
-      >
-        <Loader2 size={28} className="animate-spin" style={{ color: 'var(--accent)' }} />
-        <p className="m-0 text-[14px] font-medium" style={{ color: 'var(--text-muted)' }}>
-          Loading workspace…
-        </p>
-      </div>
+      <WorkspaceSkeleton
+        effectiveTheme={effectiveTheme}
+        onToggleTheme={handleToggleTheme}
+        statusText={!authReady ? 'Checking session' : 'Preparing workspace'}
+      />
     );
   }
 
@@ -1781,6 +1871,7 @@ export default function App() {
               settings: result.profile.settings,
             };
             prevSyncSnapshotRef.current = nextState;
+            saveCachedWorkspaceSnapshot(firebaseUser.uid, result.profile, nextState);
             return nextState;
           });
           syncEnabledRef.current = true;
@@ -2019,8 +2110,18 @@ export default function App() {
                     title="Transcript"
                     className="jv-press jv-focus flex h-[42px] w-[44px] items-center justify-center rounded-r-full rounded-l-[8px] border-0 transition-all md:h-9 md:w-10"
                     style={{
-                      backgroundColor: liveTranscriptOpen ? 'rgba(255,194,77,0.22)' : topButtonBg,
-                      color: liveTranscriptOpen ? '#FFC24D' : '#FFE9D2',
+                      backgroundColor: liveTranscriptOpen
+                        ? isVoiceDark
+                          ? 'rgba(255,194,77,0.22)'
+                          : 'var(--bg-active)'
+                        : topButtonBg,
+                      color: liveTranscriptOpen
+                        ? isVoiceDark
+                          ? '#FFC24D'
+                          : 'var(--accent-strong)'
+                        : isVoiceDark
+                          ? '#FFE9D2'
+                          : 'var(--text-primary)',
                       boxShadow: topButtonShadow,
                     }}
                   >
@@ -2620,6 +2721,7 @@ export default function App() {
               void syncUserPreferences(uid, DEFAULT_SETTINGS, 'jarvis');
             }
             clearPersistedState();
+            clearCachedWorkspaceSnapshot(uid);
             setStore(INITIAL_STATE);
             setActiveConversationId('');
             setActiveProjectId('');

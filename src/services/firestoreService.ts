@@ -5,7 +5,9 @@ import {
   deleteField,
   doc,
   getDoc,
+  getDocFromCache,
   getDocs,
+  getDocsFromCache,
   limit,
   query,
   serverTimestamp,
@@ -105,10 +107,40 @@ export interface RemoteWorkspaceSnapshot {
   remoteProjectIds: Set<string>;
 }
 
+async function withCacheFallback<T>(
+  networkPromise: Promise<T>,
+  cacheFallback: () => Promise<T>,
+  timeoutMs = 4500,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      networkPromise,
+      new Promise<T>((resolve, reject) => {
+        timer = setTimeout(() => {
+          cacheFallback().then(resolve).catch(() => reject(new Error('Network timeout')));
+        }, timeoutMs);
+      }),
+    ]);
+  } catch (err) {
+    try {
+      return await cacheFallback();
+    } catch {
+      throw err;
+    }
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function loadUserProfile(uid: string): Promise<UserProfile | null> {
   const path = `users/${uid}`;
+  const docRef = doc(db, 'users', uid);
   try {
-    const snap = await getDoc(doc(db, 'users', uid));
+    const snap = await withCacheFallback(
+      getDoc(docRef),
+      () => getDocFromCache(docRef),
+    );
     if (!snap.exists()) return null;
     const data = snap.data() as Record<string, unknown>;
     return {
@@ -131,112 +163,117 @@ export async function loadUserProfile(uid: string): Promise<UserProfile | null> 
 }
 
 export async function loadUserWorkspace(uid: string): Promise<RemoteWorkspaceSnapshot> {
-  const profile = await loadUserProfile(uid);
-
   const memPath = `users/${uid}/memories`;
   const convPath = `users/${uid}/conversations`;
   const projPath = `users/${uid}/projects`;
 
-  let memories: MemoryItem[] = [];
-  let conversations: Conversation[] = [];
-  let projects: Project[] = [];
+  const qMem = query(collection(db, memPath), where('ownerId', '==', uid), limit(60));
+  const qConv = query(collection(db, convPath), where('ownerId', '==', uid), limit(50));
+  const qProj = query(collection(db, projPath), where('ownerId', '==', uid), limit(40));
 
-  try {
-    const qMem = query(collection(db, memPath), where('ownerId', '==', uid), limit(60));
-    const memSnap = await getDocs(qMem);
-    memories = memSnap.docs.map((d) => {
-      const data = d.data() as Record<string, unknown>;
-      const category: MemoryItem['category'] =
-        data.category === 'preference' ||
-        data.category === 'project' ||
-        data.category === 'workflow' ||
-        data.category === 'fact'
-          ? data.category
-          : 'fact';
-      const sourceAssistant: AssistantId = data.sourceAssistant === 'hania' ? 'hania' : 'jarvis';
-      const rawItem: MemoryItem = {
-        id: d.id,
-        title: typeof data.title === 'string' && data.title.trim() ? data.title.trim() : undefined,
-        content: typeof data.content === 'string' ? data.content : '',
-        category,
-        sourceAssistant,
-        scope: data.scope === 'personal' ? 'personal' : 'shared',
-        ownerPersona:
-          data.ownerPersona === 'hania' || data.ownerPersona === 'jarvis'
-            ? data.ownerPersona
-            : sourceAssistant,
-        section:
-          data.section === 'you' || data.section === 'area'
-            ? data.section
-            : inferMemorySection(category),
-        createdAt: toIsoString(data.createdAt),
-        updatedAt: toIsoString(data.updatedAt),
-      };
-      return normalizeMemoryItem(rawItem);
-    });
-    memories.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, memPath);
-  }
-
-  try {
-    const qConv = query(collection(db, convPath), where('ownerId', '==', uid), limit(50));
-    const convSnap = await getDocs(qConv);
-    conversations = convSnap.docs.map((d) => {
-      const data = d.data() as Record<string, unknown>;
-      return {
-        id: d.id,
-        title: typeof data.title === 'string' ? data.title : 'New conversation',
-        pinned: data.pinned === true,
-        archived: data.archived === true,
-        projectId: typeof data.projectId === 'string' && data.projectId ? data.projectId : undefined,
-        messages: Array.isArray(data.messages) ? (data.messages as ChatMessage[]) : [],
-        tasks: Array.isArray(data.tasks) ? (data.tasks as Conversation['tasks']) : [],
-        createdAt: toIsoString(data.createdAt),
-        updatedAt: toIsoString(data.updatedAt),
-      };
-    });
-    conversations.sort(
-      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, convPath);
-  }
-
-  try {
-    const qProj = query(collection(db, projPath), where('ownerId', '==', uid), limit(40));
-    const projSnap = await getDocs(qProj);
-    projects = projSnap.docs.map((d) => {
-      const data = d.data() as Record<string, unknown>;
-      return {
-        id: d.id,
-        name: typeof data.name === 'string' ? data.name : 'Project',
-        description: typeof data.description === 'string' ? data.description : '',
-        kind:
-          data.kind === 'client' || data.kind === 'personal' || data.kind === 'product'
-            ? data.kind
-            : 'product',
-        status:
-          data.status === 'review' || data.status === 'completed' || data.status === 'active'
-            ? data.status
-            : 'active',
-        stack: Array.isArray(data.stack)
-          ? data.stack.filter((s): s is string => typeof s === 'string')
-          : [],
-        tileGradient:
-          typeof data.tileGradient === 'string'
-            ? data.tileGradient
-            : 'linear-gradient(160deg,#F58A4B,#C2511F)',
-        lastFile: typeof data.lastFile === 'string' && data.lastFile ? data.lastFile : undefined,
-        files: Array.isArray(data.files) ? (data.files as Project['files']) : [],
-        createdAt: toIsoString(data.createdAt),
-        updatedAt: toIsoString(data.updatedAt),
-      };
-    });
-    projects.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, projPath);
-  }
+  const [profile, memories, conversations, projects] = await Promise.all([
+    loadUserProfile(uid),
+    (async (): Promise<MemoryItem[]> => {
+      try {
+        const memSnap = await withCacheFallback(getDocs(qMem), () => getDocsFromCache(qMem));
+        const list = memSnap.docs.map((d): MemoryItem => {
+          const data = d.data() as Record<string, unknown>;
+          const category: MemoryItem['category'] =
+            data.category === 'preference' ||
+            data.category === 'project' ||
+            data.category === 'workflow' ||
+            data.category === 'fact'
+              ? data.category
+              : 'fact';
+          const sourceAssistant: AssistantId = data.sourceAssistant === 'hania' ? 'hania' : 'jarvis';
+          const rawItem: MemoryItem = {
+            id: d.id,
+            title: typeof data.title === 'string' && data.title.trim() ? data.title.trim() : undefined,
+            content: typeof data.content === 'string' ? data.content : '',
+            category,
+            sourceAssistant,
+            scope: data.scope === 'personal' ? 'personal' : 'shared',
+            ownerPersona:
+              data.ownerPersona === 'hania' || data.ownerPersona === 'jarvis'
+                ? data.ownerPersona
+                : sourceAssistant,
+            section:
+              data.section === 'you' || data.section === 'area'
+                ? data.section
+                : inferMemorySection(category),
+            createdAt: toIsoString(data.createdAt),
+            updatedAt: toIsoString(data.updatedAt),
+          };
+          return normalizeMemoryItem(rawItem);
+        });
+        list.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+        return list;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, memPath);
+      }
+    })(),
+    (async (): Promise<Conversation[]> => {
+      try {
+        const convSnap = await withCacheFallback(getDocs(qConv), () => getDocsFromCache(qConv));
+        const list = convSnap.docs.map((d): Conversation => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            id: d.id,
+            title: typeof data.title === 'string' ? data.title : 'New conversation',
+            pinned: data.pinned === true,
+            archived: data.archived === true,
+            projectId: typeof data.projectId === 'string' && data.projectId ? data.projectId : undefined,
+            messages: Array.isArray(data.messages) ? (data.messages as ChatMessage[]) : [],
+            tasks: Array.isArray(data.tasks) ? (data.tasks as Conversation['tasks']) : [],
+            createdAt: toIsoString(data.createdAt),
+            updatedAt: toIsoString(data.updatedAt),
+          };
+        });
+        list.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+        return list;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, convPath);
+      }
+    })(),
+    (async (): Promise<Project[]> => {
+      try {
+        const projSnap = await withCacheFallback(getDocs(qProj), () => getDocsFromCache(qProj));
+        const list = projSnap.docs.map((d): Project => {
+          const data = d.data() as Record<string, unknown>;
+          const kind: Project['kind'] =
+            data.kind === 'client' || data.kind === 'personal' || data.kind === 'product'
+              ? data.kind
+              : 'product';
+          const status: Project['status'] =
+            data.status === 'review' || data.status === 'completed' || data.status === 'active'
+              ? data.status
+              : 'active';
+          return {
+            id: d.id,
+            name: typeof data.name === 'string' ? data.name : 'Project',
+            description: typeof data.description === 'string' ? data.description : '',
+            kind,
+            status,
+            stack: Array.isArray(data.stack)
+              ? data.stack.filter((s): s is string => typeof s === 'string')
+              : [],
+            tileGradient:
+              typeof data.tileGradient === 'string'
+                ? data.tileGradient
+                : 'linear-gradient(160deg,#F58A4B,#C2511F)',
+            lastFile: typeof data.lastFile === 'string' && data.lastFile ? data.lastFile : undefined,
+            files: Array.isArray(data.files) ? (data.files as Project['files']) : [],
+            createdAt: toIsoString(data.createdAt),
+            updatedAt: toIsoString(data.updatedAt),
+          };
+        });
+        list.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+        return list;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, projPath);
+      }
+    })(),
+  ]);
 
   return {
     profile,

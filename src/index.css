@@ -20,6 +20,8 @@
   --bg-active-soft: #FBE5D4;
   --bg-input: #FFFFFF;
   --bg-composer: #FFFFFF;
+  --bg-skeleton: rgba(120, 86, 56, 0.085);
+  --bg-skeleton-sheen: rgba(255, 255, 255, 0.72);
   --bg-code-diff-add: rgba(47, 158, 107, 0.13);
   --bg-code-diff-del: rgba(179, 38, 30, 0.10);
 
@@ -104,6 +106,8 @@
   --bg-active-soft: rgba(242, 122, 61, 0.20);
   --bg-input: #221710;
   --bg-composer: #20150E;
+  --bg-skeleton: rgba(255, 224, 194, 0.085);
+  --bg-skeleton-sheen: rgba(255, 232, 206, 0.12);
   --bg-code-diff-add: rgba(76, 208, 138, 0.16);
   --bg-code-diff-del: rgba(255, 114, 102, 0.14);
 
@@ -393,6 +397,34 @@
 .lv-br { animation: liveBreathe var(--bd, 5s) ease-in-out infinite; }
 .lv-dotf { animation: floatDot var(--fd, 8s) ease-in-out infinite; }
 
+/* Compositor-only workspace skeleton shimmer (zero layout/paint thrash) */
+@keyframes jvShimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(100%); }
+}
+
+.jv-skeleton {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--bg-skeleton);
+}
+
+.jv-skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--bg-skeleton-sheen) 48%,
+    transparent 100%
+  );
+  animation: jvShimmer 1.55s cubic-bezier(0.4, 0, 0.2, 1) var(--sk-delay, 0ms) infinite;
+  will-change: transform;
+  pointer-events: none;
+}
+
 .reduce-motion *,
 .reduce-motion *::before,
 .reduce-motion *::after {
@@ -403,7 +435,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .aura-glow, .aura-spin, .aura-spin-fast, .aura-ring, .aura-ring2, .aura-bar, .pulse-soft, .caret-blink,
-  .lv-layer, .lv-vr, .lv-cp, .lv-br, .lv-dotf {
+  .lv-layer, .lv-vr, .lv-cp, .lv-br, .lv-dotf, .jv-skeleton::after {
     animation: none !important;
   }
 }
@@ -429,11 +461,6 @@
   background:
     radial-gradient(680px 580px at 50% 44%, rgba(232, 80, 122, 0.12), transparent 68%),
     #060305;
-}
-.lv-stage-bg-light {
-  background:
-    radial-gradient(680px 580px at 50% 44%, var(--accent-radial), transparent 68%),
-    var(--bg-editor);
 }
 .lv-stage-bg-light {
   background:
