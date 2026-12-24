@@ -1046,4 +1046,124 @@ test('parseCachedWorkspaceSnapshot enforces UID isolation, normalizes settings, 
   assert.equal(parseCachedWorkspaceSnapshot('{not-json', 'user_123'), null);
 });
 
+test('composer helpers enforce mobile Enter-to-newline, image detection, and clipboard image paste', async () => {
+  const {
+    detectMobileTouchComposer,
+    extractDataImageUrlsFromHtml,
+    extractPastedImagesFromDataTransfer,
+    inferImageMimeType,
+    isImageFileLike,
+    isLikelyBinaryText,
+    shouldSubmitOnEnterKey,
+  } = await import('../composer.ts');
+
+  // Desktop sends on Enter, inserts newline on Shift+Enter
+  assert.equal(shouldSubmitOnEnterKey({ key: 'Enter', shiftKey: false, isMobileTouchDevice: false }), true);
+  assert.equal(shouldSubmitOnEnterKey({ key: 'Enter', shiftKey: true, isMobileTouchDevice: false }), false);
+  assert.equal(shouldSubmitOnEnterKey({ key: 'Enter', shiftKey: false, isComposing: true, isMobileTouchDevice: false }), false);
+
+  // Mobile touch inserts newline on plain Enter, sends on Ctrl/Cmd+Enter
+  assert.equal(shouldSubmitOnEnterKey({ key: 'Enter', shiftKey: false, isMobileTouchDevice: true }), false);
+  assert.equal(shouldSubmitOnEnterKey({ key: 'Enter', shiftKey: false, ctrlKey: true, isMobileTouchDevice: true }), true);
+  assert.equal(shouldSubmitOnEnterKey({ key: 'Enter', shiftKey: false, metaKey: true, isMobileTouchDevice: true }), true);
+  assert.equal(shouldSubmitOnEnterKey({ key: 'a', shiftKey: false, isMobileTouchDevice: false }), false);
+
+  // Mobile touch detection keeps desktop laptops with fine pointer in desktop mode
+  assert.equal(
+    detectMobileTouchComposer({ coarsePointer: true, noHover: true, maxTouchPoints: 5, hasTouchEvent: true, viewportWidth: 390, userAgent: 'Mozilla/5.0 (iPhone)' }),
+    true,
+  );
+  assert.equal(
+    detectMobileTouchComposer({ coarsePointer: false, noHover: false, maxTouchPoints: 10, hasTouchEvent: true, viewportWidth: 1440, userAgent: 'Mozilla/5.0 (Windows NT 10.0)' }),
+    false,
+  );
+  assert.equal(
+    detectMobileTouchComposer({ coarsePointer: false, noHover: false, maxTouchPoints: 5, hasTouchEvent: true, viewportWidth: 412, userAgent: 'Mozilla/5.0 (Android 14)' }),
+    true,
+  );
+
+  // Image detection works even when mobile browsers omit MIME type
+  assert.equal(isImageFileLike({ name: 'IMG_2041.HEIC', type: '' }), true);
+  assert.equal(isImageFileLike({ name: 'screenshot.png', type: '' }), true);
+  assert.equal(isImageFileLike({ name: 'notes.txt', type: 'text/plain' }), false);
+  assert.equal(inferImageMimeType('photo.webp', ''), 'image/webp');
+  assert.equal(inferImageMimeType('clip', 'image/png'), 'image/png');
+
+  // Binary detector catches null bytes while permitting normal UTF-8/Urdu text
+  assert.equal(isLikelyBinaryText('Hello world\nKaise ho?\n'), false);
+  assert.equal(isLikelyBinaryText('%PDF-1.7\u0000\u0000\u0000\u0001\u0002\u0003'), true);
+
+  // Safe HTML data-image extractor skips remote URLs
+  const html = '<img src="https://evil.example/a.png"><img src="data:image/png;base64,iVBORw0KGgo=">';
+  assert.deepEqual(extractDataImageUrlsFromHtml(html), ['data:image/png;base64,iVBORw0KGgo=']);
+
+  // Clipboard extractor deduplicates files appearing in both items and files
+  const fakePng = { name: 'image.png', size: 1200, type: 'image/png', lastModified: 1 } as unknown as File;
+  const extracted = extractPastedImagesFromDataTransfer({
+    items: [{ kind: 'file', type: 'image/png', getAsFile: () => fakePng }],
+    files: [fakePng],
+    getData: () => '',
+  });
+  assert.equal(extracted.files.length, 1);
+  assert.equal(extracted.dataUrls.length, 0);
+
+  // Falls back to pasted HTML data URL when no File object is present
+  const extractedHtml = extractPastedImagesFromDataTransfer({
+    items: [],
+    files: [],
+    getData: (fmt) => (fmt === 'text/html' ? html : ''),
+  });
+  assert.equal(extractedHtml.files.length, 0);
+  assert.deepEqual(extractedHtml.dataUrls, ['data:image/png;base64,iVBORw0KGgo=']);
+
+  // Uses item.type fallback when getAsFile returns an unnamed file with empty type
+  const blankTypeFile = { name: '', size: 800, type: '', lastModified: 2 } as unknown as File;
+  const extractedFallback = extractPastedImagesFromDataTransfer({
+    items: [{ kind: 'file', type: 'image/png', getAsFile: () => blankTypeFile }],
+    files: [],
+    getData: () => '',
+  });
+  assert.equal(extractedFallback.files.length, 1);
+  assert.equal(extractedFallback.files[0].type, 'image/png');
+
+  // Regression: Chromium stamps items.getAsFile() and files[] with different lastModified/names
+  const itemFile = { name: 'image.png', size: 2048, type: 'image/png', lastModified: 1000 } as unknown as File;
+  const filesListFile = { name: 'screenshot.png', size: 2048, type: 'image/png', lastModified: 1005 } as unknown as File;
+  const dedupedChromium = extractPastedImagesFromDataTransfer({
+    items: [{ kind: 'file', type: 'image/png', getAsFile: () => itemFile }],
+    files: [filesListFile],
+    getData: () => '',
+  });
+  assert.equal(dedupedChromium.files.length, 1);
+
+  // Also dedupes duplicate entries within items itself when only lastModified differs
+  const itemFile2 = { name: 'image.png', size: 2048, type: 'image/png', lastModified: 1002 } as unknown as File;
+  const dedupedSameList = extractPastedImagesFromDataTransfer({
+    items: [
+      { kind: 'file', type: 'image/png', getAsFile: () => itemFile },
+      { kind: 'file', type: 'image/png', getAsFile: () => itemFile2 },
+    ],
+    files: [],
+    getData: () => '',
+  });
+  assert.equal(dedupedSameList.files.length, 1);
+});
+
+test('camera helpers cycle flash modes, switch front/back cameras, and compute centered zoom crops', async () => {
+  const { computeCameraCropRect, cycleFlashMode, toggleCameraFacing } = await import('../composer.ts');
+
+  assert.equal(cycleFlashMode('off'), 'on');
+  assert.equal(cycleFlashMode('on'), 'auto');
+  assert.equal(cycleFlashMode('auto'), 'off');
+
+  assert.equal(toggleCameraFacing('environment'), 'user');
+  assert.equal(toggleCameraFacing('user'), 'environment');
+
+  assert.deepEqual(computeCameraCropRect(1920, 1080, 1), { sx: 0, sy: 0, sw: 1920, sh: 1080 });
+  assert.deepEqual(computeCameraCropRect(1920, 1080, 2), { sx: 480, sy: 270, sw: 960, sh: 540 });
+  assert.deepEqual(computeCameraCropRect(1000, 1000, 8), { sx: 375, sy: 375, sw: 250, sh: 250 });
+});
+
+
+
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowUp,
@@ -61,7 +61,22 @@ import {
   resolveLinkedProject,
   type SharedFileEntry,
 } from '../utils/workspaceIntelligence.ts';
+import {
+  buildImageAttachmentFromDataUrl,
+  CHAT_FILE_ACCEPT,
+  detectMobileTouchComposer,
+  extractPastedImagesFromDataTransfer,
+  inferImageMimeType,
+  isImageFileLike,
+  isLikelyBinaryText,
+  MAX_CHAT_IMAGES,
+  MAX_IMAGE_FILE_BYTES,
+  MAX_RAW_IMAGE_FALLBACK_BYTES,
+  MAX_TEXT_FILE_BYTES,
+  shouldSubmitOnEnterKey,
+} from '../utils/composer.ts';
 import { AuraOrb } from './AuraOrb.tsx';
+import { CameraModal } from './CameraModal.tsx';
 import { MarkdownRenderer } from './MarkdownRenderer.tsx';
 import { ConfirmModal } from './ConfirmModal.tsx';
 
@@ -150,61 +165,109 @@ function splitUserAttachment(content: string): { text: string; fileName: string 
   };
 }
 
-async function compressImageFile(file: File, maxDim = 1024): Promise<ChatAttachment | null> {
+function readFileAsDataUrl(file: Blob): Promise<string> {
   return new Promise((resolve) => {
     const reader = new FileReader();
-    reader.onerror = () => resolve(null);
-    reader.onload = () => {
-      const rawUrl = typeof reader.result === 'string' ? reader.result : '';
-      if (!rawUrl) return resolve(null);
-      const img = new Image();
-      img.onerror = () => resolve(null);
-      img.onload = () => {
-        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
-        const w = Math.max(1, Math.round(img.width * scale));
-        const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return resolve(null);
-        ctx.drawImage(img, 0, 0, w, h);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-        resolve({
-          id: `img_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-          kind: 'image',
-          name: file.name || 'Photo.jpg',
-          mimeType: 'image/jpeg',
-          dataUrl,
-        });
-      };
-      img.src = rawUrl;
-    };
+    reader.onerror = () => resolve('');
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
     reader.readAsDataURL(file);
   });
 }
 
-function captureVideoFrameToAttachment(video: HTMLVideoElement, maxDim = 1024): ChatAttachment | null {
-  const vw = video.videoWidth;
-  const vh = video.videoHeight;
-  if (!vw || !vh) return null;
-  const scale = Math.min(1, maxDim / Math.max(vw, vh));
-  const w = Math.max(1, Math.round(vw * scale));
-  const h = Math.max(1, Math.round(vh * scale));
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-  ctx.drawImage(video, 0, 0, w, h);
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
-  return {
-    id: `cam_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-    kind: 'image',
-    name: `Camera-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.jpg`,
-    mimeType: 'image/jpeg',
-    dataUrl,
-  };
+async function compressImageFile(file: File, maxDim = 1024): Promise<ChatAttachment | null> {
+  if (file.size > MAX_IMAGE_FILE_BYTES) return null;
+  const fallbackMime = inferImageMimeType(file.name || 'image.jpg', file.type);
+  const safeName = file.name && file.name.trim() ? file.name.trim() : `Photo-${Date.now().toString(36)}.jpg`;
+
+  const tryCanvasFromUrl = (srcUrl: string): Promise<ChatAttachment | null> =>
+    new Promise((resolve) => {
+      const img = new Image();
+      img.onerror = () => resolve(null);
+      img.onload = () => {
+        try {
+          const naturalW = img.naturalWidth || img.width || 1;
+          const naturalH = img.naturalHeight || img.height || 1;
+          const scale = Math.min(1, maxDim / Math.max(naturalW, naturalH));
+          const w = Math.max(1, Math.round(naturalW * scale));
+          const h = Math.max(1, Math.round(naturalH * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return resolve(null);
+          ctx.drawImage(img, 0, 0, w, h);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+          if (!dataUrl || !dataUrl.startsWith('data:image/')) return resolve(null);
+          resolve({
+            id: `img_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+            kind: 'image',
+            name: safeName,
+            mimeType: 'image/jpeg',
+            dataUrl,
+          });
+        } catch {
+          resolve(null);
+        }
+      };
+      img.src = srcUrl;
+    });
+
+  // Try object URL first (low memory on mobile cameras), fall back to Data URL
+  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const compressed = await tryCanvasFromUrl(objectUrl);
+      if (compressed) return compressed;
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+
+  const rawDataUrl = await readFileAsDataUrl(file);
+  if (!rawDataUrl) return null;
+  const fromDataUrl = await tryCanvasFromUrl(rawDataUrl);
+  if (fromDataUrl) return fromDataUrl;
+
+  // Fallback for formats canvas cannot decode (only if reasonably sized)
+  if (file.size <= MAX_RAW_IMAGE_FALLBACK_BYTES) {
+    const normalizedUrl = rawDataUrl.startsWith('data:image/')
+      ? rawDataUrl
+      : rawDataUrl.replace(/^data:[^;]*;/i, `data:${fallbackMime};`);
+    return buildImageAttachmentFromDataUrl(normalizedUrl, safeName, fallbackMime);
+  }
+  return null;
+}
+
+async function compressDataUrlImage(
+  rawDataUrl: string,
+  name?: string,
+  maxDim = 1024,
+): Promise<ChatAttachment | null> {
+  if (!rawDataUrl || !rawDataUrl.startsWith('data:image/')) return null;
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onerror = () => resolve(buildImageAttachmentFromDataUrl(rawDataUrl, name));
+    img.onload = () => {
+      try {
+        const naturalW = img.naturalWidth || img.width || 1;
+        const naturalH = img.naturalHeight || img.height || 1;
+        const scale = Math.min(1, maxDim / Math.max(naturalW, naturalH));
+        const w = Math.max(1, Math.round(naturalW * scale));
+        const h = Math.max(1, Math.round(naturalH * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return resolve(buildImageAttachmentFromDataUrl(rawDataUrl, name));
+        ctx.drawImage(img, 0, 0, w, h);
+        const compressedUrl = canvas.toDataURL('image/jpeg', 0.82);
+        resolve(buildImageAttachmentFromDataUrl(compressedUrl, name, 'image/jpeg'));
+      } catch {
+        resolve(buildImageAttachmentFromDataUrl(rawDataUrl, name));
+      }
+    };
+    img.src = rawDataUrl;
+  });
 }
 
 interface SpeechRecognitionInstance {
@@ -322,8 +385,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [attachedFile, setAttachedFile] = useState<{ name: string; content: string } | null>(null);
   const [attachedImages, setAttachedImages] = useState<ChatAttachment[]>([]);
+  const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
+  const [isMobileTouch, setIsMobileTouch] = useState<boolean>(() => detectMobileTouchComposer());
   const [cameraOpen, setCameraOpen] = useState(false);
-  const [cameraError, setCameraError] = useState<string | null>(null);
   const [rightTab, setRightTab] = useState<RightTab>('tasks');
   const [taskScope, setTaskScope] = useState<'all' | 'chat'>('all');
   const [newTaskText, setNewTaskText] = useState('');
@@ -336,15 +400,20 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [dictating, setDictating] = useState(false);
   const [confirmClearConvId, setConfirmClearConvId] = useState<string | null>(null);
 
+  const photoInputId = useId();
+  const cameraInputId = useId();
+  const fileInputId = useId();
+
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const cameraStreamRef = useRef<MediaStream | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
   const blurTimerRef = useRef<number | null>(null);
+  const menuCloseTimerRef = useRef<number | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+  const lastPasteRef = useRef<{ sig: string; at: number } | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const rightTouchRef = useRef<{ x: number; y: number } | null>(null);
@@ -382,25 +451,34 @@ export const HomeView: React.FC<HomeViewProps> = ({
     el.style.height = `${Math.max(nextHeight, hasMessages ? 26 : 44)}px`;
   }, [draft, hasMessages]);
 
-  const stopCameraStream = () => {
-    cameraStreamRef.current?.getTracks().forEach((t) => t.stop());
-    cameraStreamRef.current = null;
-  };
+  useEffect(() => {
+    const updateTouchMode = () => setIsMobileTouch(detectMobileTouchComposer());
+    updateTouchMode();
+    window.addEventListener('resize', updateTouchMode);
+    const mq = window.matchMedia?.('(pointer: coarse)');
+    mq?.addEventListener?.('change', updateTouchMode);
+    return () => {
+      window.removeEventListener('resize', updateTouchMode);
+      mq?.removeEventListener?.('change', updateTouchMode);
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
       if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+      if (menuCloseTimerRef.current !== null) window.clearTimeout(menuCloseTimerRef.current);
+      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
       recognitionRef.current?.stop();
       audioRef.current?.pause();
-      stopCameraStream();
       onInputActiveChange?.(false);
     };
   }, [onInputActiveChange]);
 
   useEffect(() => {
     if (!plusMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (composerRef.current && !composerRef.current.contains(e.target as Node)) {
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (composerRef.current && target && !composerRef.current.contains(target)) {
         setPlusMenuOpen(false);
       }
     };
@@ -408,47 +486,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
       if (e.key === 'Escape') setPlusMenuOpen(false);
     };
     window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('touchstart', onPointerDown, { passive: true });
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('touchstart', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [plusMenuOpen]);
-
-  useEffect(() => {
-    if (!cameraOpen) {
-      stopCameraStream();
-      return;
-    }
-    let cancelled = false;
-    setCameraError(null);
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError('Live camera preview is unavailable here. Choose a photo from your device instead.');
-      return;
-    }
-    navigator.mediaDevices
-      .getUserMedia({ video: { facingMode: 'environment' }, audio: false })
-      .then((stream) => {
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        cameraStreamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          videoRef.current.play().catch(() => {});
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setCameraError('Camera access was declined or no camera was detected.');
-        }
-      });
-    return () => {
-      cancelled = true;
-      stopCameraStream();
-    };
-  }, [cameraOpen]);
 
   const handleComposerFocusCapture = () => {
     if (blurTimerRef.current !== null) {
@@ -467,9 +512,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
     blurTimerRef.current = window.setTimeout(() => {
       if (!composerRef.current?.contains(document.activeElement)) {
         setComposerFocused(false);
-        setPlusMenuOpen(false);
       }
-    }, 90);
+    }, 120);
   };
 
   const linkedProject = useMemo(
@@ -520,50 +564,155 @@ export const HomeView: React.FC<HomeViewProps> = ({
     }
   };
 
-  const handleFileAttach = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setAttachedFile({ name: file.name, content: reader.result });
+  const showAttachmentNotice = (msg: string) => {
+    setAttachmentNotice(msg);
+    if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => {
+      setAttachmentNotice(null);
+    }, 4200);
+  };
+
+  const scheduleClosePlusMenu = () => {
+    if (menuCloseTimerRef.current !== null) window.clearTimeout(menuCloseTimerRef.current);
+    menuCloseTimerRef.current = window.setTimeout(() => {
+      setPlusMenuOpen(false);
+    }, 140);
+  };
+
+  const processImageFiles = async (incomingFiles: File[]) => {
+    if (incomingFiles.length === 0) return;
+    const availableSlots = Math.max(0, MAX_CHAT_IMAGES - attachedImages.length);
+    if (availableSlots === 0) {
+      showAttachmentNotice(`Up to ${MAX_CHAT_IMAGES} images can be attached at once.`);
+      return;
+    }
+    const batch = incomingFiles.slice(0, availableSlots);
+    const oversized = batch.filter((f) => f.size > MAX_IMAGE_FILE_BYTES);
+    const processed = await Promise.all(batch.map((f) => compressImageFile(f)));
+    const valid = processed.filter((item): item is ChatAttachment => item !== null);
+    if (valid.length > 0) {
+      setAttachmentNotice(null);
+      setAttachedImages((prev) => [...prev, ...valid].slice(0, MAX_CHAT_IMAGES));
+      if (incomingFiles.length > availableSlots) {
+        showAttachmentNotice(`Only the first ${availableSlots} image(s) were added (max ${MAX_CHAT_IMAGES}).`);
       }
-    };
-    reader.readAsText(file);
-    e.target.value = '';
+    } else if (oversized.length > 0) {
+      showAttachmentNotice('Image is too large. Please pick an image under 12 MB.');
+    } else {
+      showAttachmentNotice('Could not read that image format. Try PNG, JPG, or WebP.');
+    }
+  };
+
+  const closePlusMenuNow = () => {
+    if (menuCloseTimerRef.current !== null) {
+      window.clearTimeout(menuCloseTimerRef.current);
+      menuCloseTimerRef.current = null;
+    }
+    setPlusMenuOpen(false);
+  };
+
+  const handleFileAttach = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    const file = input.files?.[0];
+    closePlusMenuNow();
+    if (!file) return;
+    try {
+      // On mobile file pickers, users often select photos via "Attach file"
+      if (isImageFileLike({ name: file.name, type: file.type })) {
+        await processImageFiles([file]);
+        return;
+      }
+      if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+        showAttachmentNotice('PDF text isn’t supported yet — share a screenshot or text/code file.');
+        return;
+      }
+      if (file.size > MAX_TEXT_FILE_BYTES) {
+        showAttachmentNotice('File is too large. Please attach a text or code file under 2 MB.');
+        return;
+      }
+      const text = await new Promise<string | null>((resolve) => {
+        const reader = new FileReader();
+        reader.onerror = () => resolve(null);
+        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+        reader.readAsText(file);
+      });
+      if (text === null || isLikelyBinaryText(text)) {
+        showAttachmentNotice('Unsupported binary file. Share an image or plain text/code file.');
+        return;
+      }
+      setAttachmentNotice(null);
+      setAttachedFile({ name: file.name, content: text });
+    } finally {
+      input.value = '';
+    }
   };
 
   const handleImageAttach = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files ?? []).slice(0, 4);
-    e.target.value = '';
-    if (files.length === 0) return;
-    const processed = await Promise.all(files.map((f) => compressImageFile(f)));
-    const valid = processed.filter((item): item is ChatAttachment => item !== null);
-    if (valid.length > 0) {
-      setAttachedImages((prev) => [...prev, ...valid].slice(0, 4));
+    const input = e.target;
+    const files = Array.from(input.files ?? []);
+    closePlusMenuNow();
+    try {
+      if (files.length === 0) return;
+      await processImageFiles(files);
+    } finally {
+      input.value = '';
+    }
+  };
+
+  const handleComposerPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    const { files, dataUrls } = extractPastedImagesFromDataTransfer(e.clipboardData);
+    if (files.length === 0 && dataUrls.length === 0) return;
+
+    const plainText = e.clipboardData?.getData?.('text/plain') || '';
+    const hasMeaningfulText = plainText.trim().length > 0 && !plainText.trim().startsWith('data:image/');
+    if (!hasMeaningfulText) {
+      e.preventDefault();
+    }
+    e.stopPropagation();
+
+    const sig =
+      files.length > 0
+        ? `f:${files.map((f) => `${f.size}:${f.type}`).join(',')}`
+        : `u:${dataUrls.map((u) => `${u.length}:${u.slice(0, 48)}`).join(',')}`;
+    const now = Date.now();
+    if (lastPasteRef.current && lastPasteRef.current.sig === sig && now - lastPasteRef.current.at < 400) {
+      return;
+    }
+    lastPasteRef.current = { sig, at: now };
+
+    if (files.length > 0) {
+      void processImageFiles(files);
+      return;
+    }
+
+    if (dataUrls.length > 0) {
+      const availableSlots = Math.max(0, MAX_CHAT_IMAGES - attachedImages.length);
+      if (availableSlots === 0) {
+        showAttachmentNotice(`Up to ${MAX_CHAT_IMAGES} images can be attached at once.`);
+        return;
+      }
+      void Promise.all(
+        dataUrls.slice(0, availableSlots).map((url, idx) => compressDataUrlImage(url, `Pasted-image-${idx + 1}.png`)),
+      ).then((items) => {
+        const valid = items.filter((item): item is ChatAttachment => item !== null);
+        if (valid.length > 0) {
+          setAttachmentNotice(null);
+          setAttachedImages((prev) => [...prev, ...valid].slice(0, MAX_CHAT_IMAGES));
+        } else {
+          showAttachmentNotice('Could not paste that image. Try copying it again.');
+        }
+      });
     }
   };
 
   const handleOpenCamera = () => {
-    setPlusMenuOpen(false);
-    const isCoarsePointer =
-      typeof window !== 'undefined' &&
-      window.matchMedia &&
-      window.matchMedia('(pointer: coarse)').matches;
-    if (isCoarsePointer) {
-      cameraInputRef.current?.click();
-    } else {
-      setCameraOpen(true);
-    }
+    closePlusMenuNow();
+    setCameraOpen(true);
   };
 
-  const handleCaptureCameraFrame = () => {
-    if (!videoRef.current) return;
-    const captured = captureVideoFrameToAttachment(videoRef.current);
-    if (captured) {
-      setAttachedImages((prev) => [...prev, captured].slice(0, 4));
-      setCameraOpen(false);
-    }
+  const handleCameraCaptured = (captured: ChatAttachment) => {
+    setAttachmentNotice(null);
+    setAttachedImages((prev) => [...prev, captured].slice(0, MAX_CHAT_IMAGES));
   };
 
   const handleCopy = async (msg: ChatMessage) => {
@@ -1025,31 +1174,38 @@ export const HomeView: React.FC<HomeViewProps> = ({
             ref={composerRef}
             onFocusCapture={handleComposerFocusCapture}
             onBlurCapture={handleComposerBlurCapture}
+            onPaste={handleComposerPaste}
             className="jv-composer relative rounded-[26px] border px-3.5 pt-3 pb-2.5 sm:px-4"
           >
-            {/* Hidden file inputs */}
+            {/* Visually hidden (sr-only) native file inputs so mobile OS pickers & labels work reliably */}
             <input
+              id={photoInputId}
               ref={photoInputRef}
               type="file"
               accept="image/*"
               multiple
               onChange={handleImageAttach}
-              className="hidden"
+              className="sr-only"
+              tabIndex={-1}
             />
             <input
+              id={cameraInputId}
               ref={cameraInputRef}
               type="file"
               accept="image/*"
               capture="environment"
               onChange={handleImageAttach}
-              className="hidden"
+              className="sr-only"
+              tabIndex={-1}
             />
             <input
+              id={fileInputId}
               ref={fileInputRef}
               type="file"
-              accept=".txt,.md,.json,.js,.jsx,.ts,.tsx,.py,.html,.css,.csv"
+              accept={CHAT_FILE_ACCEPT}
               onChange={handleFileAttach}
-              className="hidden"
+              className="sr-only"
+              tabIndex={-1}
             />
 
             {/* Claude-style + More Options Popover Menu */}
@@ -1065,14 +1221,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   color: 'var(--text-primary)',
                 }}
               >
-                <button
-                  type="button"
+                <label
+                  htmlFor={photoInputId}
                   role="menuitem"
-                  onClick={() => {
-                    setPlusMenuOpen(false);
-                    photoInputRef.current?.click();
-                  }}
-                  className="jv-hover jv-focus flex w-full items-center gap-3 rounded-xl border-0 bg-transparent px-2.5 py-2 text-left"
+                  onClick={scheduleClosePlusMenu}
+                  className="jv-hover jv-focus flex w-full cursor-pointer items-center gap-3 rounded-xl border-0 bg-transparent px-2.5 py-2 text-left"
                   style={{ color: 'var(--text-primary)' }}
                 >
                   <span
@@ -1084,10 +1237,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   <span className="min-w-0 flex-1">
                     <span className="block text-[13px] font-semibold">Upload photos</span>
                     <span className="block text-[11.5px]" style={{ color: 'var(--text-faint)' }}>
-                      PNG, JPG, or WebP
+                      PNG, JPG, WebP, or paste
                     </span>
                   </span>
-                </button>
+                </label>
 
                 <button
                   type="button"
@@ -1105,19 +1258,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   <span className="min-w-0 flex-1">
                     <span className="block text-[13px] font-semibold">Take photo</span>
                     <span className="block text-[11.5px]" style={{ color: 'var(--text-faint)' }}>
-                      Use device camera
+                      Full-screen camera
                     </span>
                   </span>
                 </button>
 
-                <button
-                  type="button"
+                <label
+                  htmlFor={fileInputId}
                   role="menuitem"
-                  onClick={() => {
-                    setPlusMenuOpen(false);
-                    fileInputRef.current?.click();
-                  }}
-                  className="jv-hover jv-focus flex w-full items-center gap-3 rounded-xl border-0 bg-transparent px-2.5 py-2 text-left"
+                  onClick={scheduleClosePlusMenu}
+                  className="jv-hover jv-focus flex w-full cursor-pointer items-center gap-3 rounded-xl border-0 bg-transparent px-2.5 py-2 text-left"
                   style={{ color: 'var(--text-primary)' }}
                 >
                   <span
@@ -1129,10 +1279,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   <span className="min-w-0 flex-1">
                     <span className="block text-[13px] font-semibold">Attach file</span>
                     <span className="block text-[11.5px]" style={{ color: 'var(--text-faint)' }}>
-                      Text or code file
+                      Text, code, or image
                     </span>
                   </span>
-                </button>
+                </label>
 
                 <div className="my-1.5 h-px" style={{ backgroundColor: 'var(--border-soft)' }} />
 
@@ -1271,14 +1421,47 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </div>
             )}
 
+            {attachmentNotice && (
+              <div
+                role="status"
+                className="mb-2 flex items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-[12px]"
+                style={{
+                  backgroundColor: 'var(--status-warn-bg)',
+                  borderColor: 'var(--border-card)',
+                  color: 'var(--status-warn)',
+                }}
+              >
+                <span className="min-w-0 flex-1 truncate font-medium">{attachmentNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setAttachmentNotice(null)}
+                  aria-label="Dismiss attachment notice"
+                  className="shrink-0 rounded border-0 bg-transparent p-0.5 opacity-80 hover:opacity-100"
+                  style={{ color: 'inherit' }}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            )}
+
             <label className="block">
               <span className="sr-only">Message {activeDisplayLabel}</span>
               <textarea
                 ref={textareaRef}
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
+                enterKeyHint={isMobileTouch ? 'enter' : 'send'}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
+                  const submit = shouldSubmitOnEnterKey({
+                    key: e.key,
+                    shiftKey: e.shiftKey,
+                    ctrlKey: e.ctrlKey,
+                    metaKey: e.metaKey,
+                    altKey: e.altKey,
+                    isComposing: e.nativeEvent.isComposing,
+                    isMobileTouchDevice: isMobileTouch,
+                  });
+                  if (submit) {
                     e.preventDefault();
                     handleSubmit();
                   } else if (e.key === 'Escape') {
@@ -1297,7 +1480,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <div className="flex min-w-0 items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setPlusMenuOpen((v) => !v)}
+                  onClick={() => {
+                    if (menuCloseTimerRef.current !== null) {
+                      window.clearTimeout(menuCloseTimerRef.current);
+                      menuCloseTimerRef.current = null;
+                    }
+                    setPlusMenuOpen((v) => !v);
+                  }}
                   aria-expanded={plusMenuOpen}
                   aria-label="More options"
                   title="Photos, camera, web search, and memory"
@@ -2596,101 +2785,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </aside>
       )}
 
-      {/* Camera Capture Modal */}
-      {cameraOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Take photo"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-          onClick={() => setCameraOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="fade-up w-full max-w-md overflow-hidden rounded-2xl border p-4"
-            style={{
-              backgroundColor: 'var(--bg-card-solid)',
-              borderColor: 'var(--border-card)',
-              boxShadow: 'var(--shadow-menu)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            <div className="mb-3 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Camera size={16} style={{ color: 'var(--accent-strong)' }} />
-                <span className="text-[15px] font-bold">Take photo</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCameraOpen(false)}
-                aria-label="Close camera"
-                className="jv-hover jv-focus flex h-8 w-8 items-center justify-center rounded-lg border-0 bg-transparent"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            {cameraError ? (
-              <div
-                className="flex flex-col items-center justify-center rounded-xl border px-4 py-10 text-center"
-                style={{
-                  backgroundColor: 'var(--bg-subtle)',
-                  borderColor: 'var(--border-card)',
-                  color: 'var(--text-secondary)',
-                }}
-              >
-                <Camera size={28} style={{ color: 'var(--text-faint)' }} />
-                <p className="mt-2.5 text-[13px] font-medium">{cameraError}</p>
-              </div>
-            ) : (
-              <div
-                className="overflow-hidden rounded-xl border bg-black"
-                style={{ borderColor: 'var(--border-card)' }}
-              >
-                <video
-                  ref={videoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  className="aspect-[4/3] w-full object-cover"
-                />
-              </div>
-            )}
-
-            <div className="mt-3.5 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setCameraOpen(false);
-                  photoInputRef.current?.click();
-                }}
-                className="jv-hover jv-focus h-9 rounded-xl border px-3.5 text-[13px] font-semibold"
-                style={{
-                  backgroundColor: 'var(--bg-card-solid)',
-                  borderColor: 'var(--border-input)',
-                  color: 'var(--text-secondary)',
-                }}
-              >
-                Choose from device
-              </button>
-              {!cameraError && (
-                <button
-                  type="button"
-                  onClick={handleCaptureCameraFrame}
-                  className="jv-press jv-focus h-9 rounded-xl border-0 px-4 text-[13px] font-bold text-white"
-                  style={{
-                    backgroundColor: profile.accentHex,
-                    boxShadow: 'var(--shadow-cta)',
-                  }}
-                >
-                  Capture photo
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Full-Screen Glass Camera Capture Experience */}
+      <CameraModal
+        open={cameraOpen}
+        accentHex={profile.accentHex}
+        photoInputId={photoInputId}
+        cameraInputId={cameraInputId}
+        attachedCount={attachedImages.length}
+        lastAttachedThumb={attachedImages[attachedImages.length - 1]?.dataUrl}
+        onClose={() => setCameraOpen(false)}
+        onCapture={handleCameraCaptured}
+      />
 
       {/* Shared File / Image Preview Modal */}
       {previewFile && (
