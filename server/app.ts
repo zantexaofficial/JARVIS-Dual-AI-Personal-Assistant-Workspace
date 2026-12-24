@@ -61,22 +61,80 @@ function isToolOrQuotaError(err: unknown): boolean {
 const pairCooldownUntil = new Map<string, number>();
 const toolsDisabledUntil = new Map<string, number>();
 
+// Bounded in-memory cache for repeated TTS requests (reduces Free Tier daily quota burn)
+const TTS_CACHE_MAX = 32;
+const TTS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const ttsAudioCache = new Map<string, { audioBase64: string; voice: string; expiresAt: number }>();
+
+function getCachedTtsAudio(key: string): { audioBase64: string; voice: string } | null {
+  const hit = ttsAudioCache.get(key);
+  if (!hit) return null;
+  if (hit.expiresAt <= Date.now()) {
+    ttsAudioCache.delete(key);
+    return null;
+  }
+  return { audioBase64: hit.audioBase64, voice: hit.voice };
+}
+
+function setCachedTtsAudio(key: string, audioBase64: string, voice: string): void {
+  if (ttsAudioCache.size >= TTS_CACHE_MAX) {
+    const oldest = ttsAudioCache.keys().next().value;
+    if (oldest) ttsAudioCache.delete(oldest);
+  }
+  ttsAudioCache.set(key, {
+    audioBase64,
+    voice,
+    expiresAt: Date.now() + TTS_CACHE_TTL_MS,
+  });
+}
+
 function keyFingerprint(key: string): string {
   return `${key.slice(0, 8)}:${key.length}`;
 }
 
+export function isQuotaOrRateLimitError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  const status = (err as { status?: number; statusCode?: number } | null)?.status
+    ?? (err as { statusCode?: number } | null)?.statusCode;
+  return status === 429 || /429|rate\s*limit|too_many_requests|quota|RESOURCE_EXHAUSTED/i.test(raw);
+}
+
+export function parseRetryAfterMs(err: unknown): number | null {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  const match = raw.match(/retry\s+in\s+(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+(?:\.\d+)?)\s*s)?/i);
+  if (!match) return null;
+  const hours = match[1] ? Number(match[1]) : 0;
+  const mins = match[2] ? Number(match[2]) : 0;
+  const secs = match[3] ? Number(match[3]) : 0;
+  const totalMs = (hours * 3600 + mins * 60 + secs) * 1000;
+  if (!Number.isFinite(totalMs) || totalMs <= 0) return null;
+  return Math.min(Math.max(Math.round(totalMs), 60_000), 24 * 60 * 60 * 1000);
+}
+
 function classifyCooldownMs(err: unknown): number {
   const msg = err instanceof Error ? err.message : String(err ?? '');
+  const parsedRetry = parseRetryAfterMs(err);
   if (/free\s*tier|billing|403|PERMISSION_DENIED|per\s*day|requests\s*per\s*day/i.test(msg)) {
-    return 10 * 60 * 1000; // 10 minutes
+    return Math.max(parsedRetry ?? 0, 10 * 60 * 1000); // Honor upstream reset time (min 10 min)
   }
-  if (/429|quota|RESOURCE_EXHAUSTED/i.test(msg)) {
-    return 60 * 1000; // 1 minute
+  if (/429|rate\s*limit|too_many_requests|quota|RESOURCE_EXHAUSTED/i.test(msg)) {
+    return Math.max(parsedRetry ?? 0, 60 * 1000); // At least 1 minute
   }
   if (/503|high\s*demand|UNAVAILABLE/i.test(msg)) {
     return 25 * 1000; // 25 seconds
   }
   return 0;
+}
+
+class TtsQuotaCooldownError extends Error {
+  readonly retryAfterSeconds: number;
+  constructor(retryAfterSeconds: number) {
+    super(
+      'Voice synthesis quota reached across configured API keys. Using device speech until the quota resets.',
+    );
+    this.name = 'TtsQuotaCooldownError';
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
 }
 
 async function runInteractionAttempt(params: {
@@ -177,14 +235,27 @@ export async function createInteractionWithFallback(params: {
     }
   }
   candidates.push(...activeNonTool);
-  // If every pair is in cooldown, still allow one fresh pass so recovered keys aren't blocked
   if (activeNonTool.length === 0) {
+    if (isTts && cooledNonTool.length > 0) {
+      let earliestReset = Infinity;
+      for (const entry of cooledNonTool) {
+        const until = pairCooldownUntil.get(`${keyFingerprint(entry.key)}:${entry.model}`) ?? 0;
+        if (until > now && until < earliestReset) earliestReset = until;
+      }
+      const retryAfterSeconds =
+        Number.isFinite(earliestReset) && earliestReset > now
+          ? Math.max(1, Math.ceil((earliestReset - now) / 1000))
+          : 60;
+      throw new TtsQuotaCooldownError(retryAfterSeconds);
+    }
+    // For non-TTS requests, still allow one fresh pass so recovered keys aren't blocked
     candidates.push(...cooledNonTool);
   }
 
   let lastError: unknown = null;
   let attempts = 0;
-  const maxAttempts = isTts ? 4 : 8;
+  // Allow enough attempts to try both primary and fallback TTS models across up to 4 keys
+  const maxAttempts = isTts ? Math.min(candidates.length, 8) : 8;
   const perAttemptTimeoutMs = isTts ? 20000 : 14000;
   let skipRemainingTools = false;
 
@@ -475,11 +546,14 @@ function buildChatInteractionInput(
   }
 
   const promptText = latestMessage.slice(0, 12000) || 'Please inspect the attached image.';
-  const imageBlocks = validImages.map((img) => ({
-    type: 'image' as const,
-    data: img.data,
-    mime_type: img.mimeType as 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif',
-  }));
+  const supportedImageMimes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+  const imageBlocks = validImages
+    .filter((img) => supportedImageMimes.has((img.mimeType || '').toLowerCase()))
+    .map((img) => ({
+      type: 'image' as const,
+      data: img.data,
+      mime_type: img.mimeType.toLowerCase() as 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif',
+    }));
 
   // Single-turn text: plain string input
   if (cleanTurns.length === 0 && imageBlocks.length === 0) {
@@ -525,7 +599,7 @@ export function extractReadableError(err: unknown): string {
 }
 
 export const app = express();
-app.use(express.json({ limit: '8mb' }));
+app.use(express.json({ limit: '12mb' }));
 
 // Health check (exposes no secrets)
 app.get('/api/health', (_req, res) => {
@@ -824,6 +898,13 @@ app.post('/api/tts', async (req, res) => {
   const assistantId = safeAssistantId(body.assistantId);
   const voice = safeVoiceName(body.voice, assistantId);
   const style = ASSISTANT_PROFILES[assistantId].voiceStyle;
+  const cacheKey = `${assistantId}:${voice}:${cleaned}`;
+
+  const cached = getCachedTtsAudio(cacheKey);
+  if (cached) {
+    res.json({ audioBase64: cached.audioBase64, mimeType: 'audio/wav', voice: cached.voice, cached: true });
+    return;
+  }
 
   try {
     const interaction: any = await createInteractionWithFallback({
@@ -849,10 +930,40 @@ app.post('/api/tts', async (req, res) => {
       return;
     }
 
+    setCachedTtsAudio(cacheKey, audio.data, voice);
     res.json({ audioBase64: audio.data, mimeType: 'audio/wav', voice });
   } catch (err) {
+    if (err instanceof TtsQuotaCooldownError) {
+      res.json({
+        audioBase64: null,
+        mimeType: null,
+        voice,
+        fallback: 'browser',
+        quotaExhausted: true,
+        retryAfterSeconds: err.retryAfterSeconds,
+        error: err.message,
+      });
+      return;
+    }
+    if (isQuotaOrRateLimitError(err)) {
+      const retryMs = parseRetryAfterMs(err) ?? 60_000;
+      const retryAfterSeconds = Math.max(1, Math.ceil(retryMs / 1000));
+      console.warn(
+        `[api/tts] All Gemini TTS keys/models are rate-limited; falling back to device speech (retry in ~${retryAfterSeconds}s).`,
+      );
+      res.json({
+        audioBase64: null,
+        mimeType: null,
+        voice,
+        fallback: 'browser',
+        quotaExhausted: true,
+        retryAfterSeconds,
+        error: extractReadableError(err),
+      });
+      return;
+    }
     const errorText = extractReadableError(err);
-    console.error('[api/tts] error:', err);
+    console.error('[api/tts] error:', errorText);
     res.status(502).json({ error: errorText });
   }
 });

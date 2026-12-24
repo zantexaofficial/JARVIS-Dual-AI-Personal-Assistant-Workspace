@@ -1164,6 +1164,113 @@ test('camera helpers cycle flash modes, switch front/back cameras, and compute c
   assert.deepEqual(computeCameraCropRect(1000, 1000, 8), { sx: 375, sy: 375, sw: 250, sh: 250 });
 });
 
+test('fileTypes classifies all common file types, formats sizes, splits legacy attachments, and builds AI prompts', async () => {
+  const {
+    classifyFileAttachment,
+    formatFileSize,
+    isTextReadableFile,
+    splitLegacyAttachmentText,
+    buildModelPromptWithAttachments,
+    buildCompactHistoryContent,
+  } = await import('../fileTypes.ts');
+
+  const cases = [
+    ['landing.html', '', 'html', 'html', 'HTML Document'],
+    ['report.pdf', 'application/pdf', 'pdf', 'pdf', 'PDF Document'],
+    ['App.tsx', '', 'code', 'code', 'React TSX'],
+    ['config.json', 'application/json', 'data', 'code', 'JSON Data'],
+    ['proposal.docx', '', 'document', 'none', 'Word Document'],
+    ['budget.xlsx', '', 'spreadsheet', 'none', 'Spreadsheet'],
+    ['metrics.csv', 'text/csv', 'spreadsheet', 'code', 'CSV Sheet'],
+    ['deck.pptx', '', 'presentation', 'none', 'Presentation'],
+    ['assets.zip', 'application/zip', 'archive', 'none', 'Archive'],
+    ['voice.mp3', 'audio/mpeg', 'audio', 'audio', 'Audio File'],
+    ['clip.mp4', 'video/mp4', 'video', 'video', 'Video File'],
+    ['photo.png', 'image/png', 'image', 'image', 'Image'],
+    ['notes.txt', 'text/plain', 'text', 'code', 'Text Document'],
+    ['mystery.xyz', '', 'generic', 'none', 'File'],
+  ] as const;
+
+  for (const [name, mime, category, previewKind, typeLabel] of cases) {
+    const meta = classifyFileAttachment(name, mime);
+    assert.equal(meta.category, category, `${name} category`);
+    assert.equal(meta.previewKind, previewKind, `${name} previewKind`);
+    assert.equal(meta.typeLabel, typeLabel, `${name} typeLabel`);
+    assert.match(meta.accentHex, /^#[0-9A-Fa-f]{6}$/, `${name} accentHex`);
+  }
+
+  assert.equal(formatFileSize(0), '0 B');
+  assert.equal(formatFileSize(820), '820 B');
+  assert.equal(formatFileSize(1536), '1.5 KB');
+  assert.equal(formatFileSize(24576), '24 KB');
+  assert.equal(formatFileSize(1_572_864), '1.5 MB');
+  assert.equal(formatFileSize(undefined), '');
+
+  assert.equal(isTextReadableFile('index.html', ''), true);
+  assert.equal(isTextReadableFile('data.json', ''), true);
+  assert.equal(isTextReadableFile('script.py', ''), true);
+  assert.equal(isTextReadableFile('archive.zip', 'application/zip'), false);
+  assert.equal(isTextReadableFile('report.pdf', 'application/pdf'), false);
+
+  const legacy = splitLegacyAttachmentText(
+    'Please review this page\n\n[Attached file: index.html]\n```html\n<h1>Hello</h1>\n```',
+  );
+  assert.equal(legacy.text, 'Please review this page');
+  assert.deepEqual(legacy.legacyFile, { name: 'index.html', textContent: '<h1>Hello</h1>\n' });
+
+  const plain = splitLegacyAttachmentText('Just a normal message');
+  assert.equal(plain.text, 'Just a normal message');
+  assert.equal(plain.legacyFile, null);
+
+  const enriched = buildModelPromptWithAttachments('Fix the header color', [
+    {
+      id: 'f1',
+      kind: 'file',
+      name: 'index.html',
+      mimeType: 'text/html',
+      sizeBytes: 1200,
+      textContent: '<h1>Hi</h1>',
+    },
+    {
+      id: 'f2',
+      kind: 'file',
+      name: 'invoice.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 51200,
+    },
+  ]);
+  assert.match(enriched, /^Fix the header color/);
+  assert.match(enriched, /\[Attached file: index\.html \(HTML Document, 1\.2 KB\)\]/);
+  assert.match(enriched, /<h1>Hi<\/h1>/);
+  assert.match(enriched, /\[Attached binary file: invoice\.pdf \(PDF Document, 50 KB\)/);
+
+  assert.match(
+    buildModelPromptWithAttachments('', [
+      { id: 'img1', kind: 'image', name: 'snap.jpg', mimeType: 'image/jpeg' },
+    ]),
+    /attached image/i,
+  );
+  assert.match(
+    buildModelPromptWithAttachments('', [
+      { id: 'f3', kind: 'file', name: 'notes.md', mimeType: 'text/markdown', textContent: '# Todo' },
+    ]),
+    /Please inspect the attached file \(notes\.md\)/,
+  );
+
+  assert.equal(
+    buildCompactHistoryContent('', [
+      { id: 'f4', kind: 'file', name: 'spec.pdf', mimeType: 'application/pdf' },
+    ]),
+    '[Attached file: spec.pdf]',
+  );
+  assert.equal(
+    buildCompactHistoryContent('Check this', [
+      { id: 'f5', kind: 'file', name: 'app.ts', mimeType: 'text/typescript' },
+    ]),
+    'Check this\n[Attached file: app.ts]',
+  );
+});
+
 
 
 

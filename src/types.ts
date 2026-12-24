@@ -19,6 +19,7 @@ export interface ChatAttachment {
   kind: 'image' | 'file';
   name: string;
   mimeType: string;
+  sizeBytes?: number;
   dataUrl?: string;
   textContent?: string;
 }

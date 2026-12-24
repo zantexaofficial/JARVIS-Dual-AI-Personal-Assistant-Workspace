@@ -826,9 +826,22 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
             body: JSON.stringify({ text: fullReply, assistantId: curAssistant, voice }),
           });
           if (ttsResp.ok) {
-            const ttsData = (await ttsResp.json()) as { audioBase64?: string };
+            const ttsData = (await ttsResp.json()) as { audioBase64?: string | null; fallback?: string };
             if (ttsData.audioBase64) {
               await playEncodedTtsAudio(ttsData.audioBase64);
+              return;
+            }
+            if (ttsData.fallback === 'browser' && 'speechSynthesis' in window) {
+              window.speechSynthesis.cancel();
+              const utter = new SpeechSynthesisUtterance(
+                fullReply.replace(/```[\s\S]*?```/g, ' ').replace(/[#*_`>]/g, '').slice(0, 1200),
+              );
+              utter.volume = settings.voice.volume;
+              utter.rate = settings.voice.speechSpeed;
+              utter.onstart = () => setMode('speaking');
+              utter.onend = () => setMode('listening');
+              utter.onerror = () => setMode('listening');
+              window.speechSynthesis.speak(utter);
               return;
             }
           }

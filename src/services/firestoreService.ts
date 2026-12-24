@@ -61,14 +61,17 @@ function sanitizeAttachmentsForFirestore(
   attachments: ChatAttachment[] | undefined,
 ): ChatAttachment[] | undefined {
   if (!attachments || attachments.length === 0) return undefined;
-  return attachments.slice(0, 4).map((att) => {
+  return attachments.slice(0, 10).map((att) => {
     const clean: ChatAttachment = {
       id: String(att.id || '').slice(0, 80),
       kind: att.kind === 'image' ? 'image' : 'file',
       name: String(att.name || 'file').slice(0, 120),
       mimeType: String(att.mimeType || 'application/octet-stream').slice(0, 80),
     };
-    // Avoid persisting huge base64 image dataUrls to keep conversation docs compact (< 1MB)
+    if (typeof att.sizeBytes === 'number' && Number.isFinite(att.sizeBytes) && att.sizeBytes >= 0) {
+      clean.sizeBytes = Math.round(att.sizeBytes);
+    }
+    // Avoid persisting huge base64 image/binary dataUrls to keep conversation docs compact (< 1MB)
     if (typeof att.textContent === 'string' && att.textContent.length > 0) {
       clean.textContent = att.textContent.slice(0, 8000);
     }

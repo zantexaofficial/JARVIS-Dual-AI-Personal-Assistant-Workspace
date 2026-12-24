@@ -22,6 +22,7 @@ export interface SharedFileEntry {
   kind: 'image' | 'file';
   name: string;
   mimeType: string;
+  sizeBytes?: number;
   dataUrl?: string;
   textContent?: string;
   conversationId: string;
@@ -129,6 +130,7 @@ export function collectSharedFilesAcrossChats(conversations: Conversation[]): Sh
           kind: att.kind,
           name: att.name,
           mimeType: att.mimeType,
+          sizeBytes: att.sizeBytes,
           dataUrl: att.dataUrl,
           textContent: att.textContent,
           conversationId: conv.id,
@@ -367,12 +369,18 @@ export function mergeExtractedMemories(
   return additions.length > 0 ? [...additions, ...existing].slice(0, 60) : existing;
 }
 
-export function buildAttachedFileAttachment(name: string, content: string): ChatAttachment {
+export function buildAttachedFileAttachment(
+  name: string,
+  content: string,
+  options?: { mimeType?: string; sizeBytes?: number; dataUrl?: string },
+): ChatAttachment {
   return {
     id: `file_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     kind: 'file',
     name,
-    mimeType: 'text/plain',
-    textContent: content.slice(0, 12000),
+    mimeType: options?.mimeType || 'text/plain',
+    ...(typeof options?.sizeBytes === 'number' ? { sizeBytes: options.sizeBytes } : {}),
+    ...(options?.dataUrl ? { dataUrl: options.dataUrl } : {}),
+    ...(content ? { textContent: content.slice(0, 12000) } : {}),
   };
 }

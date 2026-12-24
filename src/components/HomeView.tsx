@@ -13,7 +13,6 @@ import {
   Copy,
   Download,
   Eye,
-  FileText,
   Folder,
   Globe,
   Image as ImageIcon,
@@ -59,11 +58,9 @@ import {
   computeAiSkillUsage,
   computeWorkspaceStats,
   resolveLinkedProject,
-  type SharedFileEntry,
 } from '../utils/workspaceIntelligence.ts';
 import {
   buildImageAttachmentFromDataUrl,
-  CHAT_FILE_ACCEPT,
   detectMobileTouchComposer,
   extractPastedImagesFromDataTransfer,
   inferImageMimeType,
@@ -72,11 +69,27 @@ import {
   MAX_CHAT_IMAGES,
   MAX_IMAGE_FILE_BYTES,
   MAX_RAW_IMAGE_FALLBACK_BYTES,
-  MAX_TEXT_FILE_BYTES,
   shouldSubmitOnEnterKey,
 } from '../utils/composer.ts';
+import {
+  classifyFileAttachment,
+  formatFileSize,
+  isTextReadableFile,
+  MAX_CHAT_FILES,
+  MAX_GENERIC_FILE_BYTES,
+  MAX_INLINE_DATAURL_BYTES,
+  splitLegacyAttachmentText,
+} from '../utils/fileTypes.ts';
 import { AuraOrb } from './AuraOrb.tsx';
 import { CameraModal } from './CameraModal.tsx';
+import {
+  ChatFileCard,
+  ChatImageTile,
+  ComposerFileCard,
+  FilePreviewModal,
+  FileTypeBadge,
+  type PreviewModalTarget,
+} from './FileAttachmentCard.tsx';
 import { MarkdownRenderer } from './MarkdownRenderer.tsx';
 import { ConfirmModal } from './ConfirmModal.tsx';
 
@@ -156,12 +169,15 @@ const PROMPT_ITEMS: Array<{
   },
 ];
 
-function splitUserAttachment(content: string): { text: string; fileName: string | null } {
-  const match = content.match(/\n\n\[Attached file:\s*([^\]]+)\]\n```[\s\S]*```$/);
-  if (!match) return { text: content, fileName: null };
+function attachmentToPreview(att: ChatAttachment, subtitle?: string): PreviewModalTarget {
   return {
-    text: content.slice(0, match.index).trim(),
-    fileName: match[1].trim(),
+    name: att.name,
+    kind: att.kind,
+    mimeType: att.mimeType,
+    sizeBytes: att.sizeBytes,
+    dataUrl: att.dataUrl,
+    textContent: att.textContent,
+    subtitle,
   };
 }
 
@@ -185,8 +201,9 @@ async function compressImageFile(file: File, maxDim = 1024): Promise<ChatAttachm
       img.onerror = () => resolve(null);
       img.onload = () => {
         try {
-          const naturalW = img.naturalWidth || img.width || 1;
-          const naturalH = img.naturalHeight || img.height || 1;
+          const naturalW = img.naturalWidth || img.width || 0;
+          const naturalH = img.naturalHeight || img.height || 0;
+          if (!naturalW || !naturalH) return resolve(null);
           const scale = Math.min(1, maxDim / Math.max(naturalW, naturalH));
           const w = Math.max(1, Math.round(naturalW * scale));
           const h = Math.max(1, Math.round(naturalH * scale));
@@ -195,6 +212,9 @@ async function compressImageFile(file: File, maxDim = 1024): Promise<ChatAttachm
           canvas.height = h;
           const ctx = canvas.getContext('2d');
           if (!ctx) return resolve(null);
+          // Fill white background so transparent PNG/WebP/SVG images never turn black in JPEG
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, w, h);
           ctx.drawImage(img, 0, 0, w, h);
           const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
           if (!dataUrl || !dataUrl.startsWith('data:image/')) return resolve(null);
@@ -203,6 +223,7 @@ async function compressImageFile(file: File, maxDim = 1024): Promise<ChatAttachm
             kind: 'image',
             name: safeName,
             mimeType: 'image/jpeg',
+            sizeBytes: file.size || Math.round((dataUrl.length * 3) / 4),
             dataUrl,
           });
         } catch {
@@ -249,8 +270,9 @@ async function compressDataUrlImage(
     img.onerror = () => resolve(buildImageAttachmentFromDataUrl(rawDataUrl, name));
     img.onload = () => {
       try {
-        const naturalW = img.naturalWidth || img.width || 1;
-        const naturalH = img.naturalHeight || img.height || 1;
+        const naturalW = img.naturalWidth || img.width || 0;
+        const naturalH = img.naturalHeight || img.height || 0;
+        if (!naturalW || !naturalH) return resolve(buildImageAttachmentFromDataUrl(rawDataUrl, name));
         const scale = Math.min(1, maxDim / Math.max(naturalW, naturalH));
         const w = Math.max(1, Math.round(naturalW * scale));
         const h = Math.max(1, Math.round(naturalH * scale));
@@ -259,9 +281,17 @@ async function compressDataUrlImage(
         canvas.height = h;
         const ctx = canvas.getContext('2d');
         if (!ctx) return resolve(buildImageAttachmentFromDataUrl(rawDataUrl, name));
+        // Prevent transparent pixels from turning black when converting to JPEG
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, w, h);
         ctx.drawImage(img, 0, 0, w, h);
         const compressedUrl = canvas.toDataURL('image/jpeg', 0.82);
-        resolve(buildImageAttachmentFromDataUrl(compressedUrl, name, 'image/jpeg'));
+        const built = buildImageAttachmentFromDataUrl(compressedUrl, name, 'image/jpeg');
+        resolve(
+          built
+            ? { ...built, sizeBytes: Math.round((compressedUrl.length * 3) / 4) }
+            : null,
+        );
       } catch {
         resolve(buildImageAttachmentFromDataUrl(rawDataUrl, name));
       }
@@ -383,7 +413,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [draft, setDraft] = useState('');
   const [composerFocused, setComposerFocused] = useState(false);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
-  const [attachedFile, setAttachedFile] = useState<{ name: string; content: string } | null>(null);
+  const [attachedFiles, setAttachedFiles] = useState<ChatAttachment[]>([]);
   const [attachedImages, setAttachedImages] = useState<ChatAttachment[]>([]);
   const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
   const [isMobileTouch, setIsMobileTouch] = useState<boolean>(() => detectMobileTouchComposer());
@@ -394,7 +424,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [editingReminderKey, setEditingReminderKey] = useState<string | null>(null);
   const [newMemoryText, setNewMemoryText] = useState('');
   const [newMemoryCategory, setNewMemoryCategory] = useState<MemoryItem['category']>('fact');
-  const [previewFile, setPreviewFile] = useState<SharedFileEntry | null>(null);
+  const [previewFile, setPreviewFile] = useState<PreviewModalTarget | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [dictating, setDictating] = useState(false);
@@ -432,7 +462,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       : `Ask anything, or hand ${activeDisplayName} a task and watch it work.`;
   const hasMessages = (activeConv?.messages.length ?? 0) > 0;
   const hasDraft = draft.trim().length > 0;
-  const hasReady = hasDraft || attachedImages.length > 0 || attachedFile !== null;
+  const hasReady = hasDraft || attachedImages.length > 0 || attachedFiles.length > 0;
   const inputActive = composerFocused || hasDraft || dictating || plusMenuOpen;
 
   useEffect(() => {
@@ -544,18 +574,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const handleSubmit = (overrideText?: string, via: 'typed' | 'voice' = 'typed') => {
     const base = (overrideText ?? draft).trim();
     const imagesToSend = overrideText ? [] : attachedImages;
-    const fileToSend = overrideText ? null : attachedFile;
-    if ((!base && imagesToSend.length === 0 && !fileToSend) || isStreaming) return;
-    const outgoingAttachments = fileToSend
-      ? [...imagesToSend, buildAttachedFileAttachment(fileToSend.name, fileToSend.content)]
-      : imagesToSend;
-    const fullText = fileToSend
-      ? `${base || `Please inspect ${fileToSend.name}.`}\n\n[Attached file: ${fileToSend.name}]\n\`\`\`\n${fileToSend.content.slice(0, 8000)}\n\`\`\``
-      : base;
-    onSendMessage(fullText, via, outgoingAttachments);
+    const filesToSend = overrideText ? [] : attachedFiles;
+    if ((!base && imagesToSend.length === 0 && filesToSend.length === 0) || isStreaming) return;
+    const outgoingAttachments = [...imagesToSend, ...filesToSend];
+    // Keep visible user message text strictly separate from attached files (ChatGPT-style)
+    onSendMessage(base, via, outgoingAttachments.length > 0 ? outgoingAttachments : undefined);
     if (!overrideText) {
       setDraft('');
-      setAttachedFile(null);
+      setAttachedFiles([]);
       setAttachedImages([]);
       setPlusMenuOpen(false);
       if (textareaRef.current) {
@@ -613,35 +639,88 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const handleFileAttach = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const input = e.target;
-    const file = input.files?.[0];
+    const incoming = Array.from(input.files ?? []);
     closePlusMenuNow();
-    if (!file) return;
+    if (incoming.length === 0) return;
+
     try {
-      // On mobile file pickers, users often select photos via "Attach file"
-      if (isImageFileLike({ name: file.name, type: file.type })) {
-        await processImageFiles([file]);
+      const imageBatch: File[] = [];
+      const docBatch: File[] = [];
+      for (const file of incoming) {
+        if (isImageFileLike({ name: file.name, type: file.type })) {
+          imageBatch.push(file);
+        } else {
+          docBatch.push(file);
+        }
+      }
+
+      if (imageBatch.length > 0) {
+        await processImageFiles(imageBatch);
+      }
+
+      if (docBatch.length === 0) return;
+
+      const availableSlots = Math.max(0, MAX_CHAT_FILES - attachedFiles.length);
+      if (availableSlots === 0) {
+        showAttachmentNotice(`Up to ${MAX_CHAT_FILES} files can be attached at once.`);
         return;
       }
-      if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
-        showAttachmentNotice('PDF text isn’t supported yet — share a screenshot or text/code file.');
-        return;
+
+      const toProcess = docBatch.slice(0, availableSlots);
+      const added: ChatAttachment[] = [];
+      let skippedLarge = false;
+
+      for (const file of toProcess) {
+        if (file.size > MAX_GENERIC_FILE_BYTES) {
+          skippedLarge = true;
+          continue;
+        }
+        const meta = classifyFileAttachment(file.name, file.type);
+        const safeMime = file.type || (meta.category === 'html' ? 'text/html' : meta.category === 'pdf' ? 'application/pdf' : 'application/octet-stream');
+
+        let textContent = '';
+        if (meta.isTextReadable || isTextReadableFile(file.name, file.type)) {
+          const readText = await new Promise<string | null>((resolve) => {
+            const reader = new FileReader();
+            reader.onerror = () => resolve(null);
+            reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+            reader.readAsText(file);
+          });
+          if (readText !== null && !isLikelyBinaryText(readText)) {
+            textContent = readText;
+          }
+        }
+
+        let dataUrl: string | undefined;
+        if (
+          !textContent &&
+          file.size <= MAX_INLINE_DATAURL_BYTES &&
+          (meta.previewKind === 'pdf' || meta.previewKind === 'audio' || meta.previewKind === 'video')
+        ) {
+          const readUrl = await readFileAsDataUrl(file);
+          if (readUrl) dataUrl = readUrl;
+        }
+
+        added.push(
+          buildAttachedFileAttachment(file.name || 'file', textContent, {
+            mimeType: safeMime,
+            sizeBytes: file.size,
+            dataUrl,
+          }),
+        );
       }
-      if (file.size > MAX_TEXT_FILE_BYTES) {
-        showAttachmentNotice('File is too large. Please attach a text or code file under 2 MB.');
-        return;
+
+      if (added.length > 0) {
+        setAttachmentNotice(null);
+        setAttachedFiles((prev) => [...prev, ...added].slice(0, MAX_CHAT_FILES));
+        if (docBatch.length > availableSlots) {
+          showAttachmentNotice(`Added first ${availableSlots} file(s) (max ${MAX_CHAT_FILES}).`);
+        } else if (skippedLarge) {
+          showAttachmentNotice('Some files exceeded 10 MB and were skipped.');
+        }
+      } else if (skippedLarge) {
+        showAttachmentNotice('File is too large. Please attach files under 10 MB.');
       }
-      const text = await new Promise<string | null>((resolve) => {
-        const reader = new FileReader();
-        reader.onerror = () => resolve(null);
-        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
-        reader.readAsText(file);
-      });
-      if (text === null || isLikelyBinaryText(text)) {
-        showAttachmentNotice('Unsupported binary file. Share an image or plain text/code file.');
-        return;
-      }
-      setAttachmentNotice(null);
-      setAttachedFile({ name: file.name, content: text });
     } finally {
       input.value = '';
     }
@@ -653,6 +732,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
     closePlusMenuNow();
     try {
       if (files.length === 0) return;
+      setCameraOpen(false);
       await processImageFiles(files);
     } finally {
       input.value = '';
@@ -904,55 +984,78 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         .reduce((a, b) => Math.max(a, b), -1);
 
                   if (isUser) {
-                    const parsed = splitUserAttachment(msg.content);
-                    const msgImages = (msg.attachments ?? []).filter(
-                      (a) => a.kind === 'image' && a.dataUrl,
-                    );
+                    const parsed = splitLegacyAttachmentText(msg.content || '');
+                    const allAtts = msg.attachments ?? [];
+                    const msgImages = allAtts.filter((a) => a.kind === 'image');
+                    const msgFiles = allAtts.filter((a) => a.kind === 'file');
+                    if (
+                      parsed.legacyFile &&
+                      !msgFiles.some((f) => f.name.trim() === parsed.legacyFile!.name.trim())
+                    ) {
+                      msgFiles.push({
+                        id: `legacy_${msg.id}`,
+                        kind: 'file',
+                        name: parsed.legacyFile.name,
+                        mimeType: classifyFileAttachment(parsed.legacyFile.name).category === 'html' ? 'text/html' : 'text/plain',
+                        textContent: parsed.legacyFile.textContent,
+                      });
+                    }
+                    const displayText = parsed.text.trim();
                     return (
-                      <div key={msg.id} className="fade-up flex justify-end">
-                        <div
-                          className="max-w-[84%] rounded-[20px] rounded-br-md border px-4 py-2.5 sm:max-w-[74%]"
-                          style={{
-                            backgroundColor: 'var(--bg-active)',
-                            borderColor: 'var(--border-card)',
-                            color: 'var(--text-primary)',
-                            boxShadow: 'var(--shadow-bubble)',
-                          }}
-                        >
-                          {msgImages.length > 0 && (
-                            <div className="mb-2 flex flex-wrap gap-2">
-                              {msgImages.map((img) => (
-                                <img
-                                  key={img.id}
-                                  src={img.dataUrl}
-                                  alt={img.name}
-                                  className="h-24 w-24 rounded-xl border object-cover"
-                                  style={{
-                                    borderColor: 'var(--border-card)',
-                                    boxShadow: 'var(--shadow-card)',
-                                  }}
-                                />
-                              ))}
-                            </div>
-                          )}
-                          {parsed.fileName && (
-                            <div
-                              className="mb-1.5 inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[12px] font-medium"
-                              style={{
-                                backgroundColor: 'var(--bg-card-solid)',
-                                color: 'var(--text-secondary)',
-                              }}
-                            >
-                              <FileText size={12} />
-                              <span className="max-w-[200px] truncate">{parsed.fileName}</span>
-                            </div>
-                          )}
-                          {parsed.text && (
-                            <p className="whitespace-pre-wrap text-[15px] leading-[1.58] font-normal">
-                              {parsed.text}
+                      <div key={msg.id} className="fade-up flex flex-col items-end gap-2">
+                        {/* Images shown cleanly outside & above the text bubble (ChatGPT-style) */}
+                        {msgImages.length > 0 && (
+                          <div
+                            className={
+                              msgImages.length === 1
+                                ? 'flex w-full max-w-[84%] justify-end sm:max-w-[74%]'
+                                : 'grid max-w-[288px] grid-cols-2 gap-1.5'
+                            }
+                          >
+                            {msgImages.map((img) => (
+                              <ChatImageTile
+                                key={img.id}
+                                image={img}
+                                single={msgImages.length === 1}
+                                onPreview={() =>
+                                  setPreviewFile(attachmentToPreview(img, activeConv.title))
+                                }
+                              />
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Attached files shown cleanly outside & above the text bubble */}
+                        {msgFiles.length > 0 && (
+                          <div className="flex w-full max-w-[84%] flex-col items-end gap-1.5 sm:max-w-[74%]">
+                            {msgFiles.map((file) => (
+                              <ChatFileCard
+                                key={file.id}
+                                file={file}
+                                onPreview={() =>
+                                  setPreviewFile(attachmentToPreview(file, activeConv.title))
+                                }
+                              />
+                            ))}
+                          </div>
+                        )}
+
+                        {/* User prompt text sits in its own clean bubble */}
+                        {displayText && (
+                          <div
+                            className="max-w-[84%] rounded-[20px] rounded-br-md border px-4 py-2.5 sm:max-w-[74%]"
+                            style={{
+                              backgroundColor: 'var(--bg-active)',
+                              borderColor: 'var(--border-card)',
+                              color: 'var(--text-primary)',
+                              boxShadow: 'var(--shadow-bubble)',
+                            }}
+                          >
+                            <p className="m-0 whitespace-pre-wrap text-[15px] leading-[1.58] font-normal">
+                              {displayText}
                             </p>
-                          )}
-                        </div>
+                          </div>
+                        )}
                       </div>
                     );
                   }
@@ -1202,7 +1305,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               id={fileInputId}
               ref={fileInputRef}
               type="file"
-              accept={CHAT_FILE_ACCEPT}
+              multiple
               onChange={handleFileAttach}
               className="sr-only"
               tabIndex={-1}
@@ -1279,7 +1382,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   <span className="min-w-0 flex-1">
                     <span className="block text-[13px] font-semibold">Attach file</span>
                     <span className="block text-[11.5px]" style={{ color: 'var(--text-faint)' }}>
-                      Text, code, or image
+                      PDF, HTML, code, docs, ZIP, or media
                     </span>
                   </span>
                 </label>
@@ -1364,20 +1467,27 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </div>
             )}
 
-            {/* Attachment previews (Photos + File) */}
-            {(attachedImages.length > 0 || attachedFile) && (
+            {/* Attachment previews (Photos + Files) */}
+            {(attachedImages.length > 0 || attachedFiles.length > 0) && (
               <div className="mb-2.5 flex flex-wrap items-center gap-2">
                 {attachedImages.map((img) => (
                   <div key={img.id} className="group relative">
-                    <img
-                      src={img.dataUrl}
-                      alt={img.name}
-                      className="h-14 w-14 rounded-xl border object-cover"
+                    <button
+                      type="button"
+                      onClick={() => setPreviewFile(attachmentToPreview(img, 'Ready to send'))}
+                      aria-label={`Preview ${img.name}`}
+                      className="jv-focus block overflow-hidden rounded-xl border bg-[var(--bg-subtle)] p-0"
                       style={{
                         borderColor: 'var(--border-card)',
                         boxShadow: 'var(--shadow-card)',
                       }}
-                    />
+                    >
+                      <img
+                        src={img.dataUrl}
+                        alt={img.name}
+                        className="h-14 w-14 bg-white object-cover"
+                      />
+                    </button>
                     <button
                       type="button"
                       onClick={() =>
@@ -1395,29 +1505,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   </div>
                 ))}
 
-                {attachedFile && (
-                  <div
-                    className="inline-flex items-center gap-2 rounded-xl border px-2.5 py-1.5 text-[12px] font-medium"
-                    style={{
-                      backgroundColor: 'var(--bg-subtle)',
-                      borderColor: 'var(--border-card)',
-                      color: 'var(--text-secondary)',
-                      boxShadow: 'var(--shadow-bubble)',
-                    }}
-                  >
-                    <FileText size={13} />
-                    <span className="max-w-[200px] truncate">{attachedFile.name}</span>
-                    <button
-                      type="button"
-                      onClick={() => setAttachedFile(null)}
-                      aria-label="Remove attachment"
-                      className="rounded border-0 bg-transparent p-0.5 opacity-75 hover:opacity-100"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                )}
+                {attachedFiles.map((file) => (
+                  <ComposerFileCard
+                    key={file.id}
+                    file={file}
+                    onPreview={() => setPreviewFile(attachmentToPreview(file, 'Ready to send'))}
+                    onRemove={() =>
+                      setAttachedFiles((prev) => prev.filter((item) => item.id !== file.id))
+                    }
+                  />
+                ))}
               </div>
             )}
 
@@ -2405,7 +2502,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               {/* FILES TAB: Staged + Cross-Chat Shared Files */}
               {rightTab === 'files' && (
                 <div className="fade-up space-y-4">
-                  {(attachedFile || attachedImages.length > 0) && (
+                  {(attachedFiles.length > 0 || attachedImages.length > 0) && (
                     <div>
                       <div
                         className="mb-2 text-[11.5px] font-semibold"
@@ -2426,7 +2523,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             <img
                               src={img.dataUrl}
                               alt={img.name}
-                              className="h-10 w-10 shrink-0 rounded-lg object-cover"
+                              className="h-10 w-10 shrink-0 rounded-lg bg-white object-cover"
                             />
                             <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">
                               {img.name}
@@ -2439,26 +2536,27 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             </span>
                           </div>
                         ))}
-                        {attachedFile && (
+                        {attachedFiles.map((file) => (
                           <div
-                            className="flex items-center gap-2.5 rounded-xl border p-2.5"
+                            key={file.id}
+                            className="flex items-center gap-2.5 rounded-xl border p-2"
                             style={{
                               backgroundColor: 'var(--bg-card-solid)',
                               borderColor: 'var(--border-card)',
                             }}
                           >
-                            <FileText size={15} style={{ color: profile.accentStrongHex }} />
+                            <FileTypeBadge name={file.name} mimeType={file.mimeType} size="sm" />
                             <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">
-                              {attachedFile.name}
+                              {file.name}
                             </span>
                             <span
                               className="text-[11px] font-medium"
                               style={{ color: profile.accentStrongHex }}
                             >
-                              Staged
+                              {formatFileSize(file.sizeBytes) || 'Staged'}
                             </span>
                           </div>
-                        )}
+                        ))}
                       </div>
                     </div>
                   )}
@@ -2486,7 +2584,18 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             key={`${item.conversationId}:${item.id}`}
                             type="button"
                             tabIndex={rightOpen ? 0 : -1}
-                            onClick={() => setPreviewFile(item)}
+                            onClick={() =>
+                              setPreviewFile({
+                                name: item.name,
+                                kind: item.kind,
+                                mimeType: item.mimeType,
+                                sizeBytes: item.sizeBytes,
+                                dataUrl: item.dataUrl,
+                                textContent: item.textContent,
+                                subtitle: item.conversationTitle,
+                                conversationId: item.conversationId,
+                              })
+                            }
                             className="jv-hover jv-focus flex w-full items-center gap-2.5 rounded-xl border p-2.5 text-left transition-colors"
                             style={{
                               backgroundColor: 'var(--bg-card-solid)',
@@ -2499,19 +2608,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                               <img
                                 src={item.dataUrl}
                                 alt={item.name}
-                                className="h-10 w-10 shrink-0 rounded-lg border object-cover"
+                                className="h-10 w-10 shrink-0 rounded-lg border bg-white object-cover"
                                 style={{ borderColor: 'var(--border-soft)' }}
                               />
                             ) : (
-                              <span
-                                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg"
-                                style={{
-                                  backgroundColor: 'var(--bg-subtle)',
-                                  color: profile.accentStrongHex,
-                                }}
-                              >
-                                <FileText size={16} />
-                              </span>
+                              <FileTypeBadge name={item.name} mimeType={item.mimeType} size="md" />
                             )}
                             <span className="min-w-0 flex-1">
                               <span className="block truncate text-[12.5px] font-semibold">
@@ -2521,8 +2622,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
                                 className="mt-0.5 block truncate text-[11px] font-medium"
                                 style={{ color: 'var(--text-faint)' }}
                               >
-                                {item.conversationTitle} ·{' '}
-                                {new Date(item.timestamp).toLocaleDateString()}
+                                {[
+                                  formatFileSize(item.sizeBytes),
+                                  item.conversationTitle,
+                                  new Date(item.timestamp).toLocaleDateString(),
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
                               </span>
                             </span>
                             <Eye size={14} style={{ color: 'var(--text-faint)' }} />
@@ -2797,92 +2903,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
         onCapture={handleCameraCaptured}
       />
 
-      {/* Shared File / Image Preview Modal */}
-      {previewFile && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Preview ${previewFile.name}`}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-          onClick={() => setPreviewFile(null)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="fade-up flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border p-4"
-            style={{
-              backgroundColor: 'var(--bg-card-solid)',
-              borderColor: 'var(--border-card)',
-              boxShadow: 'var(--shadow-menu)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-[14.5px] font-semibold">{previewFile.name}</div>
-                <div className="truncate text-[11.5px]" style={{ color: 'var(--text-faint)' }}>
-                  Shared in {previewFile.conversationTitle}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPreviewFile(null)}
-                aria-label="Close preview"
-                className="jv-hover jv-focus flex h-8 w-8 items-center justify-center rounded-full border-0 bg-transparent"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <div className="min-h-0 flex-1 overflow-auto rounded-xl border p-2" style={{ borderColor: 'var(--border-soft)' }}>
-              {previewFile.kind === 'image' && previewFile.dataUrl ? (
-                <img
-                  src={previewFile.dataUrl}
-                  alt={previewFile.name}
-                  className="mx-auto max-h-[60vh] rounded-lg object-contain"
-                />
-              ) : (
-                <pre
-                  className="max-h-[55vh] overflow-auto whitespace-pre-wrap p-2 font-mono text-[12.5px] leading-relaxed"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  {previewFile.textContent || 'No text preview available.'}
-                </pre>
-              )}
-            </div>
-
-            <div className="mt-3 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectConversation(previewFile.conversationId);
-                  setPreviewFile(null);
-                }}
-                className="jv-hover jv-focus h-9 rounded-xl border px-3 text-[12.5px] font-semibold"
-                style={{
-                  backgroundColor: 'var(--bg-card-solid)',
-                  borderColor: 'var(--border-input)',
-                  color: 'var(--text-secondary)',
-                }}
-              >
-                Jump to chat
-              </button>
-              {previewFile.textContent && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard?.writeText(previewFile.textContent || '').catch(() => {});
-                  }}
-                  className="jv-press jv-focus h-9 rounded-xl border-0 px-3.5 text-[12.5px] font-semibold text-white"
-                  style={{ backgroundColor: profile.accentHex }}
-                >
-                  Copy contents
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Unified Portal File / Image / HTML / PDF / Media Preview Modal */}
+      <FilePreviewModal
+        file={previewFile}
+        accentHex={profile.accentHex}
+        onClose={() => setPreviewFile(null)}
+        onJumpToChat={onSelectConversation}
+      />
 
       <ConfirmModal
         open={confirmClearConvId !== null}

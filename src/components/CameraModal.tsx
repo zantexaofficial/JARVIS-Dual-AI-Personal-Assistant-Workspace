@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Camera,
   Check,
@@ -70,6 +71,7 @@ export const CameraModal: React.FC<CameraModalProps> = ({
   const [flipSpin, setFlipSpin] = useState(0);
   const [focusRing, setFocusRing] = useState<{ x: number; y: number; key: number } | null>(null);
   const [capturing, setCapturing] = useState(false);
+  const [captureNotice, setCaptureNotice] = useState<string | null>(null);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -224,6 +226,7 @@ export const CameraModal: React.FC<CameraModalProps> = ({
       setScreenFlashActive(false);
       setFlashPulse(false);
       setCapturing(false);
+      setCaptureNotice(null);
     }
     return () => {
       if (focusTimerRef.current !== null) window.clearTimeout(focusTimerRef.current);
@@ -260,7 +263,7 @@ export const CameraModal: React.FC<CameraModalProps> = ({
 
   const captureFrameNow = useCallback((): ChatAttachment | null => {
     const video = videoRef.current;
-    if (!video || !video.videoWidth || !video.videoHeight) return null;
+    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null;
 
     const digitalZoom = hwZoomRange ? 1 : zoom;
     const { sx, sy, sw, sh } = computeCameraCropRect(
@@ -280,6 +283,10 @@ export const CameraModal: React.FC<CameraModalProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
 
+    // Fill white base so any unrendered alpha region never turns pure black in JPEG
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, dw, dh);
+
     if (facing === 'user') {
       ctx.translate(dw, 0);
       ctx.scale(-1, 1);
@@ -294,6 +301,7 @@ export const CameraModal: React.FC<CameraModalProps> = ({
       kind: 'image',
       name: `Camera-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.jpg`,
       mimeType: 'image/jpeg',
+      sizeBytes: Math.round((dataUrl.length * 3) / 4),
       dataUrl,
     };
   }, [facing, zoom, hwZoomRange]);
@@ -324,7 +332,10 @@ export const CameraModal: React.FC<CameraModalProps> = ({
       setFlashPulse(false);
       setCapturing(false);
       if (shot) {
+        setCaptureNotice(null);
         setCaptured(shot);
+      } else {
+        setCaptureNotice('Camera frame wasn’t ready yet — please tap capture again.');
       }
     }, delayMs);
   }, [streamReady, capturing, captured, flashMode, facing, hwTorchSupported, captureFrameNow]);
@@ -354,12 +365,12 @@ export const CameraModal: React.FC<CameraModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, captured, streamReady, onClose, handleShutter, handleAcceptCaptured]);
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
   const isMirrored = facing === 'user';
   const digitalScale = hwZoomRange ? 1 : zoom;
 
-  return (
+  return createPortal(
     <div
       data-testid="camera-modal"
       role="dialog"
@@ -419,7 +430,6 @@ export const CameraModal: React.FC<CameraModalProps> = ({
 
                   <label
                     htmlFor={cameraInputId}
-                    onClick={onClose}
                     className="jv-press flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-white/18 bg-white/10 text-[13.5px] font-semibold text-white backdrop-blur-xl"
                   >
                     <Camera size={15} />
@@ -428,7 +438,6 @@ export const CameraModal: React.FC<CameraModalProps> = ({
 
                   <label
                     htmlFor={photoInputId}
-                    onClick={onClose}
                     className="jv-press flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-full border-0 bg-transparent text-[13px] font-medium text-white/78 hover:text-white"
                   >
                     <ImageIcon size={15} />
@@ -627,6 +636,15 @@ export const CameraModal: React.FC<CameraModalProps> = ({
                 </div>
               ) : (
                 <>
+                  {captureNotice && (
+                    <div
+                      role="status"
+                      className={`pointer-events-auto rounded-full px-3.5 py-1.5 text-[12px] font-medium ${glassPill}`}
+                    >
+                      {captureNotice}
+                    </div>
+                  )}
+
                   {/* Frosted Glass Zoom Selector Pill */}
                   <div
                     role="group"
@@ -657,7 +675,7 @@ export const CameraModal: React.FC<CameraModalProps> = ({
                   <div className="pointer-events-auto flex w-full max-w-[340px] items-center justify-between px-2">
                     <label
                       htmlFor={photoInputId}
-                      onClick={onClose}
+                      data-testid="camera-gallery"
                       aria-label="Choose from gallery"
                       title="Gallery"
                       className={`jv-focus flex h-13 w-13 cursor-pointer items-center justify-center overflow-hidden rounded-full ${glassPill}`}
@@ -711,6 +729,7 @@ export const CameraModal: React.FC<CameraModalProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };

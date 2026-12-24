@@ -84,6 +84,10 @@ import {
   mergeExtractedMemories,
   mergeExtractedTasks,
 } from './utils/workspaceIntelligence.ts';
+import {
+  buildCompactHistoryContent,
+  buildModelPromptWithAttachments,
+} from './utils/fileTypes.ts';
 import { deleteNodeFromProject, upsertFileInProject, createFolderNode } from './utils/projects.ts';
 import {
   ASSISTANT_PROFILES,
@@ -296,17 +300,25 @@ export default function App() {
             }),
           })
             .then((r) => (r.ok ? r.json() : null))
-            .then((data: { audioBase64?: string } | null) => {
-              if (!data?.audioBase64) return;
-              stopAppSound('task_reminder');
-              if (reminderVoiceAudioRef.current) {
-                reminderVoiceAudioRef.current.pause();
+            .then((data: { audioBase64?: string | null; fallback?: string } | null) => {
+              if (data?.audioBase64) {
+                stopAppSound('task_reminder');
+                if (reminderVoiceAudioRef.current) {
+                  reminderVoiceAudioRef.current.pause();
+                }
+                const audio = new Audio(`data:audio/wav;base64,${data.audioBase64}`);
+                audio.volume = storeRef.current.settings.voice.volume;
+                audio.playbackRate = storeRef.current.settings.voice.speechSpeed;
+                reminderVoiceAudioRef.current = audio;
+                audio.play().catch(() => {});
+              } else if (data?.fallback === 'browser' && 'speechSynthesis' in window) {
+                stopAppSound('task_reminder');
+                window.speechSynthesis.cancel();
+                const utter = new SpeechSynthesisUtterance(`Reminder: ${hit.text}`);
+                utter.volume = storeRef.current.settings.voice.volume;
+                utter.rate = storeRef.current.settings.voice.speechSpeed;
+                window.speechSynthesis.speak(utter);
               }
-              const audio = new Audio(`data:audio/wav;base64,${data.audioBase64}`);
-              audio.volume = storeRef.current.settings.voice.volume;
-              audio.playbackRate = storeRef.current.settings.voice.speechSpeed;
-              reminderVoiceAudioRef.current = audio;
-              audio.play().catch(() => {});
             })
             .catch(() => {});
         }, 1200);
@@ -1104,18 +1116,26 @@ export default function App() {
       const snapshot = storeRef.current;
       const targetConv = snapshot.conversations.find((c) => c.id === convId);
       const rawHistory = (targetConv?.messages ?? [])
-        .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim())
+        .filter(
+          (m) =>
+            (m.role === 'user' || m.role === 'assistant') &&
+            (m.content.trim() || (m.attachments?.length ?? 0) > 0),
+        )
         .slice(-18);
       const dedupedHistory =
         rawHistory.length > 0 &&
         rawHistory[rawHistory.length - 1].role === 'user' &&
-        rawHistory[rawHistory.length - 1].content === promptText
+        (rawHistory[rawHistory.length - 1].content === promptText ||
+          buildModelPromptWithAttachments(
+            rawHistory[rawHistory.length - 1].content,
+            rawHistory[rawHistory.length - 1].attachments,
+          ) === promptText)
           ? rawHistory.slice(0, -1)
           : rawHistory;
       const history = dedupedHistory.map((m) => ({
         role: m.role as 'user' | 'assistant',
         assistantId: m.assistantId,
-        content: m.content,
+        content: buildCompactHistoryContent(m.content, m.attachments),
       }));
 
       const images = (attachments ?? [])
@@ -1299,12 +1319,20 @@ export default function App() {
             body: JSON.stringify({ text: accumulated, assistantId, voice }),
           })
             .then((r) => (r.ok ? r.json() : null))
-            .then((data: { audioBase64?: string } | null) => {
+            .then((data: { audioBase64?: string | null; fallback?: string } | null) => {
               if (data?.audioBase64) {
                 const audio = new Audio(`data:audio/wav;base64,${data.audioBase64}`);
                 audio.volume = snapshot.settings.voice.volume;
                 audio.playbackRate = snapshot.settings.voice.speechSpeed;
                 audio.play().catch(() => {});
+              } else if (data?.fallback === 'browser' && 'speechSynthesis' in window) {
+                window.speechSynthesis.cancel();
+                const utter = new SpeechSynthesisUtterance(
+                  accumulated.replace(/```[\s\S]*?```/g, ' ').replace(/[#*_`>]/g, '').slice(0, 1200),
+                );
+                utter.volume = snapshot.settings.voice.volume;
+                utter.rate = snapshot.settings.voice.speechSpeed;
+                window.speechSynthesis.speak(utter);
               }
             })
             .catch(() => {});
@@ -1372,7 +1400,7 @@ export default function App() {
     const trimmed = text.trim();
     const validAttachments = attachments && attachments.length > 0 ? attachments : undefined;
     if (!trimmed && !validAttachments) return;
-    const promptForModel = trimmed || 'Describe or help with the attached image.';
+    const promptForModel = buildModelPromptWithAttachments(trimmed, validAttachments);
 
     let targetConvId = activeConv?.id;
     const now = new Date().toISOString();
@@ -1499,7 +1527,7 @@ export default function App() {
       const snap = storeRef.current;
       streamAssistantReply(
         activeConv.id,
-        lastUser.content || 'Describe or help with the attached image.',
+        buildModelPromptWithAttachments(lastUser.content, lastUser.attachments),
         resolveAllowedAssistant(snap.activeAssistant, snap.settings.ai.assistantAccess),
         lastUser.via ?? 'typed',
         lastUser.attachments,
