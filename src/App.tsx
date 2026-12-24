@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
   ArrowLeft,
-  Bell,
   Check,
   MessageSquare,
   PanelRight,
@@ -26,7 +25,18 @@ import {
 } from './services/firestoreService.ts';
 import { Tooltip } from './components/Tooltip.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
-import { OfflineIndicator } from './components/OfflineIndicator.tsx';
+import {
+  LiquidNotificationCenter,
+  type LiquidToastNotice,
+} from './components/LiquidNotificationCenter.tsx';
+import {
+  detectFreshAppOpen,
+  LAST_HIDDEN_AT_KEY,
+  resolveInitialConversationId,
+  SESSION_BOOTED_KEY,
+  SESSION_CONV_STORAGE_KEY,
+  shouldStartFreshChatOnResume,
+} from './utils/sessionLifecycle.ts';
 import { AuthView } from './components/AuthView.tsx';
 import { OnboardingView } from './components/OnboardingView.tsx';
 import type {
@@ -151,10 +161,25 @@ export default function App() {
   const [screen, setScreen] = useState<ScreenId>('home');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [activeConversationIdState, setActiveConversationIdRaw] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      return window.sessionStorage.getItem('jv_session_active_conv') || '';
+    if (typeof window === 'undefined') return '';
+    try {
+      const navEntry = window.performance?.getEntriesByType?.('navigation')?.[0] as
+        | PerformanceNavigationTiming
+        | undefined;
+      const hadBootFlag = window.sessionStorage.getItem(SESSION_BOOTED_KEY) === '1';
+      const isFresh = detectFreshAppOpen(hadBootFlag, navEntry?.type);
+      const lastHiddenRaw = window.localStorage.getItem(LAST_HIDDEN_AT_KEY);
+      const lastHiddenAt = lastHiddenRaw ? Number(lastHiddenRaw) : null;
+      const isStale = shouldStartFreshChatOnResume(lastHiddenAt, Date.now());
+      window.sessionStorage.setItem(SESSION_BOOTED_KEY, '1');
+      if (isFresh || isStale) {
+        window.sessionStorage.removeItem(SESSION_CONV_STORAGE_KEY);
+        return '';
+      }
+      return window.sessionStorage.getItem(SESSION_CONV_STORAGE_KEY) || '';
+    } catch {
+      return '';
     }
-    return '';
   });
 
   const setActiveConversationId = useCallback((id: string) => {
@@ -162,15 +187,33 @@ export default function App() {
     if (typeof window !== 'undefined') {
       try {
         if (id) {
-          window.sessionStorage.setItem('jv_session_active_conv', id);
+          window.sessionStorage.setItem(SESSION_CONV_STORAGE_KEY, id);
         } else {
-          window.sessionStorage.removeItem('jv_session_active_conv');
+          window.sessionStorage.removeItem(SESSION_CONV_STORAGE_KEY);
         }
       } catch {}
     }
   }, []);
 
   const activeConversationId = activeConversationIdState;
+  const [liquidToast, setLiquidToast] = useState<LiquidToastNotice | null>(null);
+  const liquidToastTimerRef = useRef<number | null>(null);
+  const showLiquidToast = useCallback(
+    (notice: Omit<LiquidToastNotice, 'id'>, durationMs = 2600) => {
+      if (liquidToastTimerRef.current !== null) {
+        window.clearTimeout(liquidToastTimerRef.current);
+      }
+      const next: LiquidToastNotice = {
+        ...notice,
+        id: `toast_${Date.now().toString(36)}`,
+      };
+      setLiquidToast(next);
+      liquidToastTimerRef.current = window.setTimeout(() => {
+        setLiquidToast((cur) => (cur?.id === next.id ? null : cur));
+      }, durationMs);
+    },
+    [],
+  );
   const [activeProjectId, setActiveProjectId] = useState<string>('');
   const [leftOpen, setLeftOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
@@ -515,7 +558,7 @@ export default function App() {
 
       const sessionConvId =
         typeof window !== 'undefined'
-          ? window.sessionStorage.getItem('jv_session_active_conv')
+          ? window.sessionStorage.getItem(SESSION_CONV_STORAGE_KEY)
           : null;
 
       // Instant optimistic boot from UID-scoped cache if onboarding already completed
@@ -526,14 +569,11 @@ export default function App() {
           ...cached.state,
           activeAssistant: cached.state.activeAssistant || cached.profile.activeAssistant || 'jarvis',
         };
-        let resolvedConvId = cachedHydrated.conversations[0]?.id || '';
-        if (sessionConvId && cachedHydrated.conversations.some((c) => c.id === sessionConvId)) {
-          resolvedConvId = sessionConvId;
-        } else if (!sessionConvId) {
-          const fresh = createEmptyConversation();
-          cachedHydrated.conversations = [fresh, ...cachedHydrated.conversations];
-          resolvedConvId = fresh.id;
-        }
+        const resolvedConvId = resolveInitialConversationId({
+          sessionConvId,
+          conversations: cachedHydrated.conversations,
+          isFreshAppOpen: !sessionConvId,
+        });
         setUserProfile(cached.profile);
         setScreen(cached.profile.settings.general.startupScreen || 'home');
         setActiveConversationId(resolvedConvId);
@@ -568,16 +608,12 @@ export default function App() {
 
         if (!hasWarmCache) {
           setScreen(profile.settings.general.startupScreen || 'home');
-          if (sessionConvId && snap.conversations.some((c) => c.id === sessionConvId)) {
-            setActiveConversationId(sessionConvId);
-          } else if (!sessionConvId) {
-            // Fresh launch (browser was closed or opened in new tab): open a clean new chat
-            const fresh = createEmptyConversation();
-            hydrated.conversations = [fresh, ...hydrated.conversations];
-            setActiveConversationId(fresh.id);
-          } else {
-            setActiveConversationId(snap.conversations[0]?.id || '');
-          }
+          const resolvedConvId = resolveInitialConversationId({
+            sessionConvId,
+            conversations: snap.conversations,
+            isFreshAppOpen: !sessionConvId,
+          });
+          setActiveConversationId(resolvedConvId);
           setStore(hydrated);
           setActiveProjectId(snap.projects[0]?.id || '');
         } else {
@@ -790,8 +826,39 @@ export default function App() {
     haniaName: store.settings.ai.haniaName,
   };
 
-  const activeConv =
-    store.conversations.find((c) => c.id === activeConversationId) ?? store.conversations[0];
+  // Track when the app is closed/backgrounded so reopening after idle opens a clean New Chat
+  useEffect(() => {
+    const recordHidden = () => {
+      try {
+        window.localStorage.setItem(LAST_HIDDEN_AT_KEY, String(Date.now()));
+      } catch {}
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        recordHidden();
+      } else if (document.visibilityState === 'visible') {
+        try {
+          const raw = window.localStorage.getItem(LAST_HIDDEN_AT_KEY);
+          const lastHiddenAt = raw ? Number(raw) : null;
+          if (shouldStartFreshChatOnResume(lastHiddenAt, Date.now()) && !isStreaming) {
+            setActiveConversationId('');
+            setScreen('home');
+          }
+        } catch {}
+      }
+    };
+    window.addEventListener('pagehide', recordHidden);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('pagehide', recordHidden);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (liquidToastTimerRef.current !== null) window.clearTimeout(liquidToastTimerRef.current);
+    };
+  }, [isStreaming, setActiveConversationId]);
+
+  const activeConv = activeConversationId
+    ? store.conversations.find((c) => c.id === activeConversationId)
+    : undefined;
   const activeProject =
     store.projects.find((p) => p.id === activeProjectId) ?? store.projects[0] ?? null;
 
@@ -1680,10 +1747,18 @@ export default function App() {
     }));
   };
 
-  const handleNewConversation = () => {
-    const conv = createEmptyConversation();
-    setStore((prev) => ({ ...prev, conversations: [conv, ...prev.conversations] }));
-    setActiveConversationId(conv.id);
+  const handleNewConversation = (viaPull = false) => {
+    setActiveConversationId('');
+    setScreen('home');
+    setComposerInputActive(false);
+    setErrorBanner(null);
+    if (viaPull) {
+      showLiquidToast({
+        title: 'New chat ready',
+        message: 'Previous chat saved in history',
+        tone: 'accent',
+      });
+    }
   };
 
   const handleSelectScreen = (next: ScreenId) => {
@@ -1986,9 +2061,8 @@ export default function App() {
         onDeleteConversation={(id) => {
           setStore((prev) => {
             const rest = prev.conversations.filter((c) => c.id !== id);
-            const next = rest.length > 0 ? rest : [createEmptyConversation()];
-            if (activeConversationId === id) setActiveConversationId(next[0].id);
-            return { ...prev, conversations: next };
+            if (activeConversationId === id) setActiveConversationId('');
+            return { ...prev, conversations: rest };
           });
         }}
         onExportConversation={handleExportConversation}
@@ -2383,6 +2457,7 @@ export default function App() {
               }}
               onCloseRightPanel={() => setRightOpen(false)}
               onInputActiveChange={setComposerInputActive}
+              onNewConversation={() => handleNewConversation(true)}
             />
           )}
 
@@ -2721,9 +2796,8 @@ export default function App() {
             if (firebaseUser.uid && ids.length > 0) {
               void deleteConversationDocsBatch(firebaseUser.uid, ids);
             }
-            const fresh = createEmptyConversation();
-            setStore((prev) => ({ ...prev, conversations: [fresh] }));
-            setActiveConversationId(fresh.id);
+            setStore((prev) => ({ ...prev, conversations: [] }));
+            setActiveConversationId('');
           }}
           onExportAllData={handleExportAllData}
           onImportAllData={(jsonText) => {
@@ -2867,118 +2941,51 @@ export default function App() {
           </div>
         </div>
       )}
-      {activeReminder && (
-        <div
-          role="alert"
-          aria-live="assertive"
-          className="fixed top-3 right-3 z-[120] w-[min(300px,calc(100vw-24px))] rounded-xl border p-2.5 backdrop-blur-md"
-          style={{
-            backgroundColor: 'var(--bg-card-solid)',
-            borderColor: 'var(--border-card)',
-            boxShadow: '0 10px 30px rgba(24, 14, 6, 0.16), 0 1px 2px rgba(24, 14, 6, 0.08)',
-          }}
-        >
-          <div className="flex items-start gap-2.5">
-            <div
-              className="relative mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-              style={{ backgroundColor: 'rgba(194, 81, 31, 0.12)', color: '#C2511F' }}
-            >
-              <Bell size={14} />
-              <span className="pulse-soft absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-[#C2511F]" />
-            </div>
-
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium" style={{ color: 'var(--text-faint)' }}>
-                  <span className="font-semibold text-[#C2511F]">
-                    {formatRepeatBadge(activeReminder.repeat) || 'Reminder'}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="truncate">
-                    {formatReminderLabel(activeReminder.dueAt) || 'Now'}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  aria-label="Stop reminder"
-                  title="Stop ringtone"
-                  onClick={() => {
-                    stopAppSound('task_reminder');
-                    reminderVoiceAudioRef.current?.pause();
-                    if (activeReminder.repeat && activeReminder.repeat !== 'none') {
-                      const nextDue = computeNextRepeatDueAt(
-                        activeReminder.dueAt,
-                        activeReminder.repeat,
-                      );
-                      if (nextDue) {
-                        const { convId, taskId } = activeReminder;
-                        setStore((prev) => ({
-                          ...prev,
-                          conversations: prev.conversations.map((c) =>
-                            c.id === convId
-                              ? {
-                                  ...c,
-                                  tasks: c.tasks.map((t) =>
-                                    t.id === taskId
-                                      ? { ...t, dueAt: nextDue, snoozedUntil: undefined, reminded: false }
-                                      : t,
-                                  ),
-                                  updatedAt: new Date().toISOString(),
-                                }
-                              : c,
-                          ),
-                        }));
+      <LiquidNotificationCenter
+        reminder={activeReminder}
+        toast={liquidToast}
+        accentHex={effectiveAssistant === 'hania' ? '#B84267' : '#C2511F'}
+        onDismissReminder={() => {
+          if (!activeReminder) return;
+          stopAppSound('task_reminder');
+          reminderVoiceAudioRef.current?.pause();
+          if (activeReminder.repeat && activeReminder.repeat !== 'none') {
+            const nextDue = computeNextRepeatDueAt(
+              activeReminder.dueAt,
+              activeReminder.repeat,
+            );
+            if (nextDue) {
+              const { convId, taskId } = activeReminder;
+              setStore((prev) => ({
+                ...prev,
+                conversations: prev.conversations.map((c) =>
+                  c.id === convId
+                    ? {
+                        ...c,
+                        tasks: c.tasks.map((t) =>
+                          t.id === taskId
+                            ? { ...t, dueAt: nextDue, snoozedUntil: undefined, reminded: false }
+                            : t,
+                        ),
+                        updatedAt: new Date().toISOString(),
                       }
-                    }
-                    setActiveReminder(null);
-                  }}
-                  className="-mr-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-0 bg-transparent opacity-60 transition-opacity hover:opacity-100"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  <X size={13} />
-                </button>
-              </div>
-
-              <div
-                className="mt-0.5 line-clamp-2 text-[12.5px] leading-snug font-semibold"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                {activeReminder.text}
-              </div>
-
-              <div className="mt-2 flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const { convId, taskId } = activeReminder;
-                    applyTaskCompleteOrAdvance(convId, taskId);
-                  }}
-                  className="inline-flex h-6 items-center gap-1 rounded-md border-0 px-2.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90"
-                  style={{ backgroundColor: '#C2511F' }}
-                >
-                  <Check size={11} strokeWidth={2.5} /> Done
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const { convId, taskId } = activeReminder;
-                    applyTaskSnooze5m(convId, taskId);
-                  }}
-                  className="h-6 rounded-md border px-2 text-[11px] font-medium transition-colors hover:opacity-85"
-                  style={{
-                    borderColor: 'var(--border-card)',
-                    backgroundColor: 'var(--bg-editor)',
-                    color: 'var(--text-primary)',
-                  }}
-                >
-                  +5m
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-      <OfflineIndicator />
+                    : c,
+                ),
+              }));
+            }
+          }
+          setActiveReminder(null);
+        }}
+        onCompleteReminder={(convId, taskId) => {
+          applyTaskCompleteOrAdvance(convId, taskId);
+          showLiquidToast({ title: 'Task completed', tone: 'success' }, 2000);
+        }}
+        onSnoozeReminder={(convId, taskId) => {
+          applyTaskSnooze5m(convId, taskId);
+          showLiquidToast({ title: 'Snoozed for 5 minutes', tone: 'info' }, 2000);
+        }}
+        onDismissToast={() => setLiquidToast(null)}
+      />
     </div>
   );
 }

@@ -1271,6 +1271,75 @@ test('fileTypes classifies all common file types, formats sizes, splits legacy a
   );
 });
 
+test('sessionLifecycle opens fresh new chat on app reopen or stale resume while keeping active session chats', async () => {
+  const {
+    detectFreshAppOpen,
+    resolveInitialConversationId,
+    shouldStartFreshChatOnResume,
+    STALE_RESUME_MS,
+  } = await import('../sessionLifecycle.ts');
+
+  // Fresh open detection
+  assert.equal(detectFreshAppOpen(false, 'reload'), true);
+  assert.equal(detectFreshAppOpen(true, 'navigate'), true);
+  assert.equal(detectFreshAppOpen(true, 'reload'), false);
+
+  // Stale background resume threshold (10 minutes default)
+  const now = 1_700_000_000_000;
+  assert.equal(shouldStartFreshChatOnResume(null, now), false);
+  assert.equal(shouldStartFreshChatOnResume(now - 60_000, now), false);
+  assert.equal(shouldStartFreshChatOnResume(now - STALE_RESUME_MS, now), true);
+
+  const convs = [{ id: 'c1' }, { id: 'c2' }];
+  // Fresh app open -> always empty string (clean New Chat)
+  assert.equal(
+    resolveInitialConversationId({ sessionConvId: 'c1', conversations: convs, isFreshAppOpen: true }),
+    '',
+  );
+  // Stale resume -> always empty string
+  assert.equal(
+    resolveInitialConversationId({ sessionConvId: 'c1', conversations: convs, isFreshAppOpen: false, isStaleResume: true }),
+    '',
+  );
+  // In-session reload of valid existing chat -> preserves it
+  assert.equal(
+    resolveInitialConversationId({ sessionConvId: 'c2', conversations: convs, isFreshAppOpen: false }),
+    'c2',
+  );
+  // Deleted/missing session chat -> falls back cleanly to New Chat
+  assert.equal(
+    resolveInitialConversationId({ sessionConvId: 'missing', conversations: convs, isFreshAppOpen: false }),
+    '',
+  );
+});
+
+test('pullNewChat detects bottom scroll position and computes rubber-band pull progress and armed threshold', async () => {
+  const {
+    computePullNewChatState,
+    isScrollAtBottom,
+    PULL_NEW_CHAT_MAX_VISUAL_PX,
+    PULL_NEW_CHAT_THRESHOLD_PX,
+  } = await import('../pullNewChat.ts');
+
+  assert.equal(isScrollAtBottom(0, 600, 500), true);
+  assert.equal(isScrollAtBottom(400, 600, 1000), true);
+  assert.equal(isScrollAtBottom(392, 600, 1000), true);
+  assert.equal(isScrollAtBottom(200, 600, 1000), false);
+
+  assert.deepEqual(computePullNewChatState(0), { visualOffset: 0, progress: 0, armed: false });
+  assert.deepEqual(computePullNewChatState(-15), { visualOffset: 0, progress: 0, armed: false });
+
+  const mid = computePullNewChatState(PULL_NEW_CHAT_THRESHOLD_PX / 2);
+  assert.equal(mid.armed, false);
+  assert.ok(mid.visualOffset > 0 && mid.visualOffset < PULL_NEW_CHAT_MAX_VISUAL_PX);
+  assert.equal(mid.progress, 0.5);
+
+  const armed = computePullNewChatState(PULL_NEW_CHAT_THRESHOLD_PX + 10);
+  assert.equal(armed.armed, true);
+  assert.equal(armed.progress, 1);
+  assert.ok(armed.visualOffset <= PULL_NEW_CHAT_MAX_VISUAL_PX);
+});
+
 
 
 

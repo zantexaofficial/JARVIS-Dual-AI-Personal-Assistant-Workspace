@@ -467,3 +467,101 @@
     radial-gradient(680px 580px at 50% 44%, var(--accent-radial), transparent 68%),
     var(--bg-editor);
 }
+
+/* iOS Liquid Glass Dynamic Island top-center notifications */
+@keyframes liquidIslandDrop {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -34px, 0) scale(0.76);
+    filter: blur(8px);
+  }
+  55% {
+    opacity: 1;
+    transform: translate3d(0, 4px, 0) scale(1.018);
+    filter: blur(0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes liquidSheenSweep {
+  0% { opacity: 0.45; transform: translateX(-20%) scaleX(0.75); }
+  50% { opacity: 0.9; transform: translateX(0%) scaleX(1); }
+  100% { opacity: 0.45; transform: translateX(20%) scaleX(0.75); }
+}
+
+.liquid-island-glass {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.86) 0%,
+    rgba(252, 248, 244, 0.78) 100%
+  );
+  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  box-shadow:
+    0 18px 46px rgba(34, 20, 10, 0.16),
+    0 4px 12px rgba(34, 20, 10, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    inset 0 -1px 0 rgba(120, 82, 50, 0.08);
+}
+
+.dark .liquid-island-glass {
+  background: linear-gradient(
+    180deg,
+    rgba(32, 24, 19, 0.86) 0%,
+    rgba(16, 12, 9, 0.84) 100%
+  );
+  border: 1px solid rgba(255, 232, 210, 0.18);
+  box-shadow:
+    0 22px 54px rgba(0, 0, 0, 0.62),
+    0 4px 14px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 238, 222, 0.22),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.45);
+}
+
+.liquid-island-sheen {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.92) 50%,
+    transparent 100%
+  );
+  animation: liquidSheenSweep 4.8s ease-in-out infinite;
+}
+
+.dark .liquid-island-sheen {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 232, 208, 0.55) 50%,
+    transparent 100%
+  );
+}
+
+.liquid-island-in {
+  transform-origin: top center;
+  animation: liquidIslandDrop 460ms cubic-bezier(0.22, 1.18, 0.36, 1) both;
+}
+
+@keyframes pullNewChatPop {
+  0% { transform: scale(0.86); }
+  60% { transform: scale(1.08); }
+  100% { transform: scale(1); }
+}
+
+.jv-pull-armed {
+  animation: pullNewChatPop 260ms cubic-bezier(0.22, 1.25, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .liquid-island-in,
+  .liquid-island-sheen,
+  .jv-pull-armed {
+    animation: none !important;
+  }
+}
+

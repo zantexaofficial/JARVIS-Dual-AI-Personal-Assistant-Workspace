@@ -31,6 +31,7 @@ import {
   Trash2,
   Volume2,
   Wand2,
+  WifiOff,
   X,
 } from 'lucide-react';
 import type {
@@ -80,6 +81,11 @@ import {
   MAX_INLINE_DATAURL_BYTES,
   splitLegacyAttachmentText,
 } from '../utils/fileTypes.ts';
+import {
+  computePullNewChatState,
+  isScrollAtBottom,
+  PULL_NEW_CHAT_THRESHOLD_PX,
+} from '../utils/pullNewChat.ts';
 import { AuraOrb } from './AuraOrb.tsx';
 import { CameraModal } from './CameraModal.tsx';
 import {
@@ -138,6 +144,7 @@ interface HomeViewProps {
   onOpenProjectInIde: (projectId: string) => void;
   onCloseRightPanel: () => void;
   onInputActiveChange?: (active: boolean) => void;
+  onNewConversation?: () => void;
 }
 
 type RightTab = 'ctx' | 'tasks' | 'skills' | 'files' | 'memory';
@@ -345,28 +352,33 @@ function OfflineToastNotice() {
   if (isOnline || offlineDismissed) return null;
 
   return (
-    <div className="w-full max-w-[720px] shrink-0 px-3 pb-2 sm:px-6 animate-in fade-in slide-in-from-bottom-2 duration-300">
+    <div className="w-full max-w-[720px] shrink-0 px-3 pb-2 sm:px-6 fade-up">
       <div
         role="status"
-        className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px] shadow-sm backdrop-blur-md"
+        data-testid="composer-offline-notice"
+        className="flex items-center justify-between gap-2.5 rounded-2xl border px-3 py-2 text-[12px] backdrop-blur-md"
         style={{
           backgroundColor: 'var(--bg-card-solid)',
           borderColor: 'var(--border-card)',
           color: 'var(--text-primary)',
+          boxShadow: 'var(--shadow-bubble)',
         }}
       >
-        <div className="flex items-center gap-2">
-          <span className="relative flex h-2 w-2">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75" />
-            <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-500" />
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg"
+            style={{ backgroundColor: 'var(--status-warn-bg)', color: 'var(--status-warn)' }}
+            aria-hidden="true"
+          >
+            <WifiOff size={13} />
           </span>
-          <span className="font-medium">Offline mode — cached workspace active</span>
+          <span className="truncate font-semibold">Offline mode — cached workspace active</span>
         </div>
         <button
           type="button"
           onClick={() => setOfflineDismissed(true)}
           aria-label="Dismiss offline notice"
-          className="jv-hover jv-focus rounded-md border-0 bg-transparent p-1 opacity-60 transition-opacity hover:opacity-100"
+          className="jv-hover jv-focus shrink-0 rounded-full border-0 bg-transparent p-1 opacity-60 transition-opacity hover:opacity-100"
           style={{ color: 'var(--text-muted)' }}
         >
           <X size={13} />
@@ -409,6 +421,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenProjectInIde,
   onCloseRightPanel,
   onInputActiveChange,
+  onNewConversation,
 }) => {
   const [draft, setDraft] = useState('');
   const [composerFocused, setComposerFocused] = useState(false);
@@ -447,9 +460,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const rightTouchRef = useRef<{ x: number; y: number } | null>(null);
+  const chatScrollRef = useRef<HTMLDivElement>(null);
+  const pullTouchStartYRef = useRef<number | null>(null);
+  const pullWheelRawRef = useRef(0);
+  const pullWheelResetTimerRef = useRef<number | null>(null);
+  const pullArmedHapticRef = useRef(false);
+  const [rawPullPx, setRawPullPx] = useState(0);
+  const [isPullDragging, setIsPullDragging] = useState(false);
 
-  const activeConv =
-    conversations.find((c) => c.id === activeConversationId) ?? conversations[0];
+  const activeConv = activeConversationId
+    ? conversations.find((c) => c.id === activeConversationId)
+    : undefined;
   const profile = ASSISTANT_PROFILES[activeAssistant];
   const activeDisplayName = resolveAssistantDisplayName(activeAssistant, settings);
   const activeDisplayLabel = formatAssistantLabel(activeAssistant, settings);
@@ -465,9 +486,117 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const hasReady = hasDraft || attachedImages.length > 0 || attachedFiles.length > 0;
   const inputActive = composerFocused || hasDraft || dictating || plusMenuOpen;
 
+  const pullState = computePullNewChatState(rawPullPx);
+
+  const resetPullGesture = () => {
+    pullTouchStartYRef.current = null;
+    pullWheelRawRef.current = 0;
+    pullArmedHapticRef.current = false;
+    setIsPullDragging(false);
+    setRawPullPx(0);
+    if (pullWheelResetTimerRef.current !== null) {
+      window.clearTimeout(pullWheelResetTimerRef.current);
+      pullWheelResetTimerRef.current = null;
+    }
+  };
+
+  const triggerPullNewChat = () => {
+    resetPullGesture();
+    if (!onNewConversation) return;
+    setDraft('');
+    setAttachedImages([]);
+    setAttachedFiles([]);
+    setAttachmentNotice(null);
+    setPlusMenuOpen(false);
+    onNewConversation();
+  };
+
+  const updatePullAmount = (nextRaw: number) => {
+    const clamped = Math.max(0, Math.min(180, nextRaw));
+    setRawPullPx(clamped);
+    const armedNow = clamped >= PULL_NEW_CHAT_THRESHOLD_PX;
+    if (armedNow && !pullArmedHapticRef.current) {
+      pullArmedHapticRef.current = true;
+      try {
+        navigator.vibrate?.(12);
+      } catch {
+        // Ignore unsupported vibration
+      }
+    } else if (!armedNow) {
+      pullArmedHapticRef.current = false;
+    }
+  };
+
+  const handleChatTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!hasMessages || isStreaming || !onNewConversation) return;
+    const scroller = chatScrollRef.current;
+    if (!scroller) return;
+    if (isScrollAtBottom(scroller.scrollTop, scroller.clientHeight, scroller.scrollHeight, 12)) {
+      pullTouchStartYRef.current = e.touches[0]?.clientY ?? null;
+    } else {
+      pullTouchStartYRef.current = null;
+    }
+  };
+
+  const handleChatTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (pullTouchStartYRef.current === null || !hasMessages || isStreaming || !onNewConversation) return;
+    const scroller = chatScrollRef.current;
+    if (!scroller) return;
+    const currentY = e.touches[0]?.clientY ?? pullTouchStartYRef.current;
+    const upwardPull = pullTouchStartYRef.current - currentY;
+    if (upwardPull > 4 && isScrollAtBottom(scroller.scrollTop, scroller.clientHeight, scroller.scrollHeight, 14)) {
+      setIsPullDragging(true);
+      updatePullAmount(upwardPull);
+    } else if (upwardPull <= 0 && rawPullPx > 0) {
+      setRawPullPx(0);
+      setIsPullDragging(false);
+      pullArmedHapticRef.current = false;
+    }
+  };
+
+  const handleChatTouchEnd = () => {
+    if (pullTouchStartYRef.current === null && rawPullPx === 0) return;
+    const shouldTrigger = rawPullPx >= PULL_NEW_CHAT_THRESHOLD_PX;
+    if (shouldTrigger) {
+      triggerPullNewChat();
+    } else {
+      resetPullGesture();
+    }
+  };
+
+  const handleChatWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!hasMessages || isStreaming || !onNewConversation) return;
+    const scroller = chatScrollRef.current;
+    if (!scroller) return;
+    const atBottom = isScrollAtBottom(scroller.scrollTop, scroller.clientHeight, scroller.scrollHeight, 10);
+    if (!atBottom || e.deltaY <= 0) {
+      if (rawPullPx > 0 && e.deltaY < 0) resetPullGesture();
+      return;
+    }
+    const next = pullWheelRawRef.current + Math.min(34, e.deltaY * 0.6);
+    pullWheelRawRef.current = Math.min(140, next);
+    setIsPullDragging(false);
+    updatePullAmount(pullWheelRawRef.current);
+
+    if (pullWheelResetTimerRef.current !== null) window.clearTimeout(pullWheelResetTimerRef.current);
+    pullWheelResetTimerRef.current = window.setTimeout(() => {
+      if (pullWheelRawRef.current >= PULL_NEW_CHAT_THRESHOLD_PX) {
+        triggerPullNewChat();
+      } else {
+        resetPullGesture();
+      }
+    }, 240);
+  };
+
   useEffect(() => {
+    if (!hasMessages) return;
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [activeConv?.messages.length, isStreaming]);
+  }, [activeConv?.id, activeConv?.messages.length, isStreaming, hasMessages]);
+
+  useEffect(() => {
+    resetPullGesture();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeConversationId]);
 
   useEffect(() => {
     onInputActiveChange?.(inputActive);
@@ -916,8 +1045,22 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
       {/* MAIN AURA STAGE */}
       <main className="relative flex min-w-0 flex-1 flex-col items-center overflow-hidden bg-transparent">
-        <div className="flex min-h-0 w-full flex-1 flex-col items-center overflow-y-auto px-4 sm:px-6">
-          <div className="flex w-full max-w-[720px] flex-1 flex-col pt-4 pb-6">
+        <div
+          ref={chatScrollRef}
+          onTouchStart={handleChatTouchStart}
+          onTouchMove={handleChatTouchMove}
+          onTouchEnd={handleChatTouchEnd}
+          onTouchCancel={resetPullGesture}
+          onWheel={handleChatWheel}
+          className="relative flex min-h-0 w-full flex-1 flex-col items-center overflow-y-auto overscroll-y-contain px-4 sm:px-6"
+        >
+          <div
+            className="flex w-full max-w-[720px] flex-1 flex-col pt-4 pb-6"
+            style={{
+              transform: pullState.visualOffset > 0 ? `translate3d(0, ${-pullState.visualOffset * 0.55}px, 0)` : undefined,
+              transition: isPullDragging ? 'none' : 'transform 320ms cubic-bezier(0.22, 1.15, 0.36, 1)',
+            }}
+          >
             {!hasMessages ? (
               /* Clean Editorial Welcome Stage */
               <div className="flex flex-1 flex-col items-center justify-center py-6">
@@ -971,7 +1114,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             ) : (
               /* Open Editorial Conversation Stream */
               <div className="flex flex-1 flex-col gap-6 pt-2 pb-2">
-                {activeConv.messages.map((msg, idx) => {
+                {(activeConv?.messages ?? []).map((msg, idx) => {
                   const isUser = msg.role === 'user';
                   const msgAssistantId = msg.assistantId ?? 'jarvis';
                   const msgProfile = ASSISTANT_PROFILES[msgAssistantId];
@@ -979,7 +1122,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   const isLastAssistant =
                     !isUser &&
                     idx ===
-                      activeConv.messages
+                      (activeConv?.messages ?? [])
                         .map((m, i) => (m.role === 'assistant' ? i : -1))
                         .reduce((a, b) => Math.max(a, b), -1);
 
@@ -1018,7 +1161,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                                 image={img}
                                 single={msgImages.length === 1}
                                 onPreview={() =>
-                                  setPreviewFile(attachmentToPreview(img, activeConv.title))
+                                  setPreviewFile(attachmentToPreview(img, activeConv?.title || 'Chat'))
                                 }
                               />
                             ))}
@@ -1033,7 +1176,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                                 key={file.id}
                                 file={file}
                                 onPreview={() =>
-                                  setPreviewFile(attachmentToPreview(file, activeConv.title))
+                                  setPreviewFile(attachmentToPreview(file, activeConv?.title || 'Chat'))
                                 }
                               />
                             ))}
@@ -1210,6 +1353,72 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </div>
             )}
           </div>
+
+          {/* ChatGPT-style Slide-Up for New Chat Indicator */}
+          {hasMessages && onNewConversation && (pullState.visualOffset > 2 || rawPullPx > 0) && (
+            <div
+              data-testid="pull-new-chat-indicator"
+              className="pointer-events-none sticky bottom-3 z-20 flex justify-center pb-1"
+              style={{
+                opacity: Math.min(1, pullState.progress * 1.45),
+                transform: `translate3d(0, ${Math.max(0, 18 - pullState.visualOffset * 0.25)}px, 0) scale(${0.88 + pullState.progress * 0.14})`,
+                transition: isPullDragging
+                  ? 'opacity 80ms ease'
+                  : 'opacity 220ms ease, transform 280ms cubic-bezier(0.22, 1.15, 0.36, 1)',
+              }}
+            >
+              <div
+                className={`liquid-island-glass flex items-center gap-2.5 rounded-full px-3.5 py-2 ${
+                  pullState.armed ? 'jv-pull-armed' : ''
+                }`}
+              >
+                <span className="relative flex h-6 w-6 items-center justify-center">
+                  <svg className="h-6 w-6 -rotate-90" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle
+                      cx="12"
+                      cy="12"
+                      r="9.5"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeOpacity="0.16"
+                      strokeWidth="2.2"
+                    />
+                    <circle
+                      cx="12"
+                      cy="12"
+                      r="9.5"
+                      fill="none"
+                      stroke={profile.accentHex}
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeDasharray={2 * Math.PI * 9.5}
+                      strokeDashoffset={2 * Math.PI * 9.5 * (1 - pullState.progress)}
+                    />
+                  </svg>
+                  <span
+                    className="absolute inset-0 flex items-center justify-center transition-transform duration-200"
+                    style={{
+                      color: pullState.armed ? profile.accentHex : 'var(--text-primary)',
+                    }}
+                  >
+                    {pullState.armed ? (
+                      <Plus size={12} strokeWidth={2.7} />
+                    ) : (
+                      <ArrowUp size={12} strokeWidth={2.4} />
+                    )}
+                  </span>
+                </span>
+                <span
+                  className="text-[12.5px] font-semibold tracking-[-0.01em]"
+                  style={{
+                    color: pullState.armed ? profile.accentStrongHex : 'var(--text-primary)',
+                  }}
+                >
+                  {pullState.armed ? 'Release for new chat' : 'Slide up for new chat'}
+                </span>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Error notice (only shown when no inline failed turn already displays it) */}
@@ -2111,7 +2320,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                                     </span>
                                   </>
                                 )}
-                                {taskScope === 'all' && conversationId !== activeConv.id && (
+                                {taskScope === 'all' && conversationId !== activeConv?.id && (
                                   <>
                                     <span aria-hidden="true">·</span>
                                     <button
