@@ -172,6 +172,8 @@ async function runInteractionAttempt(params: {
   }
 }
 
+let lastHealthyTtsModel: string | null = null;
+
 export async function createInteractionWithFallback(params: {
   input: unknown;
   model: string;
@@ -196,8 +198,11 @@ export async function createInteractionWithFallback(params: {
 
   const requestedModel = params.model || 'gemini-3.5-flash-lite';
   const isTts = requestedModel.includes('tts');
+  const ttsFallbackOrder = lastHealthyTtsModel
+    ? Array.from(new Set([lastHealthyTtsModel, requestedModel, 'gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts']))
+    : Array.from(new Set([requestedModel, 'gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts']));
   const modelCandidates = isTts
-    ? Array.from(new Set([requestedModel, 'gemini-3.8-flash-tts']))
+    ? ttsFallbackOrder
     : params.preferFallback
       ? Array.from(new Set(['gemini-3.5-flash-lite', 'gemini-helium']))
       : Array.from(new Set([requestedModel, 'gemini-3.5-flash-lite', 'gemini-helium']));
@@ -287,9 +292,12 @@ export async function createInteractionWithFallback(params: {
         requestPayload,
         timeoutMs: perAttemptTimeoutMs,
       });
-      // Clear cooldown on success
+      // Clear cooldown on success and remember the working TTS model for subsequent calls
       const successKey = `${keyFingerprint(cand.key)}:${cand.model}`;
       pairCooldownUntil.delete(successKey);
+      if (isTts) {
+        lastHealthyTtsModel = cand.model;
+      }
       return result;
     } catch (err) {
       lastError = err;
@@ -312,6 +320,10 @@ export async function createInteractionWithFallback(params: {
       if (isExpectedToolFallback) {
         console.info(
           `[GeminiMultiKey] Google Search tool unavailable on key #${cand.keyIdx + 1}; continuing without search tool.`,
+        );
+      } else if (isTts && isQuotaOrRateLimitError(err)) {
+        console.info(
+          `[GeminiMultiKey] TTS key #${cand.keyIdx + 1} (${cand.model}) hit quota/rate limit; trying next fallback.`,
         );
       } else {
         console.warn(
@@ -908,7 +920,7 @@ app.post('/api/tts', async (req, res) => {
 
   try {
     const interaction: any = await createInteractionWithFallback({
-      model: 'gemini-3.8-flash-lite-tts',
+      model: lastHealthyTtsModel || 'gemini-3.8-flash-tts',
       apiVersion: 'v1beta',
       input: [
         {

@@ -1896,8 +1896,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       </main>
 
       {/* ANIMATED CLAUDE-STYLE RIGHT WORKSPACE SIDEBAR */}
-      {activeConv && (
-        <aside
+      <aside
           aria-label="Workspace panel"
           aria-hidden={!rightOpen}
           onTouchStart={(e) => {
@@ -2055,14 +2054,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         boxShadow: 'var(--shadow-bubble)',
                       }}
                     >
-                      <div className="truncate text-[13.5px] font-semibold">{activeConv.title}</div>
-                      {workspaceStats.activeChatTurns === 0 ? (
+                      <div className="truncate text-[13.5px] font-semibold">
+                        {activeConv ? activeConv.title : 'New chat'}
+                      </div>
+                      {!activeConv || workspaceStats.activeChatTurns === 0 ? (
                         <p
                           className="mt-1 text-[12px] leading-relaxed"
                           style={{ color: 'var(--text-faint)' }}
                         >
-                          No messages sent in this conversation yet. Context updates automatically as
-                          you chat.
+                          {activeConv
+                            ? 'No messages sent in this conversation yet. Context updates automatically as you chat.'
+                            : 'Start chatting or manage all-chat tasks, skills, files, and memory right here.'}
                         </p>
                       ) : (
                         <div
@@ -2128,7 +2130,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         <button
                           type="button"
                           tabIndex={rightOpen ? 0 : -1}
-                          onClick={() => onLinkProject(activeConv.id, undefined)}
+                          onClick={() => activeConv && onLinkProject(activeConv.id, undefined)}
                           aria-label="Unlink project"
                           title="Unlink project"
                           className="jv-hover jv-focus flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border-0 bg-transparent"
@@ -2151,7 +2153,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         >
                           No project linked to this chat
                         </div>
-                        {projects.length > 0 && (
+                        {activeConv && projects.length > 0 && (
                           <div className="mt-2 flex items-center gap-2">
                             <Link2 size={13} style={{ color: 'var(--text-muted)' }} />
                             <select
@@ -2159,7 +2161,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
                               aria-label="Link project to conversation"
                               value=""
                               onChange={(e) => {
-                                if (e.target.value) onLinkProject(activeConv.id, e.target.value);
+                                if (e.target.value && activeConv) {
+                                  onLinkProject(activeConv.id, e.target.value);
+                                }
                               }}
                               className="min-w-0 flex-1 rounded-lg border px-2 py-1 text-[12px] font-medium outline-none"
                               style={{
@@ -2219,8 +2223,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     <button
                       type="button"
                       tabIndex={rightOpen ? 0 : -1}
-                      disabled={analyzingWorkspace || activeConv.messages.length === 0}
-                      onClick={() => onExtractWorkspaceIntel(activeConv.id)}
+                      disabled={analyzingWorkspace || !activeConv || activeConv.messages.length === 0}
+                      onClick={() => activeConv && onExtractWorkspaceIntel(activeConv.id)}
                       title="Extract actionable tasks from this conversation with AI"
                       className="jv-hover jv-press jv-focus flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-semibold whitespace-nowrap disabled:opacity-45"
                       style={{
@@ -2536,7 +2540,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     onSubmit={(e) => {
                       e.preventDefault();
                       if (!newTaskText.trim()) return;
-                      onAddTask(activeConv.id, newTaskText.trim());
+                      onAddTask(activeConv?.id || '', newTaskText.trim());
                       setNewTaskText('');
                     }}
                   >
@@ -2544,7 +2548,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     <input
                       tabIndex={rightOpen ? 0 : -1}
                       aria-label="Add task"
-                      placeholder="Add a task to this chat…"
+                      placeholder={activeConv ? 'Add a task to this chat…' : 'Add a task…'}
                       value={newTaskText}
                       onChange={(e) => setNewTaskText(e.target.value)}
                       className="min-w-0 flex-1 border-0 bg-transparent text-[13px] outline-none"
@@ -3060,14 +3064,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       className="mb-2 text-[11.5px] font-semibold"
                       style={{ color: 'var(--text-muted)' }}
                     >
-                      Current session · {profile.name}
+                      {activeConv ? `Current session · ${profile.name}` : `New session · ${profile.name}`}
                     </div>
                     <div className="flex gap-2">
                       <button
                         type="button"
+                        disabled={!activeConv}
                         tabIndex={rightOpen ? 0 : -1}
-                        onClick={() => onExportConversation(activeConv.id)}
-                        className="jv-hover jv-focus flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl border text-[12px] font-semibold"
+                        onClick={() => activeConv && onExportConversation(activeConv.id)}
+                        className="jv-hover jv-focus flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl border text-[12px] font-semibold disabled:opacity-45"
                         style={{
                           backgroundColor: 'var(--bg-card-solid)',
                           borderColor: 'var(--border-input)',
@@ -3079,9 +3084,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       </button>
                       <button
                         type="button"
+                        disabled={!activeConv}
                         tabIndex={rightOpen ? 0 : -1}
-                        onClick={() => setConfirmClearConvId(activeConv.id)}
-                        className="jv-hover jv-focus flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl border text-[12px] font-semibold"
+                        onClick={() => activeConv && setConfirmClearConvId(activeConv.id)}
+                        className="jv-hover jv-focus flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl border text-[12px] font-semibold disabled:opacity-45"
                         style={{
                           backgroundColor: 'var(--bg-card-solid)',
                           borderColor: 'var(--status-danger-border)',
@@ -3098,7 +3104,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </div>
           </div>
         </aside>
-      )}
 
       {/* Full-Screen Glass Camera Capture Experience */}
       <CameraModal

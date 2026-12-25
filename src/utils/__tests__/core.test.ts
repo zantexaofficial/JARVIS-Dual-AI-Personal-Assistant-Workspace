@@ -1340,6 +1340,44 @@ test('pullNewChat detects bottom scroll position and computes rubber-band pull p
   assert.ok(armed.visualOffset <= PULL_NEW_CHAT_MAX_VISUAL_PX);
 });
 
+test('sidebar defaults keep right Tasks panel closed on refresh and long-press helpers behave safely', async () => {
+  const {
+    formatConversationShareText,
+    getInitialSidebarState,
+    LONG_PRESS_MOVE_TOLERANCE_PX,
+    shouldCancelLongPress,
+  } = await import('../navigation.ts');
+
+  assert.deepEqual(getInitialSidebarState(1440), { leftOpen: true, rightOpen: false });
+  assert.deepEqual(getInitialSidebarState(1280), { leftOpen: true, rightOpen: false });
+  assert.deepEqual(getInitialSidebarState(1024), { leftOpen: true, rightOpen: false });
+  assert.deepEqual(getInitialSidebarState(768), { leftOpen: false, rightOpen: false });
+  assert.deepEqual(getInitialSidebarState(390), { leftOpen: false, rightOpen: false });
+
+  assert.equal(shouldCancelLongPress({ x: 100, y: 200 }, { x: 104, y: 203 }), false);
+  assert.equal(
+    shouldCancelLongPress({ x: 100, y: 200 }, { x: 100 + LONG_PRESS_MOVE_TOLERANCE_PX, y: 200 }),
+    false,
+  );
+  assert.equal(
+    shouldCancelLongPress({ x: 100, y: 200 }, { x: 100 + LONG_PRESS_MOVE_TOLERANCE_PX + 1, y: 200 }),
+    true,
+  );
+  assert.equal(shouldCancelLongPress({ x: 50, y: 50 }, { x: 50, y: 66 }), true);
+
+  const shareText = formatConversationShareText({
+    title: 'Launch Plan',
+    messages: [
+      { role: 'user', content: 'Draft our checklist' },
+      { role: 'assistant', content: '1. Polish sidebar\n2. Verify mobile' },
+    ],
+  });
+  assert.ok(shareText.includes('Launch Plan'));
+  assert.ok(shareText.includes('You: Draft our checklist'));
+  assert.ok(shareText.includes('Assistant: 1. Polish sidebar'));
+  assert.equal(formatConversationShareText({ title: 'Empty chat', messages: [] }), 'Empty chat');
+});
+
 
 
 

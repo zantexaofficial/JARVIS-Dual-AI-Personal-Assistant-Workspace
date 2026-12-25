@@ -157,3 +157,42 @@ export function resolveHorizontalSwipeAction(input: {
 
   return null;
 }
+
+export const LONG_PRESS_DURATION_MS = 450;
+export const LONG_PRESS_MOVE_TOLERANCE_PX = 10;
+
+export function getInitialSidebarState(viewportWidth: number): {
+  leftOpen: boolean;
+  rightOpen: boolean;
+} {
+  return {
+    leftOpen: viewportWidth >= 1024,
+    rightOpen: false,
+  };
+}
+
+export function shouldCancelLongPress(
+  start: { x: number; y: number },
+  current: { x: number; y: number },
+  tolerancePx: number = LONG_PRESS_MOVE_TOLERANCE_PX,
+): boolean {
+  return Math.hypot(current.x - start.x, current.y - start.y) > tolerancePx;
+}
+
+export function formatConversationShareText(conv: {
+  title: string;
+  messages: Array<{ role: string; content: string }>;
+}): string {
+  const header = conv.title.trim() || 'Conversation';
+  const snippet = conv.messages
+    .slice(-6)
+    .map((m) => {
+      const who = m.role === 'user' ? 'You' : 'Assistant';
+      const body = m.content.trim().slice(0, 260);
+      return body ? `${who}: ${body}` : '';
+    })
+    .filter(Boolean)
+    .join('\n\n');
+  return snippet ? `${header}\n\n${snippet}` : header;
+}
+

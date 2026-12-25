@@ -106,7 +106,11 @@ import {
   resolveAllowedAssistant,
   resolveAssistantDisplayName,
 } from './utils/assistant.ts';
-import { resolveHorizontalSwipeAction, shouldHideMobileFooter } from './utils/navigation.ts';
+import {
+  getInitialSidebarState,
+  resolveHorizontalSwipeAction,
+  shouldHideMobileFooter,
+} from './utils/navigation.ts';
 import {
   generateSmartChatTitle,
   removeFailedAssistantTurn,
@@ -216,10 +220,10 @@ export default function App() {
   );
   const [activeProjectId, setActiveProjectId] = useState<string>('');
   const [leftOpen, setLeftOpen] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
+    typeof window !== 'undefined' ? getInitialSidebarState(window.innerWidth).leftOpen : true,
   );
   const [rightOpen, setRightOpen] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1280 : false,
+    typeof window !== 'undefined' ? getInitialSidebarState(window.innerWidth).rightOpen : false,
   );
   const [isStreaming, setIsStreaming] = useState(false);
   const [analyzingWorkspace, setAnalyzingWorkspace] = useState(false);
@@ -2016,6 +2020,12 @@ export default function App() {
         onOpenSettings={() => setSettingsOpen(true)}
         onToggleTheme={handleToggleTheme}
         onExportAllData={handleExportAllData}
+        onOpenSidebar={() => setLeftOpen(true)}
+        onOpenQuickSearch={() => {
+          setQuickSearchQuery('');
+          setQuickSearchOpen(true);
+        }}
+        onShowNotice={showLiquidToast}
         onCloseSidebar={() => setLeftOpen(false)}
         onSelectConversation={setActiveConversationId}
         onOpenProject={(projectId) => {
@@ -2095,9 +2105,7 @@ export default function App() {
                 onClick={() => setLeftOpen(true)}
                 aria-label="Open sidebar"
                 title="Open sidebar (Ctrl+B)"
-                className={`jv-press jv-focus flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full border-0 transition-all md:h-9 md:w-9 ${
-                  leftOpen ? 'lg:hidden' : ''
-                }`}
+                className="jv-press jv-focus flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full border-0 transition-all md:h-9 md:w-9 lg:hidden"
                 style={{
                   backgroundColor: topButtonBg,
                   color: isVoiceDark ? '#FFE9D2' : 'var(--text-primary)',
@@ -2303,29 +2311,40 @@ export default function App() {
               onAddTask={(convId, text) => {
                 const autoDueAt = parseNaturalReminderTime(text);
                 const autoRepeat = parseReminderRepeat(text);
-                setStore((prev) => ({
-                  ...prev,
-                  conversations: prev.conversations.map((c) =>
-                    c.id === convId
-                      ? {
-                          ...c,
-                          tasks: [
-                            ...c.tasks,
-                            {
-                              id: `t_${Date.now()}`,
-                              text,
-                              done: false,
-                              source: 'manual',
-                              createdAt: new Date().toISOString(),
-                              ...(autoDueAt ? { dueAt: autoDueAt, reminded: false } : {}),
-                              ...(autoRepeat ? { repeat: autoRepeat } : {}),
-                            },
-                          ],
-                          updatedAt: new Date().toISOString(),
-                        }
-                      : c,
-                  ),
-                }));
+                const nowIso = new Date().toISOString();
+                const newTask = {
+                  id: `t_${Date.now()}`,
+                  text,
+                  done: false,
+                  source: 'manual' as const,
+                  createdAt: nowIso,
+                  ...(autoDueAt ? { dueAt: autoDueAt, reminded: false } : {}),
+                  ...(autoRepeat ? { repeat: autoRepeat } : {}),
+                };
+                if (!convId) {
+                  const fresh = createEmptyConversation();
+                  fresh.title = text.length > 42 ? `${text.slice(0, 42).trim()}…` : text;
+                  fresh.tasks = [newTask];
+                  fresh.updatedAt = nowIso;
+                  setStore((prev) => ({
+                    ...prev,
+                    conversations: [fresh, ...prev.conversations],
+                  }));
+                  setActiveConversationId(fresh.id);
+                } else {
+                  setStore((prev) => ({
+                    ...prev,
+                    conversations: prev.conversations.map((c) =>
+                      c.id === convId
+                        ? {
+                            ...c,
+                            tasks: [...c.tasks, newTask],
+                            updatedAt: nowIso,
+                          }
+                        : c,
+                    ),
+                  }));
+                }
                 if (storeRef.current.settings.general.soundEffectsEnabled !== false) {
                   playAppSound('task_created', {
                     enabled: true,
