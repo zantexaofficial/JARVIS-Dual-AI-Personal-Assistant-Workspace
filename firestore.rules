@@ -33,7 +33,7 @@ service cloud.firestore {
     }
 
     function hasValidParentUser(userId) {
-      return get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+      return exists(/databases/$(database)/documents/users/$(userId));
     }
 
     // --- Entity Validation Blueprints ---

@@ -1,5 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ExternalLink, Globe } from 'lucide-react';
+import { FloatingPortal } from '@floating-ui/react';
+import {
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+  Globe,
+  Search,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import type { MessageSource } from '../types.ts';
 import {
   dedupeSources,
@@ -8,17 +17,17 @@ import {
   getSourceFaviconUrl,
 } from '../utils/skills.ts';
 
-interface SourceFaviconProps {
+export interface SourceFaviconProps {
   url: string;
   explicitFavicon?: string;
   publisher: string;
-  size?: 'sm' | 'md';
+  size?: 'xs' | 'sm' | 'md';
 }
 
 export const SourceFavicon: React.FC<SourceFaviconProps> = ({
   url,
   explicitFavicon,
-  publisher,
+  publisher: _publisher,
   size = 'md',
 }) => {
   const [failed, setFailed] = useState(false);
@@ -31,9 +40,19 @@ export const SourceFavicon: React.FC<SourceFaviconProps> = ({
     setFailed(false);
   }, [faviconUrl]);
 
-  const boxClass = size === 'sm' ? 'h-5 w-5 rounded-md' : 'h-8 w-8 rounded-lg';
-  const imgClass = size === 'sm' ? 'h-3.5 w-3.5' : 'h-4 w-4';
-  const fallbackSize = size === 'sm' ? 11 : 14;
+  const boxClass =
+    size === 'xs'
+      ? 'h-[18px] w-[18px] rounded-full'
+      : size === 'sm'
+        ? 'h-6 w-6 rounded-md'
+        : 'h-8 w-8 rounded-lg';
+  const imgClass =
+    size === 'xs'
+      ? 'h-3 w-3 rounded-full'
+      : size === 'sm'
+        ? 'h-3.5 w-3.5 rounded-[3px]'
+        : 'h-4 w-4 rounded-[3px]';
+  const fallbackSize = size === 'xs' ? 10 : size === 'sm' ? 12 : 14;
 
   return (
     <span
@@ -52,7 +71,7 @@ export const SourceFavicon: React.FC<SourceFaviconProps> = ({
           loading="lazy"
           referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
-          className={`${imgClass} rounded-[3px] object-contain`}
+          className={`${imgClass} object-contain`}
         />
       ) : (
         <Globe size={fallbackSize} strokeWidth={1.9} />
@@ -61,67 +80,681 @@ export const SourceFavicon: React.FC<SourceFaviconProps> = ({
   );
 };
 
-interface SourcesSectionProps {
+export interface CompactSourcesIndicatorProps {
+  sources?: MessageSource[];
+  loading?: boolean;
+  onClick: () => void;
+  className?: string;
+}
+
+/**
+ * Compact Sources Indicator displayed in the Chat Response Toolbar alongside Copy, Speak, Retry.
+ * [Overlapping website favicons] 10 sources
+ */
+export const CompactSourcesIndicator: React.FC<CompactSourcesIndicatorProps> = ({
+  sources = [],
+  loading = false,
+  onClick,
+  className = '',
+}) => {
+  const cleanSources = useMemo(() => dedupeSources(sources), [sources]);
+
+  // Unique domains/sources for the 3-4 overlapping favicon icons
+  const iconSources = useMemo(() => {
+    const seen = new Set<string>();
+    const res: MessageSource[] = [];
+    for (const s of cleanSources) {
+      const pub = formatSourcePublisherName(s.url, s.domain);
+      if (!seen.has(pub)) {
+        seen.add(pub);
+        res.push(s);
+      }
+      if (res.length >= 4) break;
+    }
+    return res.length > 0 ? res : cleanSources.slice(0, 3);
+  }, [cleanSources]);
+
+  if (loading && cleanSources.length === 0) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        aria-label="Searching verified web sources"
+        title="Searching verified sources…"
+        className={`jv-hover jv-focus inline-flex h-7 items-center gap-1.5 rounded-lg border-0 bg-transparent px-2 text-[12px] font-medium transition-colors ${className}`}
+        style={{ color: 'var(--text-muted)' }}
+      >
+        <span className="flex items-center gap-1" aria-hidden="true">
+          <Globe size={13} className="animate-spin opacity-70" />
+        </span>
+        <span className="text-[12px]">Searching sources…</span>
+      </button>
+    );
+  }
+
+  if (cleanSources.length === 0) return null;
+
+  const countLabel = `${cleanSources.length} ${cleanSources.length === 1 ? 'source' : 'sources'}`;
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={`View ${cleanSources.length} sources and references`}
+      title={`Click to view ${countLabel}`}
+      data-testid="compact-sources-indicator"
+      className={`jv-hover jv-focus group inline-flex h-7 items-center gap-2 rounded-lg border-0 bg-transparent px-2 text-[12px] font-medium transition-colors cursor-pointer ${className}`}
+      style={{ color: 'var(--text-muted)' }}
+    >
+      {/* 3-4 Overlapping Circular Website Favicons with subtle borders */}
+      <span className="flex items-center -space-x-1.5" aria-hidden="true">
+        {iconSources.map((src, i) => (
+          <span
+            key={`${src.url}_${i}`}
+            className="relative flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border border-white shadow-2xs overflow-hidden transition-transform group-hover:scale-105 dark:border-[#20150E]"
+            style={{
+              backgroundColor: 'var(--bg-card-solid)',
+              zIndex: 10 - i,
+            }}
+          >
+            <SourceFavicon
+              url={src.url}
+              explicitFavicon={src.faviconUrl}
+              publisher={formatSourcePublisherName(src.url, src.domain)}
+              size="xs"
+            />
+          </span>
+        ))}
+      </span>
+
+      <span className="text-[12px] font-medium group-hover:text-[var(--text-primary)] transition-colors">
+        {countLabel}
+      </span>
+    </button>
+  );
+};
+
+export interface ExpandableSourceCardProps {
+  source: MessageSource;
+  index: number;
+  expanded?: boolean;
+  onToggleExpand?: () => void;
+  highlighted?: boolean;
+  domRef?: (node: HTMLDivElement | null) => void;
+}
+
+/**
+ * Expandable Source Card used in both the Mobile Bottom Sheet and the Desktop Right Sidebar.
+ */
+export const ExpandableSourceCard: React.FC<ExpandableSourceCardProps> = ({
+  source,
+  index,
+  expanded = false,
+  onToggleExpand,
+  highlighted = false,
+  domRef,
+}) => {
+  const publisher = formatSourcePublisherName(source.url, source.domain);
+  const formattedDate = formatSourceDate(source.publishedDate);
+  const headline = source.title?.trim() || publisher;
+
+  return (
+    <div
+      ref={domRef}
+      id={`source-card-${index}`}
+      data-highlighted={highlighted}
+      data-expanded={expanded}
+      className={`jv-focus group flex flex-col rounded-xl border text-left transition-all duration-200 ${
+        highlighted ? 'ring-2 ring-[var(--accent)] shadow-md' : 'shadow-xs hover:border-[var(--border-main)]'
+      }`}
+      style={{
+        backgroundColor: highlighted
+          ? 'var(--bg-active-soft)'
+          : expanded
+            ? 'var(--bg-card-solid)'
+            : 'var(--bg-card)',
+        borderColor: highlighted
+          ? 'var(--accent)'
+          : expanded
+            ? 'var(--border-main)'
+            : 'var(--border-card)',
+      }}
+    >
+      {/* Collapsed Card Row (always visible, clicking toggles expansion) */}
+      <button
+        type="button"
+        onClick={onToggleExpand}
+        aria-expanded={expanded}
+        aria-controls={`source-details-${index}`}
+        className="flex w-full min-w-0 items-start gap-2.5 p-3 text-left border-0 bg-transparent cursor-pointer rounded-xl"
+      >
+        {/* Favicon Icon */}
+        <div className="pt-0.5">
+          <SourceFavicon
+            url={source.url}
+            explicitFavicon={source.faviconUrl}
+            publisher={publisher}
+            size="sm"
+          />
+        </div>
+
+        {/* Center: Publisher + [index] badge + Headline */}
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-1.5 text-[11px] leading-tight">
+            <span
+              className="inline-flex shrink-0 items-center rounded px-1.5 py-[1px] font-mono text-[10px] font-semibold"
+              style={{
+                backgroundColor: highlighted ? 'var(--accent)' : 'var(--bg-subtle)',
+                color: highlighted ? '#FFFFFF' : 'var(--text-secondary)',
+              }}
+            >
+              [{index}]
+            </span>
+            <span
+              className="truncate font-semibold text-[12px]"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              {publisher}
+            </span>
+            {formattedDate && (
+              <>
+                <span style={{ color: 'var(--text-faint)' }} aria-hidden="true">
+                  ·
+                </span>
+                <span
+                  className="shrink-0 text-[10.5px] font-normal"
+                  style={{ color: 'var(--text-faint)' }}
+                >
+                  {formattedDate}
+                </span>
+              </>
+            )}
+          </div>
+
+          <div
+            className={`mt-1 text-[13px] leading-[1.35] font-semibold transition-colors ${
+              expanded ? '' : 'line-clamp-2'
+            }`}
+            style={{ color: 'var(--text-primary)' }}
+          >
+            {headline}
+          </div>
+        </div>
+
+        {/* Right: Expand/Collapse Chevron */}
+        <span
+          className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md opacity-60 transition-transform duration-200 group-hover:opacity-100"
+          style={{ color: 'var(--text-muted)' }}
+          aria-hidden="true"
+        >
+          {expanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+        </span>
+      </button>
+
+      {/* Expanded Details Section */}
+      {expanded && (
+        <div
+          id={`source-details-${index}`}
+          className="border-t px-3 pt-2.5 pb-3 space-y-2.5 text-[12px] fade-up"
+          style={{ borderColor: 'var(--border-soft)' }}
+        >
+          {source.snippet && (
+            <p
+              className="m-0 text-[12px] leading-relaxed"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              {source.snippet}
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <span
+              className="inline-flex min-w-0 max-w-[260px] truncate text-[11px] font-mono"
+              style={{ color: 'var(--text-faint)' }}
+              title={source.url}
+            >
+              {source.url.replace(/^https?:\/\/(www\.)?/, '')}
+            </span>
+
+            <a
+              href={source.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="jv-press inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11.5px] font-semibold text-no-underline transition-colors"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-soft)',
+                color: 'var(--accent-strong)',
+              }}
+            >
+              <span>Open original article</span>
+              <ExternalLink size={12} strokeWidth={2} />
+            </a>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export interface SourcesListProps {
+  sources: MessageSource[];
+  loading?: boolean;
+  highlightedIndex?: number | null;
+  className?: string;
+  onOpenSourceUrl?: (url: string) => void;
+}
+
+/**
+ * Standardized Sources List with search filter, expand-all toggle, and responsive cards.
+ */
+export const SourcesList: React.FC<SourcesListProps> = ({
+  sources = [],
+  loading = false,
+  highlightedIndex = null,
+  className = '',
+}) => {
+  const cleanSources = useMemo(() => dedupeSources(sources), [sources]);
+  const [expandedMap, setExpandedMap] = useState<Record<number, boolean>>({});
+  const [filterQuery, setFilterQuery] = useState('');
+  const cardNodeRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+
+  // Auto-expand and scroll to highlighted citation if triggered
+  useEffect(() => {
+    if (highlightedIndex && highlightedIndex >= 1 && highlightedIndex <= cleanSources.length) {
+      setExpandedMap((prev) => ({ ...prev, [highlightedIndex]: true }));
+      const el = cardNodeRefs.current.get(highlightedIndex);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    }
+  }, [highlightedIndex, cleanSources.length]);
+
+  const filteredSources = useMemo(() => {
+    if (!filterQuery.trim()) return cleanSources;
+    const q = filterQuery.toLowerCase();
+    return cleanSources.filter((s) => {
+      const pub = formatSourcePublisherName(s.url, s.domain).toLowerCase();
+      const title = (s.title || '').toLowerCase();
+      const snippet = (s.snippet || '').toLowerCase();
+      const domain = (s.domain || '').toLowerCase();
+      return pub.includes(q) || title.includes(q) || snippet.includes(q) || domain.includes(q);
+    });
+  }, [cleanSources, filterQuery]);
+
+  const allExpanded =
+    filteredSources.length > 0 && filteredSources.every((_, i) => expandedMap[i + 1]);
+
+  const toggleAll = () => {
+    const nextState = !allExpanded;
+    const next: Record<number, boolean> = {};
+    filteredSources.forEach((_, i) => {
+      next[i + 1] = nextState;
+    });
+    setExpandedMap(next);
+  };
+
+  if (loading && cleanSources.length === 0) {
+    return (
+      <div className={`space-y-2.5 ${className}`} role="status" aria-label="Loading sources">
+        {[0, 1, 2, 3].map((idx) => (
+          <div
+            key={idx}
+            className="flex items-center gap-2.5 rounded-xl border p-3"
+            style={{
+              backgroundColor: 'var(--bg-card-solid)',
+              borderColor: 'var(--border-soft)',
+            }}
+          >
+            <div
+              className="jv-skeleton h-6 w-6 shrink-0 rounded-md"
+              style={{ '--sk-delay': `${idx * 90}ms` } as React.CSSProperties}
+            />
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div
+                className="jv-skeleton h-2.5 w-24 rounded-full"
+                style={{ '--sk-delay': `${idx * 90}ms` } as React.CSSProperties}
+              />
+              <div
+                className="jv-skeleton h-3 w-4/5 rounded-full"
+                style={{ '--sk-delay': `${idx * 90 + 40}ms` } as React.CSSProperties}
+              />
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  if (cleanSources.length === 0) {
+    return (
+      <div
+        className="rounded-xl border border-dashed p-6 text-center"
+        style={{
+          borderColor: 'var(--border-dashed)',
+          backgroundColor: 'transparent',
+        }}
+      >
+        <Globe size={24} className="mx-auto mb-2 opacity-40" />
+        <div className="text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+          No web search sources cited yet
+        </div>
+        <p className="mt-1 text-[12px] leading-relaxed" style={{ color: 'var(--text-faint)' }}>
+          Ask a question about current news or topics using <code>/research</code> or with Web Search enabled to view verified citations here.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`space-y-3 ${className}`}>
+      {/* Controls row: Search filter & Expand all */}
+      <div className="flex items-center justify-between gap-2">
+        {cleanSources.length > 3 ? (
+          <div
+            className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px]"
+            style={{
+              backgroundColor: 'var(--bg-input)',
+              borderColor: 'var(--border-soft)',
+            }}
+          >
+            <Search size={13} className="shrink-0 opacity-55" />
+            <input
+              type="text"
+              value={filterQuery}
+              onChange={(e) => setFilterQuery(e.target.value)}
+              placeholder="Filter sources…"
+              aria-label="Filter sources"
+              className="w-full min-w-0 border-0 bg-transparent text-[12px] outline-none placeholder:opacity-60"
+              style={{ color: 'var(--text-primary)' }}
+            />
+            {filterQuery && (
+              <button
+                type="button"
+                onClick={() => setFilterQuery('')}
+                aria-label="Clear filter"
+                className="shrink-0 border-0 bg-transparent p-0 opacity-60 hover:opacity-100"
+                style={{ color: 'inherit' }}
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="text-[12px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+            Verified References
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={toggleAll}
+          className="jv-hover jv-focus shrink-0 rounded-md border-0 bg-transparent px-2 py-1 text-[11px] font-medium transition-colors"
+          style={{ color: 'var(--accent-strong)' }}
+        >
+          {allExpanded ? 'Collapse all' : 'Expand all'}
+        </button>
+      </div>
+
+      {/* Cards list */}
+      <div className="space-y-2">
+        {filteredSources.map((src, idx) => {
+          const num = idx + 1;
+          const isExpanded = Boolean(expandedMap[num]);
+          const isHighlighted = highlightedIndex === num;
+
+          return (
+            <ExpandableSourceCard
+              key={`${src.url}_${num}`}
+              source={src}
+              index={num}
+              expanded={isExpanded}
+              onToggleExpand={() =>
+                setExpandedMap((prev) => ({ ...prev, [num]: !prev[num] }))
+              }
+              highlighted={isHighlighted}
+              domRef={(el) => {
+                if (el) cardNodeRefs.current.set(num, el);
+                else cardNodeRefs.current.delete(num);
+              }}
+            />
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+export interface MobileSourcesBottomSheetProps {
+  open: boolean;
+  onClose: () => void;
+  sources: MessageSource[];
+  loading?: boolean;
+  highlightedIndex?: number | null;
+  title?: string;
+}
+
+/**
+ * Mobile Expandable Bottom Sheet (<640px) inspired by "Add to chat" mobile panel.
+ */
+export const MobileSourcesBottomSheet: React.FC<MobileSourcesBottomSheetProps> = ({
+  open,
+  onClose,
+  sources = [],
+  loading = false,
+  highlightedIndex = null,
+  title = 'Sources & References',
+}) => {
+  const [sheetDragY, setSheetDragY] = useState(0);
+  const dragStartYRef = useRef<number | null>(null);
+  const dragCurrentYRef = useRef<number>(0);
+  const dragMovedRef = useRef(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const openedAtRef = useRef(0);
+  const cleanSources = useMemo(() => dedupeSources(sources), [sources]);
+
+  useEffect(() => {
+    if (open) {
+      openedAtRef.current = Date.now();
+      setSheetDragY(0);
+      dragStartYRef.current = null;
+      dragCurrentYRef.current = 0;
+      dragMovedRef.current = false;
+      const prevOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+      return () => {
+        document.body.style.overflow = prevOverflow;
+      };
+    }
+  }, [open]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && open) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const startDrag = (clientY: number, fromHandle: boolean) => {
+    const scroller = scrollRef.current;
+    if (!fromHandle && scroller && scroller.scrollTop > 2) return;
+    dragStartYRef.current = clientY;
+    dragCurrentYRef.current = 0;
+    dragMovedRef.current = false;
+  };
+
+  const moveDrag = (clientY: number) => {
+    if (dragStartYRef.current === null) return;
+    const dy = clientY - dragStartYRef.current;
+    if (Math.abs(dy) > 8) dragMovedRef.current = true;
+    if (dy > 0) {
+      dragCurrentYRef.current = dy;
+      setSheetDragY(dy);
+    }
+  };
+
+  const endDrag = () => {
+    const finalDy = dragCurrentYRef.current;
+    dragStartYRef.current = null;
+    dragCurrentYRef.current = 0;
+    if (finalDy > 68) {
+      setSheetDragY(0);
+      onClose();
+    } else {
+      setSheetDragY(0);
+    }
+    window.setTimeout(() => {
+      dragMovedRef.current = false;
+    }, 60);
+  };
+
+  const countLabel = `${cleanSources.length} ${cleanSources.length === 1 ? 'source' : 'sources'}`;
+
+  return (
+    <FloatingPortal>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        data-testid="mobile-sources-bottom-sheet"
+        className="fixed inset-0 z-[140] flex items-end justify-center bg-black/40 px-2 pt-10 pb-[calc(10px+env(safe-area-inset-bottom))] backdrop-blur-[3px]"
+        onClick={() => {
+          if (Date.now() - openedAtRef.current < 240) return;
+          onClose();
+        }}
+      >
+        {/* Outer drag container */}
+        <div
+          onClick={(e) => e.stopPropagation()}
+          onTouchStart={(e) => {
+            const target = e.target as HTMLElement | null;
+            if (target?.closest('input, textarea')) return;
+            const t = e.touches[0];
+            if (t) startDrag(t.clientY, Boolean(target?.closest('[data-sheet-handle="true"]')));
+          }}
+          onTouchMove={(e) => {
+            if (dragStartYRef.current === null) return;
+            const t = e.touches[0];
+            if (t) moveDrag(t.clientY);
+          }}
+          onTouchEnd={endDrag}
+          onTouchCancel={endDrag}
+          style={{
+            transform: sheetDragY > 0 ? `translate3d(0, ${sheetDragY}px, 0)` : undefined,
+            transition: sheetDragY > 0 ? 'none' : 'transform 200ms ease-out',
+          }}
+          className="w-full max-w-[540px]"
+        >
+          {/* Inner styled panel */}
+          <div
+            className="liquid-sheet-in flex max-h-[85vh] w-full flex-col rounded-t-[28px] border-t px-4 pt-2.5 pb-4 shadow-2xl"
+            style={{
+              backgroundColor: 'var(--bg-card-solid)',
+              borderColor: 'var(--border-card)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            {/* Small drag handle at the top */}
+            <div
+              data-sheet-handle="true"
+              className="mx-auto my-1.5 h-1.5 w-11 shrink-0 rounded-full cursor-grab active:cursor-grabbing opacity-35 hover:opacity-75 transition-opacity"
+              style={{ backgroundColor: 'var(--text-faint)' }}
+              aria-hidden="true"
+            />
+
+            {/* Header: Title + Dynamic Count + Close Button */}
+            <div className="flex shrink-0 items-center justify-between border-b pb-3 pt-1">
+              <div className="flex min-w-0 items-center gap-2">
+                <span
+                  className="flex h-7 w-7 items-center justify-center rounded-lg"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    color: 'var(--accent-strong)',
+                  }}
+                  aria-hidden="true"
+                >
+                  <Globe size={15} strokeWidth={2.1} />
+                </span>
+                <div>
+                  <h3 className="m-0 text-[15px] font-bold leading-tight tracking-[-0.01em]">
+                    {title}
+                  </h3>
+                  <div
+                    className="text-[11.5px] font-medium"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {loading ? 'Searching verified sources…' : countLabel}
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close sources sheet"
+                className="jv-hover jv-focus flex h-8 w-8 items-center justify-center rounded-full border-0 bg-transparent opacity-70 hover:opacity-100"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Scrollable list area */}
+            <div
+              ref={scrollRef}
+              className="min-h-0 flex-1 overflow-y-auto pt-3 pb-1 overscroll-contain"
+            >
+              <SourcesList
+                sources={cleanSources}
+                loading={loading}
+                highlightedIndex={highlightedIndex}
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+    </FloatingPortal>
+  );
+};
+
+export interface SourcesSectionProps {
   sources?: MessageSource[];
   loading?: boolean;
   highlightedIndex?: number | null;
   messageId: string;
   className?: string;
+  onOpenMobileSheet?: () => void;
+  onOpenDesktopSidebar?: () => void;
 }
 
+/**
+ * Backward-compatible SourcesSection wrapper.
+ */
 export const SourcesSection: React.FC<SourcesSectionProps> = ({
   sources = [],
   loading = false,
   highlightedIndex = null,
-  messageId,
   className = '',
 }) => {
-  const cardRefs = useRef<Array<HTMLAnchorElement | null>>([]);
-  const cleanSources = useMemo(() => dedupeSources(sources), [sources]);
-
-  useEffect(() => {
-    if (!highlightedIndex || highlightedIndex < 1 || highlightedIndex > cleanSources.length) return;
-    const el = cardRefs.current[highlightedIndex - 1];
-    if (!el) return;
-    el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    el.focus({ preventScroll: true });
-  }, [highlightedIndex, cleanSources.length]);
-
-  if (!loading && cleanSources.length === 0) return null;
-
-  const countLabel = loading
-    ? 'Searching verified sources…'
-    : `${cleanSources.length} ${cleanSources.length === 1 ? 'source' : 'sources'} found`;
-
   return (
     <section
       aria-label="Sources and references"
-      data-testid="sources-section"
-      className={`mt-3.5 rounded-2xl border p-3 sm:p-3.5 ${className}`}
+      className={`mt-2 rounded-2xl border p-3 ${className}`}
       style={{
         backgroundColor: 'var(--bg-activity)',
         borderColor: 'var(--border-soft)',
       }}
     >
-      {/* Header */}
-      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 px-0.5">
-        <div className="flex items-center gap-2">
-          <span
-            className="flex h-6 w-6 items-center justify-center rounded-lg"
-            style={{
-              backgroundColor: 'var(--bg-subtle)',
-              color: 'var(--accent-strong)',
-            }}
-            aria-hidden="true"
-          >
-            <Globe size={13} strokeWidth={2.1} />
-          </span>
-          <h3
-            className="m-0 text-[13px] font-semibold tracking-[-0.01em]"
-            style={{ color: 'var(--text-primary)' }}
-          >
-            Sources &amp; References
-          </h3>
+      <div className="mb-2 flex items-center justify-between gap-2 px-0.5">
+        <div className="flex items-center gap-1.5 text-[12.5px] font-semibold">
+          <Globe size={14} className="opacity-75" />
+          <span>Sources &amp; References</span>
         </div>
         <span
           className="rounded-full px-2 py-0.5 text-[11px] font-medium"
@@ -130,146 +763,14 @@ export const SourcesSection: React.FC<SourcesSectionProps> = ({
             color: 'var(--text-muted)',
           }}
         >
-          {countLabel}
+          {sources.length} sources
         </span>
       </div>
-
-      {/* Loading skeletons while web search is running */}
-      {loading && cleanSources.length === 0 ? (
-        <div
-          className="grid grid-cols-1 gap-2 sm:grid-cols-2"
-          role="status"
-          aria-label="Loading web search sources"
-        >
-          {[0, 1, 2, 3].map((idx) => (
-            <div
-              key={idx}
-              className="flex items-center gap-2.5 rounded-xl border p-2.5"
-              style={{
-                backgroundColor: 'var(--bg-card-solid)',
-                borderColor: 'var(--border-soft)',
-              }}
-            >
-              <div
-                className="jv-skeleton h-8 w-8 shrink-0 rounded-lg"
-                style={{ '--sk-delay': `${idx * 90}ms` } as React.CSSProperties}
-              />
-              <div className="min-w-0 flex-1 space-y-1.5">
-                <div
-                  className="jv-skeleton h-2.5 w-24 rounded-full"
-                  style={{ '--sk-delay': `${idx * 90}ms` } as React.CSSProperties}
-                />
-                <div
-                  className="jv-skeleton h-3 w-11/12 rounded-full"
-                  style={{ '--sk-delay': `${idx * 90 + 40}ms` } as React.CSSProperties}
-                />
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : (
-        /* Responsive Source Cards Grid: stacked on mobile, compact horizontal 2-col on desktop */
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {cleanSources.map((src, idx) => {
-            const num = idx + 1;
-            const publisher = formatSourcePublisherName(src.url, src.domain);
-            const formattedDate = formatSourceDate(src.publishedDate);
-            const headline = src.title?.trim() || publisher;
-            const isHighlighted = highlightedIndex === num;
-
-            return (
-              <a
-                key={`${src.url}_${num}`}
-                id={`source-${messageId}-${num}`}
-                ref={(el) => {
-                  cardRefs.current[idx] = el;
-                }}
-                href={src.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label={`Source ${num}: ${publisher} — ${headline}${formattedDate ? ` (${formattedDate})` : ''}`}
-                className="group jv-focus flex min-h-[62px] items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left no-underline transition-all duration-150 hover:-translate-y-[1px]"
-                style={{
-                  backgroundColor: isHighlighted ? 'var(--bg-active-soft)' : 'var(--bg-card-solid)',
-                  borderColor: isHighlighted ? 'var(--accent)' : 'var(--border-card)',
-                  boxShadow: isHighlighted
-                    ? '0 0 0 2px var(--accent-ring), var(--shadow-card)'
-                    : '0 1px 2px rgba(42, 31, 23, 0.04)',
-                  color: 'var(--text-primary)',
-                }}
-              >
-                {/* Icon 1: Actual Website Favicon */}
-                <div className="pt-0.5">
-                  <SourceFavicon
-                    url={src.url}
-                    explicitFavicon={src.faviconUrl}
-                    publisher={publisher}
-                  />
-                </div>
-
-                {/* Center: Publisher + Date + Headline + Optional Snippet */}
-                <div className="min-w-0 flex-1">
-                  <div className="flex min-w-0 items-center gap-1.5 text-[11px] leading-tight">
-                    <span
-                      className="inline-flex shrink-0 items-center rounded px-1 py-[1px] font-mono text-[10px] font-semibold"
-                      style={{
-                        backgroundColor: isHighlighted ? 'var(--accent)' : 'var(--bg-subtle)',
-                        color: isHighlighted ? '#FFFFFF' : 'var(--text-secondary)',
-                      }}
-                    >
-                      [{num}]
-                    </span>
-                    <span
-                      className="truncate font-semibold"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      {publisher}
-                    </span>
-                    {formattedDate && (
-                      <>
-                        <span style={{ color: 'var(--text-faint)' }} aria-hidden="true">
-                          ·
-                        </span>
-                        <span
-                          className="shrink-0 text-[10.5px] font-normal whitespace-nowrap"
-                          style={{ color: 'var(--text-faint)' }}
-                        >
-                          {formattedDate}
-                        </span>
-                      </>
-                    )}
-                  </div>
-
-                  <div
-                    className="mt-1 line-clamp-2 text-[12.5px] leading-[1.35] font-semibold transition-colors group-hover:underline group-hover:decoration-dotted group-hover:underline-offset-2"
-                    style={{ color: 'var(--text-primary)' }}
-                  >
-                    {headline}
-                  </div>
-
-                  {src.snippet && (
-                    <div
-                      className="mt-1 line-clamp-1 text-[11px] leading-snug"
-                      style={{ color: 'var(--text-faint)' }}
-                    >
-                      {src.snippet}
-                    </div>
-                  )}
-                </div>
-
-                {/* Icon 2: External Link Icon */}
-                <span
-                  className="mt-0.5 shrink-0 opacity-45 transition-all duration-150 group-hover:translate-x-[1px] group-hover:-translate-y-[1px] group-hover:opacity-100"
-                  style={{ color: 'var(--accent-strong)' }}
-                  aria-hidden="true"
-                >
-                  <ExternalLink size={14} strokeWidth={2} />
-                </span>
-              </a>
-            );
-          })}
-        </div>
-      )}
+      <SourcesList
+        sources={sources}
+        loading={loading}
+        highlightedIndex={highlightedIndex}
+      />
     </section>
   );
 };

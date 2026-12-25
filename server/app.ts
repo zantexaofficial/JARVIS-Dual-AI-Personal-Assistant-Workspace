@@ -31,6 +31,12 @@ import {
   searchTavilySmart,
   shouldAutoSearchWeb,
 } from './tavily.ts';
+import {
+  deleteFromStorage,
+  getStorageAuthenticationParameters,
+  isImageKitConfigured,
+  uploadToStorage,
+} from './imagekit.ts';
 import type {
   AssistantAccessMode,
   AssistantId,
@@ -631,7 +637,8 @@ export function extractReadableError(err: unknown): string {
 }
 
 export const app = express();
-app.use(express.json({ limit: '12mb' }));
+app.use(express.json({ limit: '32mb' }));
+app.use(express.urlencoded({ extended: true, limit: '32mb' }));
 
 // Health check (exposes no secrets)
 app.get('/api/health', (_req, res) => {
@@ -640,7 +647,58 @@ app.get('/api/health', (_req, res) => {
     configured: getApiKeys().length > 0,
     keyCount: getApiKeys().length,
     tavilyConfigured: Boolean(getTavilyApiKey()),
+    cloudStorageConfigured: isImageKitConfigured(),
   });
+});
+
+// Cloud file storage endpoints for images, documents, PDFs, and media assets
+app.post('/api/upload', async (req, res) => {
+  const body = req.body ?? {};
+  const file = body.file;
+  const fileName = typeof body.fileName === 'string' ? body.fileName : 'attachment';
+  const mimeType = typeof body.mimeType === 'string' ? body.mimeType : undefined;
+  const folder = typeof body.folder === 'string' ? body.folder : undefined;
+  const tags = Array.isArray(body.tags)
+    ? body.tags.filter((t: unknown): t is string => typeof t === 'string')
+    : undefined;
+
+  if (!file || typeof file !== 'string') {
+    res.status(400).json({ ok: false, error: 'File content (base64 or data URL) is required.' });
+    return;
+  }
+
+  try {
+    const result = await uploadToStorage({
+      file,
+      fileName,
+      mimeType,
+      folder,
+      tags,
+    });
+    res.json(result);
+  } catch (err) {
+    const errorMsg = extractReadableError(err);
+    res.status(500).json({ ok: false, error: errorMsg });
+  }
+});
+
+app.get('/api/storage/auth', (_req, res) => {
+  const params = getStorageAuthenticationParameters();
+  if (!params) {
+    res.json({ configured: false });
+    return;
+  }
+  res.json({ configured: true, ...params });
+});
+
+app.delete('/api/storage/files/:fileId', async (req, res) => {
+  const fileId = req.params.fileId;
+  if (!fileId) {
+    res.status(400).json({ ok: false, error: 'File ID is required.' });
+    return;
+  }
+  const ok = await deleteFromStorage(fileId);
+  res.json({ ok, fileId });
 });
 
 // Server-side Tavily live web search endpoint (keeps TAVILY_API_KEY exclusively on the server)

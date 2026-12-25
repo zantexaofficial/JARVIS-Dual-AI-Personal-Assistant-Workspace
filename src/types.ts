@@ -22,6 +22,10 @@ export interface ChatAttachment {
   sizeBytes?: number;
   dataUrl?: string;
   textContent?: string;
+  url?: string;
+  fileId?: string;
+  thumbnailUrl?: string;
+  isCloud?: boolean;
 }
 
 export interface MessageSource {

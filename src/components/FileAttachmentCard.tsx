@@ -195,8 +195,9 @@ export const ChatImageTile: React.FC<{
   onPreview: () => void;
 }> = ({ image, single = false, onPreview }) => {
   const [failed, setFailed] = useState(false);
+  const displaySrc = image.url || image.dataUrl;
 
-  if (!image.dataUrl || failed) {
+  if (!displaySrc || failed) {
     return (
       <ChatFileCard
         file={{
@@ -223,7 +224,7 @@ export const ChatImageTile: React.FC<{
       }}
     >
       <img
-        src={image.dataUrl}
+        src={displaySrc}
         alt={image.name}
         onError={() => setFailed(true)}
         className={`block bg-[var(--bg-subtle)] object-cover transition-transform duration-300 group-hover:scale-[1.02] ${
@@ -240,6 +241,9 @@ export interface PreviewModalTarget {
   mimeType: string;
   sizeBytes?: number;
   dataUrl?: string;
+  url?: string;
+  fileId?: string;
+  isCloud?: boolean;
   textContent?: string;
   subtitle?: string;
   conversationId?: string;
@@ -277,11 +281,12 @@ export const FilePreviewModal: React.FC<{
 
   const meta = classifyFileAttachment(file.name, file.mimeType);
   const sizeLabel = formatFileSize(file.sizeBytes);
+  const effectiveUrl = file.url || file.dataUrl;
   const isHtmlPreviewable = meta.previewKind === 'html' && Boolean(file.textContent);
-  const isImagePreviewable = file.kind === 'image' && Boolean(file.dataUrl) && !imgFailed;
-  const isPdfPreviewable = meta.previewKind === 'pdf' && Boolean(file.dataUrl);
-  const isAudioPreviewable = meta.previewKind === 'audio' && Boolean(file.dataUrl);
-  const isVideoPreviewable = meta.previewKind === 'video' && Boolean(file.dataUrl);
+  const isImagePreviewable = file.kind === 'image' && Boolean(effectiveUrl) && !imgFailed;
+  const isPdfPreviewable = meta.previewKind === 'pdf' && Boolean(effectiveUrl);
+  const isAudioPreviewable = meta.previewKind === 'audio' && Boolean(effectiveUrl);
+  const isVideoPreviewable = meta.previewKind === 'video' && Boolean(effectiveUrl);
   const hasText = typeof file.textContent === 'string' && file.textContent.length > 0;
 
   const handleCopy = async () => {
@@ -297,7 +302,7 @@ export const FilePreviewModal: React.FC<{
 
   const handleDownload = () => {
     try {
-      let href = file.dataUrl || '';
+      let href = effectiveUrl || '';
       let revokeAfter = false;
       if (!href && hasText) {
         const blob = new Blob([file.textContent || ''], {
@@ -310,6 +315,10 @@ export const FilePreviewModal: React.FC<{
       const a = document.createElement('a');
       a.href = href;
       a.download = file.name || 'download';
+      if (href.startsWith('http')) {
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+      }
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -319,7 +328,7 @@ export const FilePreviewModal: React.FC<{
     }
   };
 
-  const canDownload = Boolean(file.dataUrl || hasText);
+  const canDownload = Boolean(effectiveUrl || hasText);
 
   return createPortal(
     <div
@@ -421,7 +430,7 @@ export const FilePreviewModal: React.FC<{
         >
           {isImagePreviewable ? (
             <img
-              src={file.dataUrl}
+              src={effectiveUrl}
               alt={file.name}
               onError={() => setImgFailed(true)}
               className="mx-auto max-h-[60dvh] rounded-xl bg-white object-contain"
@@ -437,7 +446,7 @@ export const FilePreviewModal: React.FC<{
             <div className="flex flex-col gap-2">
               <iframe
                 title={`PDF preview of ${file.name}`}
-                src={file.dataUrl}
+                src={effectiveUrl}
                 className="h-[54dvh] w-full rounded-xl border-0 bg-white"
               />
               <p className="px-1 text-center text-[11.5px]" style={{ color: 'var(--text-faint)' }}>
@@ -447,13 +456,13 @@ export const FilePreviewModal: React.FC<{
           ) : isAudioPreviewable ? (
             <div className="flex min-h-[160px] flex-col items-center justify-center gap-4 p-6">
               <FileTypeBadge name={file.name} mimeType={file.mimeType} size="lg" />
-              <audio controls src={file.dataUrl} className="w-full max-w-md" />
+              <audio controls src={effectiveUrl} className="w-full max-w-md" />
             </div>
           ) : isVideoPreviewable ? (
             <video
               controls
               playsInline
-              src={file.dataUrl}
+              src={effectiveUrl}
               className="mx-auto max-h-[56dvh] w-full rounded-xl bg-black"
             />
           ) : hasText ? (

@@ -71,6 +71,18 @@ function sanitizeAttachmentsForFirestore(
     if (typeof att.sizeBytes === 'number' && Number.isFinite(att.sizeBytes) && att.sizeBytes >= 0) {
       clean.sizeBytes = Math.round(att.sizeBytes);
     }
+    if (typeof att.url === 'string' && att.url.trim()) {
+      clean.url = att.url.trim().slice(0, 2000);
+    }
+    if (typeof att.thumbnailUrl === 'string' && att.thumbnailUrl.trim()) {
+      clean.thumbnailUrl = att.thumbnailUrl.trim().slice(0, 2000);
+    }
+    if (typeof att.fileId === 'string' && att.fileId.trim()) {
+      clean.fileId = att.fileId.trim().slice(0, 120);
+    }
+    if (typeof att.isCloud === 'boolean') {
+      clean.isCloud = att.isCloud;
+    }
     // Avoid persisting huge base64 image/binary dataUrls to keep conversation docs compact (< 1MB)
     if (typeof att.textContent === 'string' && att.textContent.length > 0) {
       clean.textContent = att.textContent.slice(0, 8000);
@@ -95,6 +107,16 @@ function sanitizeMessagesForFirestore(messages: ChatMessage[]): Array<Record<str
     if (atts && atts.length > 0) entry.attachments = atts;
     if (Array.isArray(m.skillsUsed) && m.skillsUsed.length > 0) {
       entry.skillsUsed = m.skillsUsed.slice(0, 8);
+    }
+    if (Array.isArray(m.sources) && m.sources.length > 0) {
+      entry.sources = m.sources.slice(0, 20).map((s) => ({
+        url: String(s.url || '').slice(0, 1000),
+        title: String(s.title || '').slice(0, 200),
+        ...(s.domain ? { domain: String(s.domain).slice(0, 100) } : {}),
+        ...(s.faviconUrl ? { faviconUrl: String(s.faviconUrl).slice(0, 1000) } : {}),
+        ...(s.publishedDate ? { publishedDate: String(s.publishedDate).slice(0, 50) } : {}),
+        ...(s.snippet ? { snippet: String(s.snippet).slice(0, 400) } : {}),
+      }));
     }
     return entry;
   });

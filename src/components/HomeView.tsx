@@ -44,6 +44,7 @@ import type {
   ChatMessage,
   Conversation,
   MemoryItem,
+  MessageSource,
   Project,
   TaskRepeat,
 } from '../types.ts';
@@ -89,6 +90,10 @@ import {
   isScrollAtBottom,
   PULL_NEW_CHAT_THRESHOLD_PX,
 } from '../utils/pullNewChat.ts';
+import {
+  uploadDataUrlToCloudStorage,
+  uploadFileToCloudStorage,
+} from '../utils/cloudStorage.ts';
 import { AuraOrb } from './AuraOrb.tsx';
 import { CameraModal } from './CameraModal.tsx';
 import {
@@ -100,12 +105,17 @@ import {
   type PreviewModalTarget,
 } from './FileAttachmentCard.tsx';
 import { MarkdownRenderer } from './MarkdownRenderer.tsx';
-import { SourcesSection } from './SourcesSection.tsx';
+import {
+  CompactSourcesIndicator,
+  MobileSourcesBottomSheet,
+  SourcesList,
+} from './SourcesSection.tsx';
 import { ConfirmModal } from './ConfirmModal.tsx';
 import { FloatingMenu, type FloatingMenuItem } from './FloatingMenu.tsx';
 import { resolveEffectiveTheme } from '../utils/settings.ts';
 import { parseSlashTrigger, resolveSnowGreeting } from '../utils/winterSnow.ts';
 import {
+  dedupeSources,
   extractPlanChecklistItems,
   filterSkillDefinitions,
   getSkillDefinition,
@@ -160,11 +170,12 @@ interface HomeViewProps {
   onOpenLiveVoice: () => void;
   onOpenProjectInIde: (projectId: string) => void;
   onCloseRightPanel: () => void;
+  onOpenRightPanel?: () => void;
   onInputActiveChange?: (active: boolean) => void;
   onNewConversation?: () => void;
 }
 
-type RightTab = 'ctx' | 'tasks' | 'skills' | 'files' | 'memory';
+type RightTab = 'ctx' | 'tasks' | 'sources' | 'skills' | 'files' | 'memory';
 
 const PROMPT_ITEMS: Array<{
   label: string;
@@ -438,6 +449,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenLiveVoice,
   onOpenProjectInIde,
   onCloseRightPanel,
+  onOpenRightPanel,
   onInputActiveChange,
   onNewConversation,
 }) => {
@@ -467,6 +479,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
     index: number;
   } | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
+  const [mobileSourcesSheet, setMobileSourcesSheet] = useState<{
+    open: boolean;
+    sources: MessageSource[];
+    messageId?: string;
+    highlightedIndex?: number | null;
+  }>({ open: false, sources: [] });
+  const [selectedSourcesMsgId, setSelectedSourcesMsgId] = useState<string | null>(null);
 
   const photoInputId = useId();
   const cameraInputId = useId();
@@ -839,6 +858,23 @@ export const HomeView: React.FC<HomeViewProps> = ({
       if (incomingFiles.length > availableSlots) {
         showAttachmentNotice(`Only the first ${availableSlots} image(s) were added (max ${MAX_CHAT_IMAGES}).`);
       }
+      // Upload images in background to cloud storage for CDN delivery
+      for (const item of valid) {
+        if (item.dataUrl) {
+          uploadDataUrlToCloudStorage(item.dataUrl, item.name, {
+            mimeType: item.mimeType,
+            id: item.id,
+          })
+            .then((cloudAtt) => {
+              if (cloudAtt.url) {
+                setAttachedImages((current) =>
+                  current.map((img) => (img.id === item.id ? { ...img, ...cloudAtt } : img)),
+                );
+              }
+            })
+            .catch(() => {});
+        }
+      }
     } else if (oversized.length > 0) {
       showAttachmentNotice('Image is too large. Please pick an image under 12 MB.');
     } else {
@@ -934,6 +970,26 @@ export const HomeView: React.FC<HomeViewProps> = ({
           showAttachmentNotice(`Added first ${availableSlots} file(s) (max ${MAX_CHAT_FILES}).`);
         } else if (skippedLarge) {
           showAttachmentNotice('Some files exceeded 10 MB and were skipped.');
+        }
+
+        // Upload documents and files in background to cloud storage
+        for (let i = 0; i < added.length; i++) {
+          const rawFile = toProcess[i];
+          const item = added[i];
+          if (rawFile && item) {
+            uploadFileToCloudStorage(rawFile, {
+              textContent: item.textContent,
+              id: item.id,
+            })
+              .then((cloudAtt) => {
+                if (cloudAtt.url) {
+                  setAttachedFiles((current) =>
+                    current.map((f) => (f.id === item.id ? { ...f, ...cloudAtt } : f)),
+                  );
+                }
+              })
+              .catch(() => {});
+          }
         }
       } else if (skippedLarge) {
         showAttachmentNotice('File is too large. Please attach files under 10 MB.');
@@ -1120,6 +1176,27 @@ export const HomeView: React.FC<HomeViewProps> = ({
   );
   const doneCount = displayedTasks.filter((t) => t.task.done).length;
 
+  const chatAllSources = useMemo(() => {
+    const msgs = activeConv?.messages ?? [];
+    const all: MessageSource[] = [];
+    for (const m of msgs) {
+      if (Array.isArray(m.sources)) all.push(...m.sources);
+    }
+    return dedupeSources(all);
+  }, [activeConv?.messages]);
+
+  const activeSourcesForSidebar = useMemo(() => {
+    if (selectedSourcesMsgId) {
+      const target = activeConv?.messages.find((m) => m.id === selectedSourcesMsgId);
+      if (target?.sources && target.sources.length > 0) return target.sources;
+    }
+    const msgsWithSources = (activeConv?.messages ?? []).filter(
+      (m) => m.sources && m.sources.length > 0,
+    );
+    const latest = msgsWithSources[msgsWithSources.length - 1];
+    return latest?.sources && latest.sources.length > 0 ? latest.sources : chatAllSources;
+  }, [selectedSourcesMsgId, activeConv?.messages, chatAllSources]);
+
   return (
     <div className="relative flex min-h-0 flex-1 overflow-hidden">
       {/* Animated Mobile Backdrop for Right Workspace Drawer */}
@@ -1157,13 +1234,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
           onWheel={handleChatWheel}
           className={`relative z-[12] flex min-h-0 w-full flex-col items-center overscroll-y-contain px-4 sm:px-6 ${
             !hasMessages
-              ? 'flex-1 overflow-y-auto md:mt-auto md:flex-none md:overflow-visible'
+              ? 'flex-1 overflow-y-auto md:mt-auto md:shrink md:overflow-y-auto [@media(min-height:660px)]:md:flex-none [@media(min-height:660px)]:md:overflow-visible'
               : 'flex-1 overflow-y-auto'
           }`}
         >
           <div
-            className={`flex w-full max-w-[720px] flex-1 flex-col pt-4 ${
-              !hasMessages ? (winterEnabled ? 'pb-6 md:pb-24' : 'pb-6 md:pb-14') : 'pb-6'
+            className={`flex w-full max-w-[720px] flex-1 flex-col pt-3 md:pt-3 ${
+              !hasMessages
+                ? winterEnabled
+                  ? 'pb-6 jv-welcome-gap-winter'
+                  : 'pb-6 jv-welcome-gap'
+                : 'pb-6'
             }`}
             style={{
               transform: pullState.visualOffset > 0 ? `translate3d(0, ${-pullState.visualOffset * 0.55}px, 0)` : undefined,
@@ -1172,13 +1253,21 @@ export const HomeView: React.FC<HomeViewProps> = ({
           >
             {!hasMessages ? (
               /* Clean Editorial Welcome Stage */
-              <div className="flex flex-1 flex-col items-center justify-center py-3 md:flex-none md:py-0">
+              <div className="flex flex-1 flex-col items-center justify-center py-2 md:flex-none md:py-0">
                 {(!winterEnabled || dictating || isStreaming) && (
-                  <AuraOrb
-                    assistant={activeAssistant}
-                    state={dictating ? 'listening' : isStreaming ? 'thinking' : 'idle'}
-                    size={winterEnabled ? 'md' : 'lg'}
-                  />
+                  <div
+                    className={
+                      winterEnabled
+                        ? 'flex shrink-0 items-center justify-center'
+                        : 'jv-welcome-orb-slot flex shrink-0 items-center justify-center'
+                    }
+                  >
+                    <AuraOrb
+                      assistant={activeAssistant}
+                      state={dictating ? 'listening' : isStreaming ? 'thinking' : 'idle'}
+                      size={winterEnabled ? 'md' : 'lg'}
+                    />
+                  </div>
                 )}
 
                 {/* Winter Seasonal Greeting (Claude-style starburst above serif headline on mobile & desktop) */}
@@ -1213,13 +1302,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     </h1>
                   </div>
                 ) : (
-                  <h1 className="font-serif-display mt-3 text-center text-[31px] leading-[1.14] font-medium tracking-[-0.02em] sm:text-[38px]">
+                  <h1 className="font-serif-display jv-welcome-title text-center text-[31px] leading-[1.14] font-medium tracking-[-0.02em] sm:text-[38px]">
                     {getGreetingByHour(new Date().getHours(), settings.general.addressMeAs)}
                   </h1>
                 )}
 
                 <p
-                  className="mt-2 max-w-[440px] text-center text-[14px] leading-relaxed font-normal sm:text-[14.5px]"
+                  className="mt-1.5 max-w-[440px] text-center text-[13.5px] leading-relaxed font-normal sm:mt-2 sm:text-[14.5px]"
                   style={{ color: 'var(--text-muted)' }}
                 >
                   {greetingHint}
@@ -1408,36 +1497,28 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             content={msg.content}
                             sources={msg.sources}
                             onCitationClick={(sourceNumber) => {
-                              setHighlightedCitation({ msgId: msg.id, index: sourceNumber });
-                              if (highlightTimerRef.current !== null) {
-                                window.clearTimeout(highlightTimerRef.current);
+                              if (isNarrowSheet) {
+                                setMobileSourcesSheet({
+                                  open: true,
+                                  sources: msg.sources || [],
+                                  messageId: msg.id,
+                                  highlightedIndex: sourceNumber,
+                                });
+                              } else {
+                                setSelectedSourcesMsgId(msg.id);
+                                setRightTab('sources');
+                                onOpenRightPanel?.();
+                                setHighlightedCitation({ msgId: msg.id, index: sourceNumber });
+                                if (highlightTimerRef.current !== null) {
+                                  window.clearTimeout(highlightTimerRef.current);
+                                }
+                                highlightTimerRef.current = window.setTimeout(() => {
+                                  setHighlightedCitation(null);
+                                }, 3500);
                               }
-                              highlightTimerRef.current = window.setTimeout(() => {
-                                setHighlightedCitation((curr) =>
-                                  curr?.msgId === msg.id && curr?.index === sourceNumber
-                                    ? null
-                                    : curr,
-                                );
-                              }, 3200);
                             }}
                           />
                         )}
-
-                        {/* Premium Web Search Sources & References Cards */}
-                        <SourcesSection
-                          messageId={msg.id}
-                          sources={msg.sources}
-                          loading={
-                            msg.status === 'streaming' &&
-                            (msg.activeSkillId === 'research' || settings.ai.webSearchEnabled) &&
-                            (!msg.sources || msg.sources.length === 0)
-                          }
-                          highlightedIndex={
-                            highlightedCitation?.msgId === msg.id
-                              ? highlightedCitation.index
-                              : null
-                          }
-                        />
 
                         {/* Saveable Checklist Card for /plan or checkbox-bearing responses */}
                         {msg.status !== 'streaming' &&
@@ -1537,8 +1618,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           </div>
                         )}
 
-                        {msg.content && msg.status !== 'streaming' && (
-                          <div className="mt-2 flex items-center gap-0.5 opacity-80 transition-opacity sm:opacity-65 sm:group-hover:opacity-100">
+                        {(msg.content || (msg.sources && msg.sources.length > 0)) && (
+                          <div className="mt-2 flex flex-wrap items-center gap-1 opacity-85 transition-opacity sm:opacity-70 sm:group-hover:opacity-100">
                             <button
                               type="button"
                               onClick={() => handleCopy(msg)}
@@ -1580,6 +1661,33 @@ export const HomeView: React.FC<HomeViewProps> = ({
                                 <RefreshCw size={13} />
                                 <span>Retry</span>
                               </button>
+                            )}
+
+                            {/* Compact Sources Indicator in chat response toolbar */}
+                            {((msg.sources && msg.sources.length > 0) ||
+                              (msg.status === 'streaming' &&
+                                (msg.activeSkillId === 'research' || settings.ai.webSearchEnabled))) && (
+                              <CompactSourcesIndicator
+                                sources={msg.sources}
+                                loading={
+                                  msg.status === 'streaming' &&
+                                  (!msg.sources || msg.sources.length === 0)
+                                }
+                                onClick={() => {
+                                  if (isNarrowSheet) {
+                                    setMobileSourcesSheet({
+                                      open: true,
+                                      sources: msg.sources || [],
+                                      messageId: msg.id,
+                                      highlightedIndex: null,
+                                    });
+                                  } else {
+                                    setSelectedSourcesMsgId(msg.id);
+                                    setRightTab('sources');
+                                    onOpenRightPanel?.();
+                                  }
+                                }}
+                              />
                             )}
                           </div>
                         )}
@@ -1716,9 +1824,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <div
           className={`relative z-[30] w-full max-w-[720px] shrink-0 px-3 sm:px-6 ${
             inputActive
-              ? 'pb-[calc(10px+env(safe-area-inset-bottom))] md:pb-4'
-              : 'pb-[calc(62px+env(safe-area-inset-bottom))] md:pb-4'
-          }`}
+              ? 'pb-[calc(10px+env(safe-area-inset-bottom))] md:pb-3.5'
+              : 'pb-[calc(62px+env(safe-area-inset-bottom))] md:pb-3.5'
+          } ${!hasMessages ? 'jv-welcome-composer-wrap' : ''}`}
         >
           <div
             ref={(node) => {
@@ -2242,14 +2350,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
         {/* Desktop New-Chat Quick Starter Prompts & Vertical Centering Spacer */}
         {!hasMessages && (
-          <div className="relative z-[12] hidden w-full max-w-[720px] shrink-0 flex-col items-center px-6 pt-3 pb-6 md:mb-auto md:flex">
-            <div className="grid w-full max-w-[640px] grid-cols-4 gap-2.5">
+          <div className="jv-welcome-cards-wrap relative z-[12] hidden w-full max-w-[720px] shrink-0 flex-col items-center px-6 md:mb-auto md:flex">
+            <div className="grid w-full grid-cols-2 gap-2.5 sm:grid-cols-4">
               {PROMPT_ITEMS.map(({ label, prompt, icon: Icon }, idx) => (
                 <button
                   key={label}
                   type="button"
                   onClick={() => handleSubmit(prompt)}
-                  className="jv-card-lift fade-up jv-focus flex flex-col items-start gap-2.5 rounded-2xl border px-3.5 py-3 text-left"
+                  className="jv-card-lift jv-welcome-card fade-up jv-focus flex rounded-2xl border text-left"
                   style={{
                     animationDelay: `${idx * 55}ms`,
                     backgroundColor: 'var(--bg-card)',
@@ -2258,7 +2366,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   }}
                 >
                   <span
-                    className="flex h-7 w-7 items-center justify-center rounded-lg"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
                     style={{
                       backgroundColor: 'var(--bg-subtle)',
                       color: profile.accentStrongHex,
@@ -2268,7 +2376,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   >
                     <Icon size={14} />
                   </span>
-                  <span className="text-[12.5px] leading-snug font-semibold whitespace-nowrap">
+                  <span className="min-w-0 text-[12.5px] leading-snug font-semibold">
                     {label}
                   </span>
                 </button>
@@ -2297,10 +2405,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
               onCloseRightPanel();
             }
           }}
-          className={`fixed inset-y-0 right-0 z-40 flex shrink-0 touch-pan-y flex-col overflow-hidden rounded-l-[28px] border-y border-l transition-[transform,width,margin,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] lg:static lg:z-auto lg:my-2.5 lg:rounded-[24px] ${
+          className={`fixed inset-y-0 right-0 z-40 flex shrink-0 touch-pan-y flex-col overflow-hidden rounded-l-[28px] border-y border-l transition-[transform,width,margin,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] lg:static lg:z-auto lg:h-full lg:rounded-none lg:border-l lg:border-y-0 lg:my-0 lg:mr-0 ${
             rightOpen
-              ? 'w-[88vw] max-w-[344px] translate-x-0 opacity-100 lg:mr-2.5 lg:w-[324px] lg:border'
-              : 'pointer-events-none w-[88vw] max-w-[344px] translate-x-full border-transparent opacity-0 lg:mr-0 lg:w-0 lg:translate-x-0 lg:border-0 lg:opacity-0'
+              ? 'w-[88vw] max-w-[344px] translate-x-0 opacity-100 lg:w-[324px] lg:border-l'
+              : 'pointer-events-none w-[88vw] max-w-[344px] translate-x-full border-transparent opacity-0 lg:w-0 lg:translate-x-0 lg:border-0 lg:opacity-0'
           }`}
           style={{
             backgroundColor: 'var(--bg-sidebar)',
@@ -2313,7 +2421,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             {/* Claude-Matched Editorial Header */}
             <div className="flex shrink-0 items-center justify-between px-5 pt-4 pb-2.5">
               <div className="flex min-w-0 items-center gap-2">
-                <h2 className="font-serif-display truncate text-[22px] leading-none font-medium tracking-[-0.02em]">
+                <h2 className="font-serif-display text-[21px] leading-none font-medium tracking-[-0.02em]">
                   Workspace
                 </h2>
                 {analyzingWorkspace && (
@@ -2352,6 +2460,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 [
                   ['ctx', 'Context'],
                   ['tasks', 'Tasks'],
+                  [
+                    'sources',
+                    activeSourcesForSidebar.length > 0
+                      ? `Sources (${activeSourcesForSidebar.length})`
+                      : 'Sources',
+                  ],
                   ['skills', 'Skills'],
                   ['files', 'Files'],
                   ['memory', 'Memory'],
@@ -2941,6 +3055,39 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </div>
               )}
 
+              {/* SOURCES TAB: Real Web Search Citations & References */}
+              {rightTab === 'sources' && (
+                <div className="fade-up space-y-3">
+                  <div className="flex items-center justify-between gap-2 px-0.5">
+                    <span
+                      className="text-[11.5px] font-semibold"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      {selectedSourcesMsgId
+                        ? 'Selected message citations'
+                        : 'Web search citations'}
+                    </span>
+                    {selectedSourcesMsgId &&
+                      chatAllSources.length > activeSourcesForSidebar.length && (
+                        <button
+                          type="button"
+                          tabIndex={rightOpen ? 0 : -1}
+                          onClick={() => setSelectedSourcesMsgId(null)}
+                          className="jv-hover jv-focus rounded px-1.5 py-0.5 text-[11px] font-medium"
+                          style={{ color: 'var(--accent-strong)' }}
+                        >
+                          Show all in chat
+                        </button>
+                      )}
+                  </div>
+                  <SourcesList
+                    sources={activeSourcesForSidebar}
+                    loading={isStreaming && activeSourcesForSidebar.length === 0}
+                    highlightedIndex={highlightedCitation?.index ?? null}
+                  />
+                </div>
+              )}
+
               {/* SKILLS TAB: Claude-Like Modular AI Skills Across All Chats */}
               {rightTab === 'skills' && (
                 <div className="fade-up space-y-2.5">
@@ -3518,6 +3665,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
           if (confirmClearConvId) onClearConversation(confirmClearConvId);
           setConfirmClearConvId(null);
         }}
+      />
+
+      {/* Mobile Sources Expandable Bottom Sheet (<640px) */}
+      <MobileSourcesBottomSheet
+        open={mobileSourcesSheet.open}
+        onClose={() => setMobileSourcesSheet((prev) => ({ ...prev, open: false }))}
+        sources={mobileSourcesSheet.sources}
+        loading={isStreaming && mobileSourcesSheet.sources.length === 0}
+        highlightedIndex={mobileSourcesSheet.highlightedIndex}
       />
     </div>
   );

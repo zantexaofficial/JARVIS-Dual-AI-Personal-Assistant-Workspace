@@ -451,6 +451,94 @@
 .dark .aura-sheet-bg {
   background: radial-gradient(740px 340px at 50% 8%, rgba(255, 150, 50, 0.08), transparent 68%), var(--bg-editor);
 }
+
+/* Height-aware home welcome stage so orb, composer, and starter cards fit without clipping on short laptop viewports */
+.jv-welcome-orb-slot {
+  height: 176px;
+}
+.jv-welcome-orb-slot > div {
+  transform-origin: center center;
+}
+.jv-welcome-title {
+  margin-top: 12px;
+}
+.jv-welcome-cards-wrap {
+  padding-top: 12px;
+  padding-bottom: 24px;
+}
+.jv-welcome-card {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+}
+@media (min-width: 768px) {
+  .jv-welcome-gap {
+    padding-bottom: 40px;
+  }
+  .jv-welcome-gap-winter {
+    padding-bottom: 84px;
+  }
+  .jv-welcome-composer-wrap {
+    padding-bottom: 14px;
+  }
+}
+@media (min-width: 768px) and (max-height: 780px) {
+  .jv-welcome-orb-slot {
+    height: 136px;
+  }
+  .jv-welcome-orb-slot > div {
+    transform: scale(0.84);
+  }
+  .jv-welcome-title {
+    margin-top: 8px;
+    font-size: 34px;
+  }
+  .jv-welcome-gap {
+    padding-bottom: 24px;
+  }
+  .jv-welcome-gap-winter {
+    padding-bottom: 48px;
+  }
+  .jv-welcome-cards-wrap {
+    padding-top: 8px;
+    padding-bottom: 16px;
+  }
+  .jv-welcome-composer-wrap {
+    padding-bottom: 10px;
+  }
+}
+@media (min-width: 768px) and (max-height: 640px) {
+  .jv-welcome-orb-slot {
+    height: 106px;
+  }
+  .jv-welcome-orb-slot > div {
+    transform: scale(0.68);
+  }
+  .jv-welcome-title {
+    margin-top: 6px;
+    font-size: 30px;
+  }
+  .jv-welcome-gap {
+    padding-bottom: 16px;
+  }
+  .jv-welcome-gap-winter {
+    padding-bottom: 28px;
+  }
+  .jv-welcome-cards-wrap {
+    padding-top: 6px;
+    padding-bottom: 12px;
+  }
+  .jv-welcome-card {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 11px;
+  }
+  .jv-welcome-composer-wrap {
+    padding-bottom: 8px;
+  }
+}
 .aura-panel-glow {
   background: radial-gradient(420px 220px at 50% 0%, var(--accent-radial), transparent 70%), var(--bg-canvas);
 }

@@ -2905,6 +2905,7 @@ export default function App() {
                 setScreen('ide');
               }}
               onCloseRightPanel={() => setRightOpen(false)}
+              onOpenRightPanel={() => setRightOpen(true)}
               onInputActiveChange={setComposerInputActive}
               onNewConversation={() => handleNewConversation(true)}
             />
