@@ -1378,6 +1378,125 @@ test('sidebar defaults keep right Tasks panel closed on refresh and long-press h
   assert.equal(formatConversationShareText({ title: 'Empty chat', messages: [] }), 'Empty chat');
 });
 
+test('commandSearch groups attention/recents/actions, filters tabs, matches queries, and cycles tabs', async () => {
+  const { buildCommandSearchResults, cycleCommandSearchTab } = await import('../commandSearch.ts');
+  const now = new Date('2026-12-24T12:00:00.000Z').getTime();
+
+  const conversations: Conversation[] = [
+    {
+      id: 'c1',
+      title: 'Zantexa company PPTX deck',
+      pinned: true,
+      archived: false,
+      createdAt: '2026-12-24T10:00:00.000Z',
+      updatedAt: '2026-12-24T11:30:00.000Z',
+      messages: [
+        {
+          id: 'm1',
+          role: 'user',
+          content: 'Check this business pack',
+          timestamp: '2026-12-24T11:20:00.000Z',
+          attachments: [
+            {
+              id: 'att1',
+              kind: 'file',
+              name: 'Bayt Al Hikmah business pack.docx',
+              mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            },
+          ],
+        },
+      ],
+      tasks: [
+        {
+          id: 't1',
+          text: 'Send final slides',
+          done: false,
+          dueAt: '2026-12-24T14:00:00.000Z',
+        },
+      ],
+    },
+    {
+      id: 'c2',
+      title: 'Bayt Al Hikmah digital library website',
+      pinned: false,
+      archived: false,
+      createdAt: '2026-12-24T09:00:00.000Z',
+      updatedAt: '2026-12-24T10:00:00.000Z',
+      messages: [{ id: 'm2', role: 'user', content: 'Design the hero section', timestamp: '2026-12-24T10:00:00.000Z' }],
+      tasks: [],
+    },
+  ];
+
+  const projects: Project[] = [
+    {
+      id: 'p1',
+      name: 'Bayt Al Hikmah',
+      description: 'Library web app',
+      kind: 'client',
+      status: 'active',
+      stack: ['React'],
+      tileGradient: 'linear-gradient(160deg,#F58A4B,#C2511F)',
+      createdAt: '2026-12-24T08:00:00.000Z',
+      updatedAt: '2026-12-24T09:30:00.000Z',
+      files: [
+        { id: 'f1', name: 'App.tsx', path: 'src/App.tsx', type: 'file', language: 'tsx', updatedAt: '2026-12-24T09:30:00.000Z' },
+      ],
+    },
+  ];
+
+  const all = buildCommandSearchResults({ conversations, projects, query: '', tab: 'all', nowMs: now });
+  assert.equal(all.attention.length, 1);
+  assert.equal(all.attention[0].title, 'Zantexa company PPTX deck');
+  assert.ok(all.recents.some((r) => r.kind === 'artifact' && r.meta === 'Docs'));
+  assert.ok(all.recents.some((r) => r.kind === 'project' && r.title === 'Bayt Al Hikmah'));
+  assert.equal(all.actions[0].title, 'New session');
+
+  const codeOnly = buildCommandSearchResults({ conversations, projects, query: '', tab: 'code', nowMs: now });
+  assert.equal(codeOnly.recents.length, 1);
+  assert.equal(codeOnly.recents[0].filePath, 'src/App.tsx');
+
+  const scheduledOnly = buildCommandSearchResults({ conversations, projects, query: '', tab: 'scheduled', nowMs: now });
+  assert.equal(scheduledOnly.attention.length, 1);
+  assert.equal(scheduledOnly.attention[0].title, 'Send final slides');
+
+  const filtered = buildCommandSearchResults({
+    conversations,
+    projects,
+    query: 'pptx',
+    tab: 'all',
+    nowMs: now,
+  });
+  assert.equal(filtered.attention.length, 2);
+  assert.ok(filtered.attention.some((item) => item.kind === 'session'));
+  assert.ok(filtered.attention.some((item) => item.kind === 'scheduled'));
+  assert.equal(filtered.recents.length, 1);
+  assert.equal(filtered.recents[0].kind, 'artifact');
+
+  assert.equal(cycleCommandSearchTab('all', 1), 'artifacts');
+  assert.equal(cycleCommandSearchTab('all', -1), 'scheduled');
+  assert.equal(cycleCommandSearchTab('scheduled', 1), 'all');
+});
+
+test('cleanErrorMessage and isTransientNetworkError gracefully handle Firestore unavailable and offline states', async () => {
+  const { cleanErrorMessage, isTransientNetworkError } = await import('../chatRetry.ts');
+
+  const unavailableErr = Object.assign(new Error('The operation could not be completed'), {
+    code: 'unavailable',
+  });
+  assert.equal(isTransientNetworkError(unavailableErr), true);
+  assert.equal(cleanErrorMessage(unavailableErr), 'You are offline — cached workspace active.');
+  assert.equal(
+    cleanErrorMessage(new Error('FirebaseError: [code=unavailable]: The operation could not be completed')),
+    'You are offline — cached workspace active.',
+  );
+  assert.equal(
+    cleanErrorMessage(new Error('Network timeout')),
+    'You are offline — cached workspace active.',
+  );
+  assert.equal(isTransientNetworkError(new Error('Missing or insufficient permissions')), false);
+});
+
+
 
 
 

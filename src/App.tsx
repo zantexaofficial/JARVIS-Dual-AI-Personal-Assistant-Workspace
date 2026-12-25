@@ -5,7 +5,6 @@ import {
   Check,
   MessageSquare,
   PanelRight,
-  Plus,
   Search,
   X,
 } from 'lucide-react';
@@ -84,7 +83,6 @@ import {
   deriveConversationTitle,
   detectForgetIntent,
   extractMemoryCandidateFromMessage,
-  filterConversationsByQuery,
   findMemoriesToForget,
   parseMemoryScopeHint,
   type AddMemoryOptions,
@@ -126,6 +124,7 @@ import { LiveVoiceView } from './components/LiveVoiceView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
 import { BrandView } from './components/BrandView.tsx';
 import { WorkspaceSkeleton } from './components/WorkspaceSkeleton.tsx';
+import { CommandSearchModal } from './components/CommandSearchModal.tsx';
 
 function createEmptyConversation(): Conversation {
   const now = new Date().toISOString();
@@ -747,7 +746,12 @@ export default function App() {
 
       saveCachedWorkspaceSnapshot(uid, { ...userProfile, settings: curr.settings, activeAssistant: curr.activeAssistant }, curr);
       runSync().catch((err) => {
-        console.error('Firestore background sync error:', err);
+        const msg = cleanErrorMessage(err);
+        if (msg.toLowerCase().includes('offline')) {
+          console.info('Firestore sync queued offline:', msg);
+        } else {
+          console.error('Firestore background sync error:', err);
+        }
       });
     }, 1100);
 
@@ -813,8 +817,6 @@ export default function App() {
         const conv = createEmptyConversation();
         setStore((prev) => ({ ...prev, conversations: [conv, ...prev.conversations] }));
         setActiveConversationId(conv.id);
-      } else if (e.key === 'Escape' && quickSearchOpen) {
-        setQuickSearchOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1794,7 +1796,7 @@ export default function App() {
         ? activeProject?.name || ''
         : '';
   const hasRightCapsuleAction = showRightToggle || screen === 'live-voice';
-  const quickSearchResults = filterConversationsByQuery(store.conversations, quickSearchQuery);
+  // CommandSearchModal handles unified indexing/filtering across conversations, projects, files, code & scheduled tasks.
 
   const isDarkUi = effectiveTheme === 'dark';
   const topButtonBg = isVoiceDark
@@ -2851,115 +2853,65 @@ export default function App() {
           onClose={() => setSettingsOpen(false)}
         />
       )}
-      {/* Quick Search Chats Modal */}
-      {quickSearchOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Search chats"
-          className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 px-4 pt-16 sm:pt-24"
-          onClick={() => setQuickSearchOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="fade-up w-full max-w-md overflow-hidden rounded-2xl border"
-            style={{
-              backgroundColor: 'var(--bg-card-solid)',
-              borderColor: 'var(--border-card)',
-              boxShadow: 'var(--shadow-menu)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            <div
-              className="flex items-center gap-2.5 border-b px-3.5 py-2.5"
-              style={{ borderColor: 'var(--border-soft)' }}
-            >
-              <Search size={16} style={{ color: 'var(--text-muted)' }} />
-              <input
-                autoFocus
-                aria-label="Search conversations"
-                placeholder="Search chats by title or message…"
-                value={quickSearchQuery}
-                onChange={(e) => setQuickSearchQuery(e.target.value)}
-                className="min-w-0 flex-1 border-0 bg-transparent text-[14px] outline-none"
-                style={{ color: 'var(--text-primary)' }}
-              />
-              <button
-                type="button"
-                onClick={() => setQuickSearchOpen(false)}
-                aria-label="Close search"
-                className="jv-hover jv-focus flex h-8 w-8 items-center justify-center rounded-full border-0 bg-transparent"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <div className="max-h-[320px] overflow-y-auto p-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  handleNewConversation();
-                  handleSelectScreen('home');
-                  setQuickSearchOpen(false);
-                }}
-                className="jv-hover jv-focus mb-1 flex h-10 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-3 text-left text-[13.5px] font-semibold"
-                style={{ color: 'var(--accent-strong)' }}
-              >
-                <Plus size={15} />
-                <span>Start a new chat</span>
-              </button>
-
-              {quickSearchResults.map((conv) => {
-                const isSelected = conv.id === activeConv?.id && screen === 'home';
-                const lastLine = conv.messages[conv.messages.length - 1]?.content ?? '';
-                return (
-                  <button
-                    key={conv.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveConversationId(conv.id);
-                      handleSelectScreen('home');
-                      setQuickSearchOpen(false);
-                    }}
-                    className="jv-hover jv-focus flex w-full items-center gap-2.5 rounded-xl border-0 px-3 py-2 text-left transition-colors"
-                    style={{
-                      backgroundColor: isSelected ? 'var(--bg-active-soft)' : 'transparent',
-                      color: 'var(--text-primary)',
-                    }}
-                  >
-                    <MessageSquare
-                      size={15}
-                      className="shrink-0"
-                      style={{ color: isSelected ? 'var(--accent-strong)' : 'var(--text-faint)' }}
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[13.5px] font-semibold">{conv.title}</span>
-                      {lastLine && (
-                        <span
-                          className="block truncate text-[11.5px]"
-                          style={{ color: 'var(--text-faint)' }}
-                        >
-                          {lastLine}
-                        </span>
-                      )}
-                    </span>
-                  </button>
-                );
-              })}
-
-              {quickSearchResults.length === 0 && (
-                <div
-                  className="px-3 py-6 text-center text-[13px] font-medium"
-                  style={{ color: 'var(--text-faint)' }}
-                >
-                  No matching conversations
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Unified Command Search Modal */}
+      <CommandSearchModal
+        open={quickSearchOpen}
+        query={quickSearchQuery}
+        effectiveTheme={effectiveTheme}
+        conversations={store.conversations}
+        projects={store.projects}
+        onQueryChange={setQuickSearchQuery}
+        onClose={() => setQuickSearchOpen(false)}
+        onSelectSession={(convId, openRightTasks) => {
+          setActiveConversationId(convId);
+          handleSelectScreen('home');
+          if (openRightTasks) setRightOpen(true);
+        }}
+        onSelectProject={(projectId, filePath) => {
+          setActiveProjectId(projectId);
+          if (filePath) {
+            setStore((prev) => ({
+              ...prev,
+              projects: prev.projects.map((p) =>
+                p.id === projectId ? { ...p, lastFile: filePath } : p,
+              ),
+            }));
+          }
+          setScreen('ide');
+        }}
+        onSelectArtifact={(convId) => {
+          setActiveConversationId(convId);
+          handleSelectScreen('home');
+        }}
+        onRunAction={(action) => {
+          if (action === 'new-session') {
+            handleNewConversation();
+            handleSelectScreen('home');
+          } else if (action === 'open-projects') {
+            handleSelectScreen('projects');
+          } else if (action === 'open-live-voice') {
+            handleSelectScreen('live-voice');
+          } else if (action === 'open-settings') {
+            setSettingsOpen(true);
+          }
+        }}
+        onTogglePinSession={(convId) =>
+          setStore((prev) => ({
+            ...prev,
+            conversations: prev.conversations.map((c) =>
+              c.id === convId ? { ...c, pinned: !c.pinned } : c,
+            ),
+          }))
+        }
+        onDeleteSession={(convId) => {
+          setStore((prev) => {
+            const rest = prev.conversations.filter((c) => c.id !== convId);
+            if (activeConversationId === convId) setActiveConversationId('');
+            return { ...prev, conversations: rest };
+          });
+        }}
+        onShowNotice={showLiquidToast}
+      />
       <LiquidNotificationCenter
         reminder={activeReminder}
         toast={liquidToast}

@@ -6,16 +6,24 @@ import {
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
+  setLogLevel,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+import { cleanErrorMessage, isTransientNetworkError } from './utils/chatRetry.ts';
 
 const app = initializeApp(firebaseConfig);
 
-// CRITICAL: Explicit database ID from firebase-applet-config.json with IndexedDB persistence
+// Suppress internal SDK retry noise when cellular/proxy networks drop briefly;
+// application-level failures still flow through handleFirestoreError.
+setLogLevel('silent');
+
+// CRITICAL: Explicit database ID from firebase-applet-config.json with IndexedDB persistence.
+// Force XHR long-polling to prevent WebChannel HTTP/2 stream `[code=unavailable]` errors
+// inside iframes, mobile carriers, and proxied environments.
 export const db = initializeFirestore(
   app,
   {
-    experimentalAutoDetectLongPolling: true,
+    experimentalForceLongPolling: true,
     localCache: persistentLocalCache({
       tabManager: persistentMultipleTabManager(),
     }),
@@ -52,8 +60,7 @@ export interface FirestoreErrorInfo {
   };
 }
 
-export { cleanErrorMessage } from './utils/chatRetry.ts';
-import { cleanErrorMessage } from './utils/chatRetry.ts';
+export { cleanErrorMessage };
 
 export function handleFirestoreError(
   error: unknown,
@@ -61,9 +68,10 @@ export function handleFirestoreError(
   path: string | null,
 ): never {
   const cleanMessage = cleanErrorMessage(error);
+  const rawMessage = error instanceof Error ? error.message : String(error);
 
   const errInfo: FirestoreErrorInfo = {
-    error: cleanMessage,
+    error: rawMessage,
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
@@ -79,22 +87,44 @@ export function handleFirestoreError(
     operationType,
     path,
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
+
+  if (isTransientNetworkError(error)) {
+    console.info('Firestore offline/transient notice:', cleanMessage);
+  } else {
+    console.error('Firestore Error: ', JSON.stringify(errInfo));
+  }
   throw new Error(cleanMessage);
 }
 
+let connectionVerified = false;
+
 async function testConnection() {
+  if (connectionVerified) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
+    connectionVerified = true;
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+    const msg = error instanceof Error ? error.message : String(error);
+    if (msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions')) {
+      // Server was reached cleanly and enforced security rules.
+      connectionVerified = true;
+      return;
+    }
+    if (msg.includes('the client is offline')) {
+      console.info('Firestore operating in offline cache mode until connection returns.');
     }
   }
 }
 
 if (typeof window !== 'undefined') {
-  window.setTimeout(() => {
+  window.addEventListener('online', () => {
     void testConnection();
-  }, 1500);
+  });
+
+  if (navigator.onLine !== false) {
+    window.setTimeout(() => {
+      void testConnection();
+    }, 1500);
+  }
 }

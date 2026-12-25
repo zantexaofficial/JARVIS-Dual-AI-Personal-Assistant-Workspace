@@ -102,6 +102,26 @@ export function generateSmartChatTitle(promptText: string): string {
   return title.charAt(0).toUpperCase() + title.slice(1);
 }
 
+export function isTransientNetworkError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const rawMsg = error instanceof Error ? error.message : String(error);
+  const lower = `${code} ${rawMsg}`.toLowerCase();
+  return (
+    code === 'unavailable' ||
+    lower.includes('code=unavailable') ||
+    lower.includes('the operation could not be completed') ||
+    lower.includes('could not reach cloud firestore') ||
+    lower.includes('the client is offline') ||
+    lower.includes('network timeout') ||
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('you are offline')
+  );
+}
+
 export function cleanErrorMessage(error: unknown): string {
   let rawMsg = error instanceof Error ? error.message : String(error);
   try {
@@ -115,7 +135,7 @@ export function cleanErrorMessage(error: unknown): string {
     // not json
   }
   const lower = rawMsg.toLowerCase();
-  if (lower.includes('offline') || lower.includes('the client is offline')) {
+  if (isTransientNetworkError(error) || lower.includes('offline')) {
     return 'You are offline — cached workspace active.';
   }
   if (
@@ -130,4 +150,5 @@ export function cleanErrorMessage(error: unknown): string {
   }
   return rawMsg;
 }
+
 
