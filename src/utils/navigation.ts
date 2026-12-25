@@ -158,7 +158,7 @@ export function resolveHorizontalSwipeAction(input: {
   return null;
 }
 
-export const LONG_PRESS_DURATION_MS = 450;
+export const LONG_PRESS_DURATION_MS = 500;
 export const LONG_PRESS_MOVE_TOLERANCE_PX = 10;
 
 export function getInitialSidebarState(viewportWidth: number): {

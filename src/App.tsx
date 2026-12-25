@@ -1248,7 +1248,7 @@ export default function App() {
       assistantId: AssistantId,
       via: 'typed' | 'voice',
       attachments?: ChatAttachment[],
-      options?: { preferFallback?: boolean },
+      options?: { preferFallback?: boolean; skillId?: string },
     ) => {
       abortRef.current?.abort();
       const controller = new AbortController();
@@ -1309,6 +1309,7 @@ export default function App() {
                     timestamp: now,
                     via,
                     status: 'streaming',
+                    ...(options?.skillId ? { activeSkillId: options.skillId } : {}),
                   },
                 ],
               }
@@ -1320,6 +1321,7 @@ export default function App() {
       setErrorBanner(null);
       lastFailedRequestRef.current = null;
       let accumulated = '';
+      let groundedSources: Array<{ url: string; title?: string }> = [];
 
       try {
         const nowLocal = new Date();
@@ -1351,6 +1353,7 @@ export default function App() {
             memories: snapshot.settings.ai.useMemoryInReplies ? snapshot.memories : [],
             useMemory: snapshot.settings.ai.useMemoryInReplies,
             webSearchEnabled: snapshot.settings.ai.webSearchEnabled,
+            ...(options?.skillId ? { skillId: options.skillId } : {}),
             preferFallback: options?.preferFallback === true,
             clientLocalTime: nowLocal.toLocaleString(),
             openTasks,
@@ -1373,7 +1376,12 @@ export default function App() {
           if (!line) return;
           const jsonStr = line.slice(5).trim();
           if (!jsonStr) return;
-          let payload: { type: string; text?: string; error?: string };
+          let payload: {
+            type: string;
+            text?: string;
+            error?: string;
+            sources?: Array<{ url: string; title?: string }>;
+          };
           try {
             payload = JSON.parse(jsonStr);
           } catch {
@@ -1395,6 +1403,11 @@ export default function App() {
                   : c,
               ),
             }));
+          } else if (payload.type === 'sources' && Array.isArray(payload.sources)) {
+            groundedSources = payload.sources.filter(
+              (s): s is { url: string; title?: string } =>
+                Boolean(s) && typeof s.url === 'string' && s.url.trim().length > 0,
+            );
           } else if (payload.type === 'error') {
             throw new Error(payload.error || 'AI service returned an error.');
           }
@@ -1434,7 +1447,14 @@ export default function App() {
                   ...c,
                   messages: c.messages.map((m) =>
                     m.id === assistantMsgId
-                      ? { ...m, content: accumulated, status: 'done', skillsUsed: turnSkills }
+                      ? {
+                          ...m,
+                          content: accumulated,
+                          status: 'done',
+                          skillsUsed: turnSkills,
+                          ...(options?.skillId ? { activeSkillId: options.skillId } : {}),
+                          ...(groundedSources.length > 0 ? { sources: groundedSources } : {}),
+                        }
                       : m,
                   ),
                 }
@@ -1537,6 +1557,7 @@ export default function App() {
     text: string,
     via: 'typed' | 'voice' = 'typed',
     attachments?: ChatAttachment[],
+    skillId?: string,
   ) => {
     const trimmed = text.trim();
     const validAttachments = attachments && attachments.length > 0 ? attachments : undefined;
@@ -1560,6 +1581,7 @@ export default function App() {
       status: 'done' as const,
       attachments: validAttachments,
       skillsUsed: turnSkills,
+      ...(skillId ? { activeSkillId: skillId } : {}),
     };
 
     const forgetIntent = trimmed ? detectForgetIntent(trimmed) : null;
@@ -1646,6 +1668,7 @@ export default function App() {
         resolveAllowedAssistant(snap.activeAssistant, snap.settings.ai.assistantAccess),
         via,
         validAttachments,
+        skillId ? { skillId } : undefined,
       );
     }, 0);
   };
@@ -2214,14 +2237,16 @@ export default function App() {
         onRenameConversation={(id, title) =>
           setStore((prev) => ({
             ...prev,
-            conversations: prev.conversations.map((c) => (c.id === id ? { ...c, title } : c)),
+            conversations: prev.conversations.map((c) =>
+              c.id === id ? { ...c, title, updatedAt: new Date().toISOString() } : c,
+            ),
           }))
         }
         onTogglePinConversation={(id) =>
           setStore((prev) => ({
             ...prev,
             conversations: prev.conversations.map((c) =>
-              c.id === id ? { ...c, pinned: !c.pinned } : c,
+              c.id === id ? { ...c, pinned: !c.pinned, updatedAt: new Date().toISOString() } : c,
             ),
           }))
         }
@@ -2686,6 +2711,40 @@ export default function App() {
                     volume: storeRef.current.settings.general.soundVolume ?? 0.85,
                   });
                 }
+              }}
+              onAddTasksBatch={(convId, texts) => {
+                const cleaned = texts.map((t) => t.trim()).filter(Boolean);
+                if (cleaned.length === 0 || !convId) return;
+                const nowIso = new Date().toISOString();
+                const batchTasks = cleaned.map((text, idx) => ({
+                  id: `t_${Date.now()}_${idx}`,
+                  text: text.slice(0, 140),
+                  done: false,
+                  source: 'ai' as const,
+                  createdAt: nowIso,
+                }));
+                let addedCount = 0;
+                setStore((prev) => ({
+                  ...prev,
+                  conversations: prev.conversations.map((c) => {
+                    if (c.id !== convId) return c;
+                    const unique = batchTasks.filter(
+                      (nt) =>
+                        !c.tasks.some(
+                          (et) => et.text.trim().toLowerCase() === nt.text.trim().toLowerCase(),
+                        ),
+                    );
+                    addedCount = unique.length;
+                    return unique.length > 0
+                      ? { ...c, tasks: [...c.tasks, ...unique], updatedAt: nowIso }
+                      : c;
+                  }),
+                }));
+                showLiquidToast({
+                  title: 'Checklist saved',
+                  message: `Added ${addedCount || batchTasks.length} ${(addedCount || batchTasks.length) === 1 ? 'task' : 'tasks'} to your list`,
+                  tone: 'success',
+                });
               }}
               onUpdateTaskReminder={(convId, taskId, dueAt, repeat) =>
                 setStore((prev) => ({

@@ -14,6 +14,12 @@ import {
   inferMemorySection,
   isSafeDurableMemory,
 } from '../src/utils/memory.ts';
+import {
+  buildSkillSystemAddendum,
+  dedupeSources,
+  extractSourcesFromInteraction,
+  getSkillDefinition,
+} from '../src/utils/skills.ts';
 import type {
   AssistantAccessMode,
   AssistantId,
@@ -653,7 +659,8 @@ app.post('/api/chat', async (req, res) => {
     typeof body.replyLanguage === 'string' ? body.replyLanguage.slice(0, 40) : 'Match my language';
   const memories = sanitizeMemories(body.memories);
   const useMemory = body.useMemory !== false;
-  const webSearchEnabled = body.webSearchEnabled === true;
+  const activeSkill = getSkillDefinition(typeof body.skillId === 'string' ? body.skillId : null);
+  const webSearchEnabled = body.webSearchEnabled === true || Boolean(activeSkill?.enableWebSearch);
   const history = Array.isArray(body.history) ? (body.history as IncomingHistoryMessage[]) : [];
   const explicitRoute =
     body.route === 'jarvis' || body.route === 'hania'
@@ -683,7 +690,7 @@ app.post('/api/chat', async (req, res) => {
         }))
     : [];
 
-  const systemInstruction = buildAssistantSystemInstruction({
+  const baseSystemInstruction = buildAssistantSystemInstruction({
     assistantId,
     addressMeAs,
     responseStyle,
@@ -697,6 +704,10 @@ app.post('/api/chat', async (req, res) => {
     currentLocalTime: clientLocalTime,
     openTasks,
   });
+  const skillAddendum = buildSkillSystemAddendum(activeSkill?.id);
+  const systemInstruction = skillAddendum
+    ? `${baseSystemInstruction}\n\n${skillAddendum}`
+    : baseSystemInstruction;
 
   const inputPayload = buildChatInteractionInput(history, message, validImages);
 
@@ -719,6 +730,7 @@ app.post('/api/chat', async (req, res) => {
   });
 
   let sentAnyText = false;
+  const collectedSources: Array<{ url: string; title?: string }> = [];
 
   try {
     const stream = await createInteractionWithFallback({
@@ -744,13 +756,32 @@ app.post('/api/chat', async (req, res) => {
         sentAnyText = true;
         res.write(`data: ${JSON.stringify({ type: 'delta', text: event.delta.text })}\n\n`);
       } else if (
-        event.event_type === 'interaction.completed' &&
-        !sentAnyText &&
-        typeof event.interaction?.output_text === 'string' &&
-        event.interaction.output_text.trim().length > 0
+        event.event_type === 'step.delta' &&
+        Array.isArray(event.delta?.annotations)
       ) {
-        sentAnyText = true;
-        res.write(`data: ${JSON.stringify({ type: 'delta', text: event.interaction.output_text })}\n\n`);
+        for (const ann of event.delta.annotations) {
+          if (ann?.type === 'url_citation' && typeof ann.url === 'string') {
+            collectedSources.push({ url: ann.url, title: typeof ann.title === 'string' ? ann.title : undefined });
+          }
+        }
+      } else if (event.event_type === 'step.completed' && event.step) {
+        for (const src of extractSourcesFromInteraction({ steps: [event.step] })) {
+          collectedSources.push(src);
+        }
+      } else if (event.event_type === 'interaction.completed') {
+        if (
+          !sentAnyText &&
+          typeof event.interaction?.output_text === 'string' &&
+          event.interaction.output_text.trim().length > 0
+        ) {
+          sentAnyText = true;
+          res.write(`data: ${JSON.stringify({ type: 'delta', text: event.interaction.output_text })}\n\n`);
+        }
+        if (event.interaction) {
+          for (const src of extractSourcesFromInteraction(event.interaction)) {
+            collectedSources.push(src);
+          }
+        }
       } else if (event.event_type === 'error') {
         const errText = extractReadableError(
           new Error(
@@ -774,6 +805,10 @@ app.post('/api/chat', async (req, res) => {
           `data: ${JSON.stringify({ type: 'error', error: 'No response was returned by the AI service. Please try again.' })}\n\n`,
         );
       } else {
+        const finalSources = dedupeSources(collectedSources);
+        if (finalSources.length > 0) {
+          res.write(`data: ${JSON.stringify({ type: 'sources', sources: finalSources })}\n\n`);
+        }
         res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);
       }
       res.end();

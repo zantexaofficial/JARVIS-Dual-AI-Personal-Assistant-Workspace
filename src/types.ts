@@ -24,6 +24,11 @@ export interface ChatAttachment {
   textContent?: string;
 }
 
+export interface MessageSource {
+  url: string;
+  title?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
@@ -35,6 +40,8 @@ export interface ChatMessage {
   error?: string;
   attachments?: ChatAttachment[];
   skillsUsed?: string[];
+  activeSkillId?: string;
+  sources?: MessageSource[];
 }
 
 export type TaskRepeat = 'none' | 'daily' | 'weekdays' | 'weekly';

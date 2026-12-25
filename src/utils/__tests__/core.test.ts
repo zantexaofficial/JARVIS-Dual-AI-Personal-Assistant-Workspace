@@ -1707,4 +1707,83 @@ test('recentSearches helpers normalize, deduplicate, cap, remove, and scope hist
   assert.deepEqual(parseRecentSearches(null), []);
 });
 
+test('LONG_PRESS_DURATION_MS is 500ms for chat row gestures', async () => {
+  const { LONG_PRESS_DURATION_MS } = await import('../navigation.ts');
+  assert.equal(LONG_PRESS_DURATION_MS, 500);
+});
 
+test('skills helpers define real behaviors, filter commands, extract url_citation sources, and parse /plan checklists', async () => {
+  const {
+    SKILL_DEFINITIONS,
+    buildSkillSystemAddendum,
+    extractPlanChecklistItems,
+    extractSourcesFromInteraction,
+    filterSkillDefinitions,
+    getSkillDefinition,
+    getSourceDomainLabel,
+    isValidSkillId,
+  } = await import('../skills.ts');
+
+  assert.ok(SKILL_DEFINITIONS.length >= 7);
+  assert.equal(isValidSkillId('research'), true);
+  assert.equal(isValidSkillId('code'), true);
+  assert.equal(isValidSkillId('plan'), true);
+  assert.equal(isValidSkillId('unknown'), false);
+
+  const research = getSkillDefinition('research');
+  assert.equal(research?.enableWebSearch, true);
+  assert.equal(research?.mode, 'chip');
+  assert.match(buildSkillSystemAddendum('research'), /Google Search grounding/i);
+  assert.match(buildSkillSystemAddendum('code'), /fenced code blocks/i);
+  assert.match(buildSkillSystemAddendum('plan'), /- \[ \]/);
+  assert.equal(buildSkillSystemAddendum('blizzard'), '');
+
+  assert.equal(filterSkillDefinitions('res')[0]?.id, 'research');
+  assert.equal(filterSkillDefinitions('melt')[0]?.id, 'melt');
+  assert.equal(filterSkillDefinitions('').length, SKILL_DEFINITIONS.length);
+
+  // Extracts safe deduplicated http/https url_citation annotations only
+  const extracted = extractSourcesFromInteraction({
+    steps: [
+      {
+        type: 'model_output',
+        content: [
+          {
+            type: 'text',
+            text: 'Answer',
+            annotations: [
+              { type: 'url_citation', url: 'https://www.react.dev/learn', title: 'React Docs' },
+              { type: 'url_citation', url: 'https://www.react.dev/learn', title: 'Duplicate' },
+              { type: 'url_citation', url: 'javascript:alert(1)', title: 'Bad URL' },
+              { type: 'url_citation', url: 'https://floating-ui.com/docs/react', title: 'Floating UI' },
+              { type: 'other', url: 'https://ignored.example' },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(extracted, [
+    { url: 'https://www.react.dev/learn', title: 'React Docs' },
+    { url: 'https://floating-ui.com/docs/react', title: 'Floating UI' },
+  ]);
+  assert.equal(getSourceDomainLabel('https://www.react.dev/learn'), 'react.dev');
+
+  // Parses markdown checklist items cleanly while skipping fenced code blocks and duplicates
+  const md = [
+    '## Plan',
+    '```md',
+    '- [ ] Ignore this code block item',
+    '```',
+    '## Checklist',
+    '- [ ] Set up **database** schema',
+    '* [ ] Add `FloatingMenu` component',
+    '- [x] Verify tests pass',
+    '- [ ] Set up database schema',
+  ].join('\n');
+  assert.deepEqual(extractPlanChecklistItems(md), [
+    'Set up database schema',
+    'Add FloatingMenu component',
+    'Verify tests pass',
+  ]);
+});

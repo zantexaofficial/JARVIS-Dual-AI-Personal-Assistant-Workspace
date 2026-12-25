@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   AudioLines,
   ChevronDown,
@@ -41,6 +40,7 @@ import {
   shouldCancelLongPress,
 } from '../utils/navigation.ts';
 import { ConfirmModal } from './ConfirmModal.tsx';
+import { FloatingMenu, type FloatingMenuItem } from './FloatingMenu.tsx';
 import { Tooltip } from './Tooltip.tsx';
 
 const NAV_ICONS: Record<ScreenId, React.ComponentType<{ size?: number; strokeWidth?: number }>> = {
@@ -143,14 +143,12 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [pinnedExpanded, setPinnedExpanded] = useState(true);
   const [recentSortMode, setRecentSortMode] = useState<'recent' | 'active-only'>('recent');
-  const [openMenuConvId, setOpenMenuConvId] = useState<string | null>(null);
-  const [menuPosition, setMenuPosition] = useState<{
-    top: number;
-    left: number;
-    flipUp: boolean;
+  const [chatMenu, setChatMenu] = useState<{
+    convId: string;
+    anchorEl: HTMLElement | null;
+    virtualPoint: { x: number; y: number } | null;
+    returnFocusEl: HTMLElement | null;
   } | null>(null);
-  const [sheetConvId, setSheetConvId] = useState<string | null>(null);
-  const [sheetDragY, setSheetDragY] = useState(0);
   const [pressedConvId, setPressedConvId] = useState<string | null>(null);
   const [renamingConvId, setRenamingConvId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -162,9 +160,14 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
   const drawerTouchRef = useRef<{ x: number; y: number } | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const twoFingerTapRef = useRef<{
+    convId: string;
+    x: number;
+    y: number;
+    moved: boolean;
+    target: HTMLElement | null;
+  } | null>(null);
   const suppressClickConvRef = useRef<string | null>(null);
-  const sheetTouchStartYRef = useRef<number | null>(null);
-  const menuPortalRef = useRef<HTMLDivElement>(null);
   const menuTriggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const sidebarListScrollRef = useRef<HTMLDivElement>(null);
 
@@ -172,14 +175,10 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
   const isDarkUi = effectiveTheme === 'dark';
 
   const openMenuConv = useMemo(
-    () => (openMenuConvId ? conversations.find((c) => c.id === openMenuConvId) || null : null),
-    [openMenuConvId, conversations],
+    () => (chatMenu ? conversations.find((c) => c.id === chatMenu.convId) || null : null),
+    [chatMenu, conversations],
   );
-
-  const sheetConv = useMemo(
-    () => (sheetConvId ? conversations.find((c) => c.id === sheetConvId) || null : null),
-    [sheetConvId, conversations],
-  );
+  const openMenuConvId = chatMenu?.convId ?? null;
 
   const filteredConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -216,70 +215,31 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
     [grouped.today, grouped.earlier],
   );
 
-  const closeDesktopMenu = () => {
-    setOpenMenuConvId(null);
-    setMenuPosition(null);
+  const closeChatMenu = () => {
+    setChatMenu(null);
   };
 
-  const computeDesktopMenuPosition = (triggerEl: HTMLElement) => {
-    const rect = triggerEl.getBoundingClientRect();
-    const menuWidth = 200;
-    const estimatedMenuHeight = 328;
-    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-    const spaceBelow = vh - rect.bottom - 12;
-    const spaceAbove = rect.top - 12;
-    const flipUp = spaceBelow < estimatedMenuHeight && spaceAbove > spaceBelow;
-    const preferredLeft = rect.right - menuWidth;
-    const left = Math.max(8, Math.min(vw - menuWidth - 8, preferredLeft));
-    const top = flipUp
-      ? Math.max(8, rect.top - 6)
-      : Math.min(vh - estimatedMenuHeight - 8, rect.bottom + 6);
-    return { top, left, flipUp };
+  const openChatMenuAtAnchor = (convId: string, anchorEl: HTMLElement) => {
+    setChatMenu({
+      convId,
+      anchorEl,
+      virtualPoint: null,
+      returnFocusEl: anchorEl,
+    });
   };
 
-  useEffect(() => {
-    if (!openMenuConvId) return;
-    const onPointerDown = (e: PointerEvent) => {
-      const target = e.target as Node | null;
-      if (!target) return;
-      if (menuPortalRef.current?.contains(target)) return;
-      const trigger = menuTriggerRefs.current.get(openMenuConvId);
-      if (trigger?.contains(target)) return;
-      closeDesktopMenu();
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        const trigger = menuTriggerRefs.current.get(openMenuConvId);
-        closeDesktopMenu();
-        trigger?.focus();
-      }
-    };
-    const onViewportChange = () => closeDesktopMenu();
-    const scroller = sidebarListScrollRef.current;
-    document.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('resize', onViewportChange);
-    scroller?.addEventListener('scroll', onViewportChange, { passive: true });
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('resize', onViewportChange);
-      scroller?.removeEventListener('scroll', onViewportChange);
-    };
-  }, [openMenuConvId]);
-
-  useEffect(() => {
-    if (!sheetConvId) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setSheetConvId(null);
-        setSheetDragY(0);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [sheetConvId]);
+  const openChatMenuAtPoint = (
+    convId: string,
+    point: { x: number; y: number },
+    returnFocusEl: HTMLElement | null,
+  ) => {
+    setChatMenu({
+      convId,
+      anchorEl: null,
+      virtualPoint: point,
+      returnFocusEl,
+    });
+  };
 
   useEffect(() => {
     return () => {
@@ -302,11 +262,6 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
     if (typeof window !== 'undefined' && window.innerWidth < 1024) {
       onCloseSidebar();
     }
-  };
-
-  const closeActionSheet = () => {
-    setSheetConvId(null);
-    setSheetDragY(0);
   };
 
   const notify = (title: string, message?: string, tone: 'accent' | 'success' | 'info' = 'info') => {
@@ -437,19 +392,41 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
               type="button"
               tabIndex={open ? 0 : -1}
               onContextMenu={(e) => {
-                // Allow touch long-press / mobile devices to open the Liquid Glass action sheet cleanly
-                if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-                  e.preventDefault();
-                  setSheetConvId(conv.id);
-                  setSheetDragY(0);
-                }
+                // Block browser context menu on chat rows only and open menu at pointer
+                e.preventDefault();
+                e.stopPropagation();
+                clearLongPress();
+                openChatMenuAtPoint(conv.id, { x: e.clientX, y: e.clientY }, e.currentTarget);
               }}
               onTouchStart={(e) => {
+                // Two-finger tap on touchscreens opens menu at midpoint
+                if (e.touches.length === 2) {
+                  clearLongPress();
+                  const t0 = e.touches[0];
+                  const t1 = e.touches[1];
+                  if (t0 && t1) {
+                    twoFingerTapRef.current = {
+                      convId: conv.id,
+                      x: (t0.clientX + t1.clientX) / 2,
+                      y: (t0.clientY + t1.clientY) / 2,
+                      moved: false,
+                      target: e.currentTarget,
+                    };
+                  }
+                  return;
+                }
+                if (e.touches.length > 2) {
+                  clearLongPress();
+                  twoFingerTapRef.current = null;
+                  return;
+                }
                 const t = e.touches[0];
                 if (!t) return;
                 clearLongPress();
+                twoFingerTapRef.current = null;
                 suppressClickConvRef.current = null;
                 longPressStartRef.current = { x: t.clientX, y: t.clientY };
+                const rowTarget = e.currentTarget;
                 setPressedConvId(conv.id);
                 longPressTimerRef.current = window.setTimeout(() => {
                   longPressTimerRef.current = null;
@@ -462,12 +439,30 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
                       // Ignore unsupported vibration
                     }
                   }
-                  setOpenMenuConvId(null);
-                  setSheetDragY(0);
-                  setSheetConvId(conv.id);
+                  openChatMenuAtPoint(conv.id, { x: t.clientX, y: t.clientY }, rowTarget);
                 }, LONG_PRESS_DURATION_MS);
               }}
               onTouchMove={(e) => {
+                if (twoFingerTapRef.current && twoFingerTapRef.current.convId === conv.id) {
+                  const t0 = e.touches[0];
+                  const t1 = e.touches[1];
+                  if (t0 && t1) {
+                    const mx = (t0.clientX + t1.clientX) / 2;
+                    const my = (t0.clientY + t1.clientY) / 2;
+                    if (
+                      shouldCancelLongPress(
+                        { x: twoFingerTapRef.current.x, y: twoFingerTapRef.current.y },
+                        { x: mx, y: my },
+                      )
+                    ) {
+                      twoFingerTapRef.current.moved = true;
+                    }
+                  } else {
+                    twoFingerTapRef.current.moved = true;
+                  }
+                  clearLongPress();
+                  return;
+                }
                 const start = longPressStartRef.current;
                 const t = e.touches[0];
                 if (!start || !t) return;
@@ -475,8 +470,32 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
                   clearLongPress();
                 }
               }}
-              onTouchEnd={() => clearLongPress()}
-              onTouchCancel={() => clearLongPress()}
+              onTouchEnd={(e) => {
+                const pendingTwo = twoFingerTapRef.current;
+                if (pendingTwo && pendingTwo.convId === conv.id && e.touches.length === 0) {
+                  twoFingerTapRef.current = null;
+                  if (!pendingTwo.moved) {
+                    suppressClickConvRef.current = conv.id;
+                    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+                      try {
+                        navigator.vibrate(12);
+                      } catch {
+                        // Ignore unsupported vibration
+                      }
+                    }
+                    openChatMenuAtPoint(
+                      conv.id,
+                      { x: pendingTwo.x, y: pendingTwo.y },
+                      pendingTwo.target,
+                    );
+                  }
+                }
+                clearLongPress();
+              }}
+              onTouchCancel={() => {
+                twoFingerTapRef.current = null;
+                clearLongPress();
+              }}
               onClick={() => {
                 if (suppressClickConvRef.current === conv.id) {
                   suppressClickConvRef.current = null;
@@ -523,24 +542,23 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
               aria-label={`Actions for ${conv.title}`}
               aria-haspopup="menu"
               aria-expanded={isMenuOpen}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                openChatMenuAtPoint(conv.id, { x: e.clientX, y: e.clientY }, e.currentTarget);
+              }}
               onClick={(e) => {
                 e.stopPropagation();
-                if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-                  setSheetDragY(0);
-                  setSheetConvId(conv.id);
-                  return;
-                }
                 if (isMenuOpen) {
-                  closeDesktopMenu();
+                  closeChatMenu();
                 } else {
-                  setMenuPosition(computeDesktopMenuPosition(e.currentTarget));
-                  setOpenMenuConvId(conv.id);
+                  openChatMenuAtAnchor(conv.id, e.currentTarget);
                 }
               }}
-              className={`jv-focus flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border-0 transition-opacity ${
+              className={`jv-focus flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border-0 transition-opacity ${
                 isActive || isMenuOpen
                   ? 'opacity-90'
-                  : 'opacity-50 lg:opacity-35 lg:group-hover:opacity-95 lg:group-focus-within:opacity-100 hover:!opacity-100'
+                  : 'opacity-80 [@media(hover:hover)]:lg:opacity-35 [@media(hover:hover)]:lg:group-hover:opacity-95 [@media(hover:hover)]:lg:group-focus-within:opacity-100 hover:!opacity-100'
               }`}
               style={{
                 backgroundColor: isMenuOpen
@@ -1032,353 +1050,111 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
         </div>
       </aside>
 
-      {/* Desktop Conversation Actions Portal Menu (never clipped by sidebar scroll containers) */}
-      {openMenuConv &&
-        menuPosition &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            ref={menuPortalRef}
-            role="menu"
-            aria-label={`Actions for ${openMenuConv.title}`}
-            onClick={(e) => e.stopPropagation()}
-            className="jv-menu-pop fixed z-[140] w-[200px] max-h-[calc(100vh-16px)] overflow-y-auto rounded-2xl border p-1.5"
-            style={{
-              top: `${menuPosition.top}px`,
-              left: `${menuPosition.left}px`,
-              transform: menuPosition.flipUp ? 'translateY(-100%)' : undefined,
-              transformOrigin: menuPosition.flipUp ? 'bottom right' : 'top right',
-              backgroundColor: 'var(--bg-card-solid)',
-              borderColor: 'var(--border-card)',
-              boxShadow: 'var(--shadow-menu)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                onTogglePinConversation(openMenuConv.id);
-                closeDesktopMenu();
-              }}
-              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-semibold"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              {openMenuConv.pinned ? <PinOff size={14} /> : <Pin size={14} />}
-              {openMenuConv.pinned ? 'Unpin' : 'Pin'}
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setRenamingConvId(openMenuConv.id);
-                setRenameDraft(openMenuConv.title);
-                closeDesktopMenu();
-              }}
-              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-semibold"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              <Pencil size={14} /> Rename
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                onDuplicateConversation(openMenuConv.id);
-                closeDesktopMenu();
-              }}
-              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-semibold"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              <Copy size={14} /> Duplicate
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                void handleCopyTitle(openMenuConv);
-                closeDesktopMenu();
-              }}
-              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-semibold"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              <Link2 size={14} /> Copy title
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                void handleShareConversation(openMenuConv);
-                closeDesktopMenu();
-              }}
-              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-semibold"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              <Share2 size={14} /> Share
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                onExportConversation(openMenuConv.id);
-                closeDesktopMenu();
-              }}
-              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-semibold"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              <Download size={14} /> Export
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setConfirmState({ kind: 'clear', convId: openMenuConv.id });
-                closeDesktopMenu();
-              }}
-              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-semibold"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              <RefreshCw size={14} /> Clear messages
-            </button>
-            <div className="my-1 h-px" style={{ backgroundColor: 'var(--border-soft)' }} />
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setConfirmState({
-                  kind: 'delete',
-                  convId: openMenuConv.id,
-                  title: openMenuConv.title,
-                });
-                closeDesktopMenu();
-              }}
-              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-bold"
-              style={{ color: 'var(--status-danger)' }}
-            >
-              <Trash2 size={14} /> Delete
-            </button>
-          </div>,
-          document.body,
-        )}
-
-      {/* Mobile Touch-Hold iOS Liquid Glass Action Sheet */}
-      {sheetConv &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={`Options for ${sheetConv.title}`}
-            className="fixed inset-0 z-[120] flex items-end justify-center bg-black/38 px-3 pt-12 pb-[calc(14px+env(safe-area-inset-bottom))] backdrop-blur-[3px] transition-opacity"
-            onClick={closeActionSheet}
-          >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              onTouchStart={(e) => {
-                const t = e.touches[0];
-                if (t) sheetTouchStartYRef.current = t.clientY;
-              }}
-              onTouchMove={(e) => {
-                const startY = sheetTouchStartYRef.current;
-                const t = e.touches[0];
-                if (startY === null || !t) return;
-                const dy = t.clientY - startY;
-                if (dy > 0) setSheetDragY(dy);
-              }}
-              onTouchEnd={() => {
-                if (sheetDragY > 68) {
-                  closeActionSheet();
-                } else {
-                  setSheetDragY(0);
-                }
-                sheetTouchStartYRef.current = null;
-              }}
-              className="liquid-island-glass liquid-sheet-in relative w-full max-w-[420px] overflow-hidden rounded-[28px] px-4 pt-2.5 pb-4"
-              style={{
-                color: 'var(--text-primary)',
-                transform: sheetDragY > 0 ? `translate3d(0, ${sheetDragY}px, 0)` : undefined,
-                transition: sheetDragY === 0 ? 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none',
-              }}
-            >
-              {/* Drag Handle */}
-              <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-current opacity-20" />
-
-              {/* Header */}
-              <div className="mb-3.5 flex items-start justify-between gap-3 px-1">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    {sheetConv.pinned && (
-                      <Pin size={13} className="shrink-0" style={{ color: 'var(--accent-strong)' }} />
-                    )}
-                    <h3 className="truncate text-[15.5px] font-semibold tracking-[-0.01em]">
-                      {sheetConv.title}
-                    </h3>
-                  </div>
-                  <p className="mt-0.5 text-[12px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                    {sheetConv.messages.length}{' '}
-                    {sheetConv.messages.length === 1 ? 'message' : 'messages'}
-                    {sheetConv.updatedAt ? ` · ${formatChatMetaDate(sheetConv.updatedAt)}` : ''}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={closeActionSheet}
-                  aria-label="Close chat options"
-                  className="jv-press jv-focus flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-0"
-                  style={{
-                    backgroundColor: 'var(--bg-subtle)',
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  <X size={15} />
-                </button>
-              </div>
-
-              {/* 4-Up Quick Actions Grid */}
-              <div className="mb-3 grid grid-cols-4 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onTogglePinConversation(sheetConv.id);
-                    closeActionSheet();
-                  }}
-                  className="jv-press jv-focus flex flex-col items-center justify-center gap-1.5 rounded-2xl border py-3 text-[11.5px] font-semibold"
-                  style={{
-                    backgroundColor: 'var(--bg-card-solid)',
-                    borderColor: 'var(--border-card)',
-                    color: sheetConv.pinned ? 'var(--accent-strong)' : 'var(--text-primary)',
-                  }}
-                >
-                  {sheetConv.pinned ? <PinOff size={18} /> : <Pin size={18} />}
-                  <span>{sheetConv.pinned ? 'Unpin' : 'Pin'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRenamingConvId(sheetConv.id);
-                    setRenameDraft(sheetConv.title);
-                    closeActionSheet();
-                  }}
-                  className="jv-press jv-focus flex flex-col items-center justify-center gap-1.5 rounded-2xl border py-3 text-[11.5px] font-semibold"
-                  style={{
-                    backgroundColor: 'var(--bg-card-solid)',
-                    borderColor: 'var(--border-card)',
-                    color: 'var(--text-primary)',
-                  }}
-                >
-                  <Pencil size={18} />
-                  <span>Rename</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    onDuplicateConversation(sheetConv.id);
-                    closeActionSheet();
-                  }}
-                  className="jv-press jv-focus flex flex-col items-center justify-center gap-1.5 rounded-2xl border py-3 text-[11.5px] font-semibold"
-                  style={{
-                    backgroundColor: 'var(--bg-card-solid)',
-                    borderColor: 'var(--border-card)',
-                    color: 'var(--text-primary)',
-                  }}
-                >
-                  <Copy size={18} />
-                  <span>Duplicate</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    void handleShareConversation(sheetConv);
-                    closeActionSheet();
-                  }}
-                  className="jv-press jv-focus flex flex-col items-center justify-center gap-1.5 rounded-2xl border py-3 text-[11.5px] font-semibold"
-                  style={{
-                    backgroundColor: 'var(--bg-card-solid)',
-                    borderColor: 'var(--border-card)',
-                    color: 'var(--text-primary)',
-                  }}
-                >
-                  <Share2 size={18} />
-                  <span>Share</span>
-                </button>
-              </div>
-
-              {/* Secondary Grouped List */}
-              <div
-                className="overflow-hidden rounded-2xl border"
-                style={{
-                  backgroundColor: 'var(--bg-card-solid)',
-                  borderColor: 'var(--border-card)',
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    void handleCopyTitle(sheetConv);
-                    closeActionSheet();
-                  }}
-                  className="jv-hover jv-focus flex h-11 w-full items-center gap-3 border-0 border-b bg-transparent px-3.5 text-left text-[13.5px] font-semibold"
-                  style={{
-                    borderColor: 'var(--border-soft)',
-                    color: 'var(--text-primary)',
-                  }}
-                >
-                  <Link2 size={16} style={{ color: 'var(--text-muted)' }} />
-                  <span>Copy title</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onExportConversation(sheetConv.id);
-                    closeActionSheet();
-                  }}
-                  className="jv-hover jv-focus flex h-11 w-full items-center gap-3 border-0 border-b bg-transparent px-3.5 text-left text-[13.5px] font-semibold"
-                  style={{
-                    borderColor: 'var(--border-soft)',
-                    color: 'var(--text-primary)',
-                  }}
-                >
-                  <Download size={16} style={{ color: 'var(--text-muted)' }} />
-                  <span>Export conversation</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setConfirmState({ kind: 'clear', convId: sheetConv.id });
-                    closeActionSheet();
-                  }}
-                  className="jv-hover jv-focus flex h-11 w-full items-center gap-3 border-0 bg-transparent px-3.5 text-left text-[13.5px] font-semibold"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  <RefreshCw size={16} style={{ color: 'var(--text-muted)' }} />
-                  <span>Clear messages</span>
-                </button>
-              </div>
-
-              {/* Separate Destructive Action */}
-              <button
-                type="button"
-                onClick={() => {
-                  setConfirmState({ kind: 'delete', convId: sheetConv.id, title: sheetConv.title });
-                  closeActionSheet();
-                }}
-                className="jv-hover jv-press jv-focus mt-2.5 flex h-11 w-full items-center justify-center gap-2 rounded-2xl border text-[13.5px] font-bold"
-                style={{
-                  backgroundColor: 'var(--bg-card-solid)',
-                  borderColor: 'var(--status-danger-border)',
-                  color: 'var(--status-danger)',
-                }}
-              >
-                <Trash2 size={16} />
-                <span>Delete chat</span>
-              </button>
-            </div>
-          </div>,
-          document.body,
-        )}
+      {/* Unified Reusable Chat Actions Menu (@floating-ui/react popover >=640px, drag-to-close bottom sheet <640px) */}
+      <FloatingMenu
+        menuId="sidebar-chat-actions"
+        open={Boolean(openMenuConv && chatMenu)}
+        onClose={closeChatMenu}
+        anchorEl={chatMenu?.anchorEl}
+        virtualPoint={chatMenu?.virtualPoint}
+        returnFocusEl={chatMenu?.returnFocusEl}
+        placement="bottom-end"
+        width={220}
+        maxHeight={420}
+        ariaLabel={openMenuConv ? `Actions for ${openMenuConv.title}` : 'Chat actions'}
+        sheetTitle={openMenuConv?.title}
+        sheetSubtitle={
+          openMenuConv
+            ? `${openMenuConv.messages.length} ${openMenuConv.messages.length === 1 ? 'message' : 'messages'}${openMenuConv.updatedAt ? ` · ${formatChatMetaDate(openMenuConv.updatedAt)}` : ''}`
+            : undefined
+        }
+        testId="chat-actions-menu"
+        items={
+          openMenuConv
+            ? ([
+                {
+                  id: 'pin',
+                  label: openMenuConv.pinned ? 'Unpin' : 'Pin',
+                  icon: openMenuConv.pinned ? <PinOff size={15} /> : <Pin size={15} />,
+                  onSelect: () => {
+                    onTogglePinConversation(openMenuConv.id);
+                    closeChatMenu();
+                  },
+                },
+                {
+                  id: 'rename',
+                  label: 'Rename',
+                  icon: <Pencil size={15} />,
+                  onSelect: () => {
+                    setRenamingConvId(openMenuConv.id);
+                    setRenameDraft(openMenuConv.title);
+                    closeChatMenu();
+                  },
+                },
+                {
+                  id: 'duplicate',
+                  label: 'Duplicate',
+                  icon: <Copy size={15} />,
+                  onSelect: () => {
+                    onDuplicateConversation(openMenuConv.id);
+                    closeChatMenu();
+                  },
+                },
+                {
+                  id: 'copy-title',
+                  label: 'Copy title',
+                  icon: <Link2 size={15} />,
+                  onSelect: () => {
+                    void handleCopyTitle(openMenuConv);
+                    closeChatMenu();
+                  },
+                },
+                {
+                  id: 'share',
+                  label: 'Share',
+                  icon: <Share2 size={15} />,
+                  onSelect: () => {
+                    void handleShareConversation(openMenuConv);
+                    closeChatMenu();
+                  },
+                },
+                {
+                  id: 'export',
+                  label: 'Export',
+                  icon: <Download size={15} />,
+                  onSelect: () => {
+                    onExportConversation(openMenuConv.id);
+                    closeChatMenu();
+                  },
+                },
+                {
+                  id: 'clear',
+                  label: 'Clear messages',
+                  icon: <RefreshCw size={15} />,
+                  onSelect: () => {
+                    setConfirmState({ kind: 'clear', convId: openMenuConv.id });
+                    closeChatMenu();
+                  },
+                },
+                {
+                  id: 'delete',
+                  label: 'Delete',
+                  icon: <Trash2 size={15} />,
+                  danger: true,
+                  dividerBefore: true,
+                  onSelect: () => {
+                    setConfirmState({
+                      kind: 'delete',
+                      convId: openMenuConv.id,
+                      title: openMenuConv.title,
+                    });
+                    closeChatMenu();
+                  },
+                },
+              ] satisfies FloatingMenuItem[])
+            : []
+        }
+      />
 
       <ConfirmModal
         open={confirmState !== null}
@@ -1431,10 +1207,6 @@ export const MobileFooterNav: React.FC<MobileFooterNavProps> = ({
       }`}
       style={{
         backgroundColor: isVoiceDark ? voiceBg : 'var(--bg-editor)',
-        boxShadow:
-          effectiveTheme === 'dark'
-            ? '0 -1px 0 rgba(255,255,255,0.06)'
-            : '0 -1px 0 var(--border-soft)',
       }}
     >
       {MOBILE_FOOTER_ITEMS.map((item) => {

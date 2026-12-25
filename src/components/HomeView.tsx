@@ -100,13 +100,17 @@ import {
 } from './FileAttachmentCard.tsx';
 import { MarkdownRenderer } from './MarkdownRenderer.tsx';
 import { ConfirmModal } from './ConfirmModal.tsx';
+import { FloatingMenu, type FloatingMenuItem } from './FloatingMenu.tsx';
 import { resolveEffectiveTheme } from '../utils/settings.ts';
+import { parseSlashTrigger, resolveSnowGreeting } from '../utils/winterSnow.ts';
 import {
-  filterSlashSkills,
-  parseSlashTrigger,
-  resolveSnowGreeting,
-  type SlashSkill,
-} from '../utils/winterSnow.ts';
+  extractPlanChecklistItems,
+  filterSkillDefinitions,
+  getSkillDefinition,
+  getSourceDomainLabel,
+  type SkillDefinition,
+  type SkillId,
+} from '../utils/skills.ts';
 import { WinterSnowOverlay, type WinterSnowHandle } from './WinterSnowOverlay.tsx';
 
 interface HomeViewProps {
@@ -126,6 +130,7 @@ interface HomeViewProps {
   onExportConversation: (id: string) => void;
   onToggleTask: (convId: string, taskId: string) => void;
   onAddTask: (convId: string, text: string) => void;
+  onAddTasksBatch?: (convId: string, texts: string[]) => void;
   onUpdateTaskReminder?: (
     convId: string,
     taskId: string,
@@ -141,6 +146,7 @@ interface HomeViewProps {
     text: string,
     via?: 'typed' | 'voice',
     attachments?: ChatAttachment[],
+    skillId?: string,
   ) => void;
   onStopGeneration: () => void;
   onRegenerateLast: () => void;
@@ -415,6 +421,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onExportConversation,
   onToggleTask,
   onAddTask,
+  onAddTasksBatch,
   onUpdateTaskReminder,
   onDeleteTask,
   onExtractWorkspaceIntel,
@@ -452,6 +459,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [dictating, setDictating] = useState(false);
   const [confirmClearConvId, setConfirmClearConvId] = useState<string | null>(null);
+  const [activeSkillId, setActiveSkillId] = useState<SkillId | null>(null);
+  const [savedChecklistMsgIds, setSavedChecklistMsgIds] = useState<Record<string, boolean>>({});
 
   const photoInputId = useId();
   const cameraInputId = useId();
@@ -461,6 +470,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
+  const plusButtonRef = useRef<HTMLButtonElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
   const blurTimerRef = useRef<number | null>(null);
@@ -514,9 +524,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const hasReady = hasDraft || attachedImages.length > 0 || attachedFiles.length > 0;
   const inputActive = composerFocused || hasDraft || dictating || plusMenuOpen;
 
+  const activeSkill = getSkillDefinition(activeSkillId);
   const slashQuery = parseSlashTrigger(draft);
   const matchedSlashSkills = useMemo(
-    () => (slashQuery !== null ? filterSlashSkills(slashQuery) : []),
+    () => (slashQuery !== null ? filterSkillDefinitions(slashQuery) : []),
     [slashQuery],
   );
   const slashMenuOpen = slashQuery !== null && !slashDismissed && matchedSlashSkills.length > 0;
@@ -528,28 +539,28 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const lastSlashApplyAtRef = useRef(0);
 
-  const applySlashSkill = (skill: SlashSkill) => {
+  const applySlashSkill = (skill: SkillDefinition) => {
+    if (skill.comingSoon) return;
     const now = Date.now();
     if (now - lastSlashApplyAtRef.current < 160) return;
     lastSlashApplyAtRef.current = now;
-    if (skill.action === 'blizzard') {
+    if (skill.mode === 'instant') {
       setDraft('');
       setSlashDismissed(true);
-      snowHandleRef.current?.triggerBlizzard();
+      if (skill.id === 'blizzard') {
+        snowHandleRef.current?.triggerBlizzard();
+      } else if (skill.id === 'melt') {
+        snowHandleRef.current?.triggerSmash();
+      }
       return;
     }
-    if (skill.action === 'melt') {
-      setDraft('');
-      setSlashDismissed(true);
-      snowHandleRef.current?.triggerSmash();
-      return;
-    }
-    if (skill.action === 'toggle-web') {
+    if (skill.enableWebSearch) {
       onUpdateAiSetting('webSearchEnabled', true);
-    } else if (skill.action === 'toggle-code') {
+    } else if (skill.enableCodeFormatting) {
       onUpdateAiSetting('codeRunnerEnabled', true);
     }
-    setDraft(skill.promptTemplate ?? '');
+    setActiveSkillId(skill.id);
+    setDraft('');
     setSlashDismissed(true);
     window.requestAnimationFrame(() => {
       textareaRef.current?.focus();
@@ -774,12 +785,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
     const base = (overrideText ?? draft).trim();
     const imagesToSend = overrideText ? [] : attachedImages;
     const filesToSend = overrideText ? [] : attachedFiles;
+    const skillToSend = overrideText ? undefined : (activeSkillId ?? undefined);
     if ((!base && imagesToSend.length === 0 && filesToSend.length === 0) || isStreaming) return;
     const outgoingAttachments = [...imagesToSend, ...filesToSend];
     // Keep visible user message text strictly separate from attached files (ChatGPT-style)
-    onSendMessage(base, via, outgoingAttachments.length > 0 ? outgoingAttachments : undefined);
+    onSendMessage(
+      base,
+      via,
+      outgoingAttachments.length > 0 ? outgoingAttachments : undefined,
+      skillToSend,
+    );
     if (!overrideText) {
       setDraft('');
+      setActiveSkillId(null);
       setAttachedFiles([]);
       setAttachedImages([]);
       setPlusMenuOpen(false);
@@ -1379,11 +1397,110 @@ export const HomeView: React.FC<HomeViewProps> = ({
                                 />
                               ))}
                             </span>
-                            <span>Thinking…</span>
+                            <span>
+                              {msg.activeSkillId === 'research'
+                                ? 'Searching the web…'
+                                : 'Thinking…'}
+                            </span>
                           </div>
                         ) : (
                           <MarkdownRenderer content={msg.content} />
                         )}
+
+                        {/* Grounded Google Search Source Links */}
+                        {msg.sources && msg.sources.length > 0 && msg.status !== 'streaming' && (
+                          <div
+                            className="mt-3 rounded-2xl border p-2.5"
+                            style={{
+                              backgroundColor: 'var(--bg-subtle)',
+                              borderColor: 'var(--border-soft)',
+                            }}
+                          >
+                            <div
+                              className="mb-1.5 flex items-center gap-1.5 px-1 text-[11px] font-semibold tracking-wide uppercase"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              <Globe size={12} />
+                              <span>Sources ({msg.sources.length})</span>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {msg.sources.map((src, sIdx) => (
+                                <a
+                                  key={`${src.url}_${sIdx}`}
+                                  href={src.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="jv-hover jv-focus inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] font-medium no-underline transition-colors"
+                                  style={{
+                                    backgroundColor: 'var(--bg-card-solid)',
+                                    borderColor: 'var(--border-card)',
+                                    color: 'var(--text-primary)',
+                                  }}
+                                >
+                                  <Link2 size={11} className="shrink-0 opacity-60" />
+                                  <span className="truncate">
+                                    {src.title || getSourceDomainLabel(src.url)}
+                                  </span>
+                                </a>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Saveable Checklist Card for /plan or checkbox-bearing responses */}
+                        {msg.status !== 'streaming' &&
+                          msg.content &&
+                          onAddTasksBatch &&
+                          activeConv &&
+                          (() => {
+                            const checklistItems = extractPlanChecklistItems(msg.content);
+                            if (checklistItems.length === 0) return null;
+                            const isSaved = Boolean(savedChecklistMsgIds[msg.id]);
+                            return (
+                              <div
+                                className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3 py-2"
+                                style={{
+                                  backgroundColor: 'var(--bg-subtle)',
+                                  borderColor: 'var(--border-soft)',
+                                }}
+                              >
+                                <span
+                                  className="flex items-center gap-1.5 text-[12px] font-medium"
+                                  style={{ color: 'var(--text-secondary)' }}
+                                >
+                                  <Calendar size={13} style={{ color: msgProfile.accentStrongHex }} />
+                                  <span>
+                                    {checklistItems.length} checklist{' '}
+                                    {checklistItems.length === 1 ? 'step' : 'steps'} detected
+                                  </span>
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={isSaved}
+                                  onClick={() => {
+                                    onAddTasksBatch(activeConv.id, checklistItems);
+                                    setSavedChecklistMsgIds((prev) => ({
+                                      ...prev,
+                                      [msg.id]: true,
+                                    }));
+                                  }}
+                                  className="jv-press jv-focus inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-semibold transition-colors disabled:opacity-65"
+                                  style={{
+                                    backgroundColor: isSaved
+                                      ? 'var(--bg-active-soft)'
+                                      : 'var(--bg-card-solid)',
+                                    borderColor: 'var(--border-card)',
+                                    color: isSaved
+                                      ? 'var(--status-ok-text)'
+                                      : 'var(--text-primary)',
+                                  }}
+                                >
+                                  <Check size={12} />
+                                  <span>{isSaved ? 'Saved to tasks' : 'Save checklist'}</span>
+                                </button>
+                              </div>
+                            );
+                          })()}
 
                         {msg.status === 'error' && msg.error && (
                           <div
@@ -1649,161 +1766,81 @@ export const HomeView: React.FC<HomeViewProps> = ({
               tabIndex={-1}
             />
 
-            {/* Claude-style + More Options Popover Menu */}
-            {plusMenuOpen && (
-              <div
-                role="menu"
-                aria-label="More chat options"
-                className="jv-menu-pop absolute bottom-[calc(100%+10px)] left-0 z-50 max-h-[min(360px,60dvh)] w-[280px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border p-1.5"
-                style={{
-                  backgroundColor: 'var(--bg-card-solid)',
-                  borderColor: 'var(--border-card)',
-                  boxShadow: 'var(--shadow-menu)',
-                  color: 'var(--text-primary)',
-                }}
-              >
-                <label
-                  htmlFor={photoInputId}
-                  role="menuitem"
-                  onClick={scheduleClosePlusMenu}
-                  className="jv-hover jv-focus flex w-full cursor-pointer items-center gap-3 rounded-xl border-0 bg-transparent px-2.5 py-2 text-left"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  <span
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
-                    style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--accent-strong)' }}
-                  >
-                    <ImageIcon size={16} />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[13px] font-semibold">Upload photos</span>
-                    <span className="block text-[11.5px]" style={{ color: 'var(--text-faint)' }}>
-                      PNG, JPG, WebP, or paste
-                    </span>
-                  </span>
-                </label>
-
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={handleOpenCamera}
-                  className="jv-hover jv-focus flex w-full items-center gap-3 rounded-xl border-0 bg-transparent px-2.5 py-2 text-left"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  <span
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
-                    style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--accent-strong)' }}
-                  >
-                    <Camera size={16} />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[13px] font-semibold">Take photo</span>
-                    <span className="block text-[11.5px]" style={{ color: 'var(--text-faint)' }}>
-                      Full-screen camera
-                    </span>
-                  </span>
-                </button>
-
-                <label
-                  htmlFor={fileInputId}
-                  role="menuitem"
-                  onClick={scheduleClosePlusMenu}
-                  className="jv-hover jv-focus flex w-full cursor-pointer items-center gap-3 rounded-xl border-0 bg-transparent px-2.5 py-2 text-left"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  <span
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
-                    style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-icon)' }}
-                  >
-                    <Paperclip size={16} />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[13px] font-semibold">Attach file</span>
-                    <span className="block text-[11.5px]" style={{ color: 'var(--text-faint)' }}>
-                      PDF, HTML, code, docs, ZIP, or media
-                    </span>
-                  </span>
-                </label>
-
-                <div className="my-1.5 h-px" style={{ backgroundColor: 'var(--border-soft)' }} />
-
-                {[
+            {/* Reusable @floating-ui/react + More Options Menu (bottom sheet <640px) */}
+            <FloatingMenu
+              menuId="composer-plus-menu"
+              open={plusMenuOpen}
+              onClose={() => setPlusMenuOpen(false)}
+              anchorEl={plusButtonRef.current}
+              returnFocusEl={plusButtonRef.current}
+              placement="top-start"
+              width={290}
+              maxHeight={420}
+              ariaLabel="More chat options"
+              sheetTitle="Add to chat"
+              sheetSubtitle="Photos, files & assistant tools"
+              testId="composer-plus-menu"
+              items={
+                [
                   {
-                    id: 'web',
+                    id: 'upload-photos',
+                    label: 'Upload photos',
+                    description: 'PNG, JPG, WebP, or paste',
+                    icon: <ImageIcon size={16} />,
+                    htmlFor: photoInputId,
+                    onSelect: scheduleClosePlusMenu,
+                  },
+                  {
+                    id: 'take-photo',
+                    label: 'Take photo',
+                    description: 'Full-screen camera',
+                    icon: <Camera size={16} />,
+                    onSelect: handleOpenCamera,
+                  },
+                  {
+                    id: 'attach-file',
+                    label: 'Attach file',
+                    description: 'PDF, HTML, code, docs, ZIP, or media',
+                    icon: <Paperclip size={16} />,
+                    htmlFor: fileInputId,
+                    onSelect: scheduleClosePlusMenu,
+                  },
+                  {
+                    id: 'web-search',
                     label: 'Web search',
-                    desc: 'Live web grounding',
-                    icon: Globe,
-                    on: settings.ai.webSearchEnabled,
-                    toggle: () =>
+                    description: 'Live Google Search grounding',
+                    icon: <Globe size={16} />,
+                    role: 'switch',
+                    checked: settings.ai.webSearchEnabled,
+                    dividerBefore: true,
+                    onSelect: () =>
                       onUpdateAiSetting('webSearchEnabled', !settings.ai.webSearchEnabled),
                   },
                   {
-                    id: 'memory',
+                    id: 'shared-memory',
                     label: 'Shared memory',
-                    desc: bothAccess
+                    description: bothAccess
                       ? `Across ${jarvisLabel} & ${haniaLabel}`
                       : `Remembered by ${activeDisplayLabel}`,
-                    icon: Sparkles,
-                    on: settings.ai.useMemoryInReplies,
-                    toggle: () =>
+                    icon: <Sparkles size={16} />,
+                    role: 'switch',
+                    checked: settings.ai.useMemoryInReplies,
+                    onSelect: () =>
                       onUpdateAiSetting('useMemoryInReplies', !settings.ai.useMemoryInReplies),
                   },
                   {
-                    id: 'code',
+                    id: 'code-formatting',
                     label: 'Code formatting',
-                    desc: 'Syntax-highlighted blocks',
-                    icon: Code2,
-                    on: settings.ai.codeRunnerEnabled,
-                    toggle: () =>
+                    description: 'Syntax-highlighted blocks with copy',
+                    icon: <Code2 size={16} />,
+                    role: 'switch',
+                    checked: settings.ai.codeRunnerEnabled,
+                    onSelect: () =>
                       onUpdateAiSetting('codeRunnerEnabled', !settings.ai.codeRunnerEnabled),
                   },
-                ].map((opt) => {
-                  const OptIcon = opt.icon;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      role="switch"
-                      aria-checked={opt.on}
-                      onClick={opt.toggle}
-                      className="jv-hover jv-focus flex w-full items-center gap-3 rounded-xl border-0 bg-transparent px-2.5 py-2 text-left"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      <span
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors"
-                        style={{
-                          backgroundColor: opt.on ? 'var(--bg-active-soft)' : 'var(--bg-subtle)',
-                          color: opt.on ? 'var(--accent-strong)' : 'var(--text-icon)',
-                        }}
-                      >
-                        <OptIcon size={16} />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block text-[13px] font-semibold">{opt.label}</span>
-                        <span
-                          className="block truncate text-[11.5px]"
-                          style={{ color: 'var(--text-faint)' }}
-                        >
-                          {opt.desc}
-                        </span>
-                      </span>
-                      <span
-                        aria-hidden="true"
-                        className="flex h-[20px] w-[34px] shrink-0 items-center rounded-full p-0.5 transition-colors"
-                        style={{
-                          backgroundColor: opt.on ? 'var(--accent)' : 'var(--border-input)',
-                        }}
-                      >
-                        <span
-                          className="h-4 w-4 rounded-full bg-white shadow transition-transform"
-                          style={{ transform: opt.on ? 'translateX(14px)' : 'translateX(0)' }}
-                        />
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+                ] satisfies FloatingMenuItem[]
+              }
+            />
 
             {/* Attachment previews (Photos + Files) */}
             {(attachedImages.length > 0 || attachedFiles.length > 0) && (
@@ -1879,110 +1916,90 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </div>
             )}
 
-            {/* Claude-style "/" Slash Skills Menu */}
-            {slashMenuOpen && (
-              <div
-                role="listbox"
-                aria-label="Slash skills"
-                data-testid="slash-skills-menu"
-                className={`jv-menu-pop absolute left-0 z-50 w-[340px] max-w-[calc(100vw-2rem)] rounded-2xl border p-1.5 ${
-                  !hasMessages
-                    ? 'bottom-[calc(100%+10px)] origin-bottom-left md:top-[calc(100%+10px)] md:bottom-auto md:origin-top-left'
-                    : 'bottom-[calc(100%+14px)] origin-bottom-left'
-                }`}
-                style={{
-                  backgroundColor: 'var(--bg-card-solid)',
-                  borderColor: 'var(--border-card)',
-                  boxShadow: 'var(--shadow-menu)',
-                  color: 'var(--text-primary)',
-                }}
-              >
+            {/* Reusable @floating-ui/react "/" Slash Skills Menu (bottom sheet <640px) */}
+            <FloatingMenu
+              menuId="composer-slash-menu"
+              open={slashMenuOpen}
+              onClose={() => setSlashDismissed(true)}
+              anchorEl={composerRef.current}
+              returnFocusEl={textareaRef.current}
+              placement={hasMessages ? 'top-start' : 'bottom-start'}
+              width={360}
+              maxHeight={340}
+              ariaLabel="Slash skills"
+              sheetTitle="Skills & Actions"
+              sheetSubtitle={
+                slashQuery ? `Filtering by "/${slashQuery}"` : 'Select a skill to attach to your prompt'
+              }
+              testId="slash-skills-menu"
+              preserveExternalFocus
+              activeIndex={slashIndex}
+              onActiveIndexChange={setSlashIndex}
+              header={
                 <div
-                  className="flex items-center justify-between px-2.5 py-1 text-[11px] font-semibold tracking-wide uppercase"
+                  className="hidden items-center justify-between px-2.5 py-1 text-[11px] font-semibold tracking-wide uppercase sm:flex"
                   style={{ color: 'var(--text-faint)' }}
                 >
                   <span>Skills &amp; Actions</span>
-                  <span className="hidden sm:inline">Enter to use</span>
-                  <span className="sm:hidden">Tap to use</span>
+                  <span>Arrow keys · Enter</span>
                 </div>
-                <div className="max-h-[min(260px,42dvh)] overflow-y-auto overscroll-contain">
-                  {matchedSlashSkills.map((skill, idx) => {
-                    const active = idx === slashIndex;
-                    const SkillIcon =
-                      skill.command === 'research'
-                        ? Globe
-                        : skill.command === 'code'
-                          ? Code2
-                          : skill.command === 'plan'
-                            ? Calendar
-                            : skill.command === 'summarize'
-                              ? BookOpen
-                              : skill.command === 'brainstorm'
-                                ? Lightbulb
-                                : skill.command === 'blizzard'
-                                  ? Wind
-                                  : Snowflake;
-                    return (
-                      <button
-                        key={skill.id}
-                        type="button"
-                        role="option"
-                        aria-selected={active}
-                        onMouseEnter={() => setSlashIndex(idx)}
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          applySlashSkill(skill);
-                        }}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          applySlashSkill(skill);
-                        }}
-                        className="jv-focus flex w-full items-center gap-2.5 rounded-xl border-0 px-2.5 py-2.5 text-left transition-colors sm:py-2"
-                        style={{
-                          backgroundColor: active ? 'var(--bg-active-soft)' : 'transparent',
-                          color: 'var(--text-primary)',
-                        }}
-                      >
-                        <span
-                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-                          style={{
-                            backgroundColor: active ? 'var(--bg-card-solid)' : 'var(--bg-subtle)',
-                            color: active ? profile.accentStrongHex : 'var(--text-icon)',
-                          }}
-                        >
-                          <SkillIcon size={14} />
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="flex items-center gap-2">
-                            <span className="font-mono text-[12px] font-semibold" style={{ color: profile.accentStrongHex }}>
-                              /{skill.command}
-                            </span>
-                            <span className="truncate text-[12.5px] font-semibold">
-                              {skill.label}
-                            </span>
-                            {skill.badge && (
-                              <span
-                                className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
-                                style={{
-                                  backgroundColor: 'var(--bg-subtle)',
-                                  color: 'var(--text-muted)',
-                                }}
-                              >
-                                {skill.badge}
-                              </span>
-                            )}
-                          </span>
-                          <span
-                            className="block truncate text-[11.5px]"
-                            style={{ color: 'var(--text-faint)' }}
-                          >
-                            {skill.description}
-                          </span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+              }
+              items={matchedSlashSkills.map((skill, idx) => {
+                const SkillIcon =
+                  skill.command === 'research'
+                    ? Globe
+                    : skill.command === 'code'
+                      ? Code2
+                      : skill.command === 'plan'
+                        ? Calendar
+                        : skill.command === 'summarize'
+                          ? BookOpen
+                          : skill.command === 'brainstorm'
+                            ? Lightbulb
+                            : skill.command === 'blizzard'
+                              ? Wind
+                              : Snowflake;
+                return {
+                  id: skill.id,
+                  label: `/${skill.command} — ${skill.label}`,
+                  description: skill.description,
+                  badge: skill.comingSoon ? 'Coming soon' : skill.badge,
+                  icon: <SkillIcon size={15} />,
+                  role: 'option',
+                  disabled: Boolean(skill.comingSoon),
+                  active: idx === slashIndex,
+                  onSelect: () => applySlashSkill(skill),
+                };
+              })}
+            />
+
+            {/* Removable active skill chip inside composer */}
+            {activeSkill && (
+              <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                <span
+                  data-testid="active-skill-chip"
+                  className="inline-flex h-7 items-center gap-1.5 rounded-full border pl-2.5 pr-1 text-[12px] font-semibold"
+                  style={{
+                    backgroundColor: 'var(--bg-active-soft)',
+                    borderColor: 'var(--border-composer)',
+                    color: profile.accentStrongHex,
+                  }}
+                >
+                  <span className="font-mono">{activeSkill.chipLabel}</span>
+                  <span className="hidden opacity-75 sm:inline">· {activeSkill.label}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveSkillId(null);
+                      textareaRef.current?.focus();
+                    }}
+                    aria-label={`Remove ${activeSkill.label} skill`}
+                    className="jv-press jv-focus flex h-5 w-5 items-center justify-center rounded-full border-0 bg-transparent opacity-75 hover:opacity-100"
+                    style={{ color: 'inherit' }}
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
               </div>
             )}
 
@@ -2000,6 +2017,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 }}
                 enterKeyHint={isMobileTouch ? 'enter' : 'send'}
                 onKeyDown={(e) => {
+                  if (e.key === 'Backspace' && draft.length === 0 && activeSkillId) {
+                    e.preventDefault();
+                    setActiveSkillId(null);
+                    return;
+                  }
                   if (slashMenuOpen) {
                     if (e.key === 'ArrowDown') {
                       e.preventDefault();
@@ -2013,7 +2035,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     }
                     if (e.key === 'Enter' || e.key === 'Tab') {
                       const picked = matchedSlashSkills[slashIndex] ?? matchedSlashSkills[0];
-                      if (picked) {
+                      if (picked && !picked.comingSoon) {
                         e.preventDefault();
                         applySlashSkill(picked);
                         return;
@@ -2043,9 +2065,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   }
                 }}
                 placeholder={
-                  !hasMessages
-                    ? `Type / for skills, or reply to ${activeDisplayLabel}…`
-                    : `Reply to ${activeDisplayLabel}…`
+                  activeSkill?.placeholder
+                    ? activeSkill.placeholder
+                    : !hasMessages
+                      ? `Type / for skills, or reply to ${activeDisplayLabel}…`
+                      : `Reply to ${activeDisplayLabel}…`
                 }
                 rows={1}
                 className="max-h-[180px] min-h-[26px] w-full resize-none overflow-y-auto border-0 bg-transparent text-[15px] leading-[1.5] outline-none placeholder:opacity-65"
@@ -2056,6 +2080,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <div className="mt-2.5 flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
                 <button
+                  ref={plusButtonRef}
                   type="button"
                   onClick={() => {
                     if (menuCloseTimerRef.current !== null) {
@@ -2065,6 +2090,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     setPlusMenuOpen((v) => !v);
                   }}
                   aria-expanded={plusMenuOpen}
+                  aria-haspopup="menu"
                   aria-label="More options"
                   title="Photos, camera, web search, and memory"
                   className="jv-press jv-focus relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full border transition-all"
