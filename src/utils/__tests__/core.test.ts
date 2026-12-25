@@ -1639,4 +1639,13 @@ test('time-based organic snowbank expansion, smoothing, and interpolation grow s
   assert.ok(Math.abs(blendedRight - (startRight + grownRight) / 2) < 0.25);
 });
 
+test('formatChatRelativeTime formats recent intervals concisely and handles invalid dates', async () => {
+  const { formatChatRelativeTime } = await import('../navigation.ts');
+  const now = new Date('2026-12-25T12:00:00.000Z').getTime();
 
+  assert.equal(formatChatRelativeTime('2026-12-25T11:59:35.000Z', now), 'now');
+  assert.equal(formatChatRelativeTime('2026-12-25T11:45:00.000Z', now), '15m');
+  assert.equal(formatChatRelativeTime('2026-12-25T09:00:00.000Z', now), '3h');
+  assert.equal(formatChatRelativeTime('2026-12-21T12:00:00.000Z', now), '4d');
+  assert.equal(formatChatRelativeTime('invalid-date', now), '');
+});

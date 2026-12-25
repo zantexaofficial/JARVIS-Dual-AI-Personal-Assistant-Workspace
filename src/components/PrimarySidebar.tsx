@@ -33,6 +33,7 @@ import type { AssistantId, Conversation, Project, ScreenId } from '../types.ts';
 import { groupConversationsByDate } from '../utils/memory.ts';
 import { formatAssistantLabel } from '../utils/assistant.ts';
 import {
+  formatChatRelativeTime,
   formatConversationShareText,
   LONG_PRESS_DURATION_MS,
   MOBILE_FOOTER_ITEMS,
@@ -439,6 +440,14 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
               <span className="min-w-0 flex-1 truncate">{conv.title}</span>
               {!showChatIcon && conv.pinned && (
                 <Pin size={12} className="shrink-0 opacity-65" style={{ color: 'var(--accent-strong)' }} />
+              )}
+              {formatChatRelativeTime(conv.updatedAt) && (
+                <span
+                  className="shrink-0 text-[11px] font-medium tabular-nums opacity-60 group-hover:hidden lg:inline"
+                  style={{ color: textFaint }}
+                >
+                  {formatChatRelativeTime(conv.updatedAt)}
+                </span>
               )}
             </button>
             <button
@@ -973,60 +982,84 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
             </div>
           </div>
 
-          {/* Compact Bottom Footer: Profile / Settings + Theme Toggle */}
+          {/* Claude-Style Bottom Footer: Profile / Theme / Settings on left + Circular Compose FAB on right */}
           <div
-            className="flex shrink-0 items-center gap-2 border-t px-3 pt-2.5 pb-[calc(12px+env(safe-area-inset-bottom))]"
+            className="flex shrink-0 items-center justify-between gap-2 border-t px-3 pt-2.5 pb-[calc(12px+env(safe-area-inset-bottom))]"
             style={{ borderColor: sidebarBorder }}
           >
-            <button
-              type="button"
-              tabIndex={open ? 0 : -1}
-              onClick={() => {
-                onOpenSettings();
-                closeOnMobile();
-              }}
-              className="jv-hover jv-focus flex min-w-0 flex-1 items-center gap-2.5 rounded-xl border-0 bg-transparent px-2 py-1.5 text-left transition-colors"
-              style={{ color: textMain }}
-            >
-              <span
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[12px] font-bold"
-                style={{
-                  backgroundColor: isDarkUi ? 'rgba(255,210,165,0.16)' : 'var(--bg-active)',
-                  color: isDarkUi ? '#FFD2A5' : 'var(--accent-strong)',
+            <div className="flex min-w-0 flex-1 items-center gap-1">
+              <button
+                type="button"
+                tabIndex={open ? 0 : -1}
+                onClick={() => {
+                  onOpenSettings();
+                  closeOnMobile();
                 }}
+                className="jv-hover jv-focus flex min-w-0 flex-1 items-center gap-2.5 rounded-xl border-0 bg-transparent px-2 py-1.5 text-left transition-colors"
+                style={{ color: textMain }}
               >
-                {userInitial}
-              </span>
-              <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">
-                {userName?.trim() || 'Settings'}
-              </span>
-            </button>
+                <span
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[12px] font-bold"
+                  style={{
+                    backgroundColor: isDarkUi ? 'rgba(255,210,165,0.16)' : '#C5D9CD',
+                    color: isDarkUi ? '#FFD2A5' : '#171717',
+                  }}
+                >
+                  {userInitial}
+                </span>
+                <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">
+                  {userName?.trim() || 'Settings'}
+                </span>
+              </button>
 
-            <button
-              type="button"
-              tabIndex={open ? 0 : -1}
-              onClick={onToggleTheme}
-              aria-label={isDarkUi ? 'Switch to light mode' : 'Switch to dark mode'}
-              title={isDarkUi ? 'Light mode' : 'Dark mode'}
-              className="jv-hover jv-press jv-focus flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border-0 bg-transparent"
-              style={{ color: textMuted }}
-            >
-              {isDarkUi ? <Sun size={16} strokeWidth={1.9} /> : <Moon size={16} strokeWidth={1.9} />}
-            </button>
+              <button
+                type="button"
+                tabIndex={open ? 0 : -1}
+                onClick={onToggleTheme}
+                aria-label={isDarkUi ? 'Switch to light mode' : 'Switch to dark mode'}
+                title={isDarkUi ? 'Light mode' : 'Dark mode'}
+                className="jv-hover jv-press jv-focus flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border-0 bg-transparent"
+                style={{ color: textMuted }}
+              >
+                {isDarkUi ? <Sun size={16} strokeWidth={1.9} /> : <Moon size={16} strokeWidth={1.9} />}
+              </button>
+
+              <button
+                type="button"
+                tabIndex={open ? 0 : -1}
+                onClick={() => {
+                  onOpenSettings();
+                  closeOnMobile();
+                }}
+                aria-label="Open settings"
+                title="Settings"
+                className="jv-hover jv-press jv-focus flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border-0 bg-transparent"
+                style={{ color: settingsOpen ? 'var(--accent-strong)' : textMuted }}
+              >
+                <Settings size={16} strokeWidth={1.9} />
+              </button>
+            </div>
 
             <button
               type="button"
               tabIndex={open ? 0 : -1}
               onClick={() => {
-                onOpenSettings();
+                onNewConversation();
+                onSelectScreen('home');
                 closeOnMobile();
               }}
-              aria-label="Open settings"
-              title="Settings"
-              className="jv-hover jv-press jv-focus flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border-0 bg-transparent"
-              style={{ color: settingsOpen ? 'var(--accent-strong)' : textMuted }}
+              aria-label="Compose new chat"
+              title="New chat (Ctrl+N)"
+              className="jv-press jv-focus flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-0 transition-transform lg:h-9 lg:w-9"
+              style={{
+                backgroundColor: primaryCtaBg,
+                color: primaryCtaFg,
+                boxShadow: isDarkUi
+                  ? '0 4px 14px rgba(0,0,0,0.45)'
+                  : '0 4px 12px rgba(30,27,24,0.22)',
+              }}
             >
-              <Settings size={16} strokeWidth={1.9} />
+              <Pencil size={16} strokeWidth={2.1} />
             </button>
           </div>
         </div>

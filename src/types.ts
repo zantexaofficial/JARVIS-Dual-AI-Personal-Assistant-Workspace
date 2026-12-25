@@ -128,6 +128,8 @@ export interface VoiceSettings {
   listeningLanguage: string;
   preferredMicLabel: string;
   preferredSpeakerLabel: string;
+  approveByVoice?: boolean;
+  allowWhileLocked?: boolean;
 }
 
 export interface GeneralSettings {

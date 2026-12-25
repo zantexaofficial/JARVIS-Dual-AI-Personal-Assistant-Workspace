@@ -497,7 +497,7 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="Search workspace"
-      className="fixed inset-0 z-[110] flex items-start justify-center bg-black/32 px-3 pt-[7vh] backdrop-blur-[2px] sm:px-4 sm:pt-[11vh]"
+      className="fixed inset-0 z-[110] flex items-stretch justify-center bg-black/32 p-0 backdrop-blur-[2px] sm:items-start sm:px-4 sm:pt-[11vh]"
       onClick={() => {
         if (actionMenuId) setActionMenuId(null);
         else onClose();
@@ -508,7 +508,7 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
           e.stopPropagation();
           if (actionMenuId) setActionMenuId(null);
         }}
-        className="fade-up flex max-h-[82vh] w-full max-w-[660px] flex-col overflow-hidden rounded-[22px] border"
+        className="jv-modal-reveal flex h-full max-h-full w-full flex-col overflow-hidden rounded-none border-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] sm:h-auto sm:max-h-[82vh] sm:max-w-[660px] sm:rounded-[22px] sm:border sm:pt-0 sm:pb-0"
         style={{
           backgroundColor: surfaceBg,
           borderColor: surfaceBorder,
@@ -519,7 +519,7 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
         }}
       >
         {/* Header: Borderless Search Input + Close Button */}
-        <div className="flex shrink-0 items-center gap-3 px-5 pt-4 pb-2.5 sm:px-6">
+        <div className="flex shrink-0 items-center gap-3 px-4 pt-4 pb-2.5 sm:px-6">
           <input
             ref={inputRef}
             autoFocus

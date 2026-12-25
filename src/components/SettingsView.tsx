@@ -2,24 +2,33 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUp,
+  Bell,
   Bot,
+  Briefcase,
   Check,
+  ChevronRight,
+  Copy,
+  CreditCard,
   Database,
   Download,
+  Globe,
   Info,
   Keyboard,
   Loader2,
   LogOut,
   Mic,
+  Palette,
   Plus,
   Play,
   Search,
   Settings as SettingsIcon,
+  Shield,
   Sparkles,
   Square,
   Sun,
   Trash2,
   Upload,
+  User,
   Volume2,
   X,
 } from 'lucide-react';
@@ -88,9 +97,81 @@ interface SettingsViewProps {
 }
 
 type SettingsTab = SettingsCategoryConfig['id'];
+type MobileSettingsSubpage =
+  | 'account'
+  | 'billing'
+  | 'appearance'
+  | 'assistant'
+  | 'capabilities'
+  | 'notifications'
+  | 'privacy'
+  | 'voice'
+  | 'about';
 
 const MALE_VOICES = ['Charon', 'Puck', 'Fenrir', 'Orus', 'Enceladus'];
 const FEMALE_VOICES = ['Kore', 'Zephyr', 'Aoede', 'Leda', 'Fola'];
+
+const CLAUDE_VOICE_MODES: Array<{
+  id: string;
+  label: string;
+  jarvisVoice: string;
+  haniaVoice: string;
+  speed: number;
+}> = [
+  { id: 'buttery', label: 'Buttery', jarvisVoice: 'Orus', haniaVoice: 'Aoede', speed: 0.95 },
+  { id: 'airy', label: 'Airy', jarvisVoice: 'Puck', haniaVoice: 'Zephyr', speed: 1.0 },
+  { id: 'mellow', label: 'Mellow', jarvisVoice: 'Charon', haniaVoice: 'Kore', speed: 0.9 },
+  { id: 'warm', label: 'Warm', jarvisVoice: 'Enceladus', haniaVoice: 'Leda', speed: 1.0 },
+  { id: 'crisp', label: 'Crisp', jarvisVoice: 'Fenrir', haniaVoice: 'Fola', speed: 1.1 },
+];
+
+const SageEmblemIcon: React.FC<{ size?: number }> = ({ size = 44 }) => (
+  <div
+    className="flex shrink-0 items-center justify-center rounded-full"
+    style={{
+      width: size,
+      height: size,
+      backgroundColor: '#C5D9CD',
+      color: '#171717',
+    }}
+    aria-hidden="true"
+  >
+    <svg width={Math.round(size * 0.56)} height={Math.round(size * 0.56)} viewBox="0 0 24 24" fill="none">
+      {Array.from({ length: 8 }).map((_, idx) => {
+        const angle = (idx * Math.PI) / 4;
+        const x2 = 12 + Math.cos(angle) * 7.5;
+        const y2 = 12 + Math.sin(angle) * 7.5;
+        return (
+          <g key={idx}>
+            <line x1="12" y1="12" x2={x2} y2={y2} stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+            <circle cx={x2} cy={y2} r="1.95" fill="currentColor" />
+          </g>
+        );
+      })}
+    </svg>
+  </div>
+);
+
+const MobilePillSwitch: React.FC<{
+  checked: boolean;
+  label: string;
+  onChange: (next: boolean) => void;
+}> = ({ checked, label, onChange }) => (
+  <button
+    type="button"
+    role="switch"
+    aria-checked={checked}
+    aria-label={label}
+    onClick={() => onChange(!checked)}
+    className="jv-focus flex h-[30px] w-[50px] shrink-0 items-center rounded-full border-0 p-[3px] transition-colors"
+    style={{ backgroundColor: checked ? '#0A7AFF' : 'var(--border-input)' }}
+  >
+    <span
+      className="h-6 w-6 rounded-full bg-white shadow transition-transform"
+      style={{ transform: checked ? 'translateX(20px)' : 'translateX(0)' }}
+    />
+  </button>
+);
 
 const TAB_ICONS: Record<SettingsTab, React.ComponentType<{ size?: number; strokeWidth?: number }>> = {
   general: SettingsIcon,
@@ -209,6 +290,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [pushStatus, setPushStatus] = useState<PushStatusResult | null>(null);
   const [pushFeedback, setPushFeedback] = useState<string | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
+  const [mobileSubpage, setMobileSubpage] = useState<MobileSettingsSubpage | null>(null);
+  const [copiedOrgId, setCopiedOrgId] = useState(false);
+  const [selectedVoiceModeIndex, setSelectedVoiceModeIndex] = useState<number>(() => {
+    const idx = CLAUDE_VOICE_MODES.findIndex(
+      (m) => m.jarvisVoice === settings.voice.jarvisVoice && m.haniaVoice === settings.voice.haniaVoice,
+    );
+    return idx >= 0 ? idx : 1;
+  });
 
   useEffect(() => {
     let active = true;
@@ -224,6 +313,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [confirmKind, setConfirmKind] = useState<'memories' | 'history' | 'reset' | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const voiceCardRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    if (mobileSubpage !== 'voice') return;
+    const card = voiceCardRefs.current[selectedVoiceModeIndex];
+    if (card) {
+      card.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    }
+  }, [mobileSubpage, selectedVoiceModeIndex]);
 
   useEffect(() => {
     return () => {
@@ -403,6 +501,973 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const activeCategoryMeta = filteredCategories.find((c) => c.id === tab);
 
+  const mobileCardBg = 'var(--bg-card-solid)';
+  const mobileSurfaceBg = 'var(--bg-canvas)';
+  const mobileBorder = 'var(--border-soft)';
+  const mobileDisplayName =
+    userAccount?.displayName || draft.general.addressMeAs || userAccount?.email?.split('@')[0] || 'User';
+  const mobileOrgId = useMemo(() => {
+    const src = userAccount?.email || 'workspace-cloud-sync';
+    let hash = 0;
+    for (let i = 0; i < src.length; i++) {
+      hash = (hash * 31 + src.charCodeAt(i)) >>> 0;
+    }
+    const hex = hash.toString(16).padStart(8, '0');
+    return `${hex}-e644-4a48-9354-93afabc7f886`;
+  }, [userAccount?.email]);
+
+  const handleCopyOrgId = async () => {
+    try {
+      await navigator.clipboard.writeText(mobileOrgId);
+      setCopiedOrgId(true);
+      window.setTimeout(() => setCopiedOrgId(false), 1800);
+    } catch {}
+  };
+
+  const handleSelectVoiceMode = (idx: number) => {
+    setSelectedVoiceModeIndex(idx);
+    const mode = CLAUDE_VOICE_MODES[idx];
+    if (!mode) return;
+    setDraft((prev) => ({
+      ...prev,
+      voice: {
+        ...prev.voice,
+        jarvisVoice: mode.jarvisVoice,
+        haniaVoice: mode.haniaVoice,
+        speechSpeed: mode.speed,
+      },
+    }));
+  };
+
+  const renderMobileSubpage = () => {
+    if (!mobileSubpage) return null;
+
+    const subpageTitles: Record<MobileSettingsSubpage, string> = {
+      account: 'Account',
+      billing: 'Workspace Plan',
+      appearance: 'Appearance',
+      assistant: `Your ${jarvisLabel} & ${haniaLabel}`,
+      capabilities: 'Capabilities',
+      notifications: 'Notifications',
+      privacy: 'Privacy & Memory',
+      voice: 'Voice and dictation',
+      about: 'Data & Brand',
+    };
+
+    return (
+      <div
+        className="flex h-full w-full flex-col overflow-hidden md:hidden"
+        style={{ backgroundColor: mobileSurfaceBg, color: 'var(--text-primary)' }}
+      >
+        {/* Mobile Subpage Top Header */}
+        <div className="flex shrink-0 items-center justify-between gap-3 px-4 pt-[calc(12px+env(safe-area-inset-top))] pb-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileSubpage(null)}
+              aria-label="Back to settings"
+              className="jv-press jv-focus flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-0"
+              style={{
+                backgroundColor: mobileCardBg,
+                color: 'var(--text-primary)',
+                boxShadow: '0 1px 4px rgba(0,0,0,0.06)',
+              }}
+            >
+              <ArrowLeft size={19} strokeWidth={1.9} />
+            </button>
+            <h1 className="m-0 truncate text-[19px] font-semibold tracking-[-0.015em]">
+              {subpageTitles[mobileSubpage]}
+            </h1>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            {savedNotice && dirtyCount === 0 && (
+              <span
+                className="rounded-full px-2.5 py-1 text-[12px] font-semibold"
+                style={{ backgroundColor: 'var(--status-ok-bg)', color: 'var(--status-ok-text)' }}
+              >
+                Saved
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                handleSave();
+              }}
+              aria-label="Save changes"
+              className="jv-press jv-focus flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-0 transition-colors"
+              style={{
+                backgroundColor: dirtyCount > 0 ? 'var(--accent)' : mobileCardBg,
+                color: dirtyCount > 0 ? '#FFFFFF' : savedNotice ? 'var(--status-ok-text)' : 'var(--text-faint)',
+                boxShadow: '0 1px 4px rgba(0,0,0,0.06)',
+              }}
+            >
+              <Check size={19} strokeWidth={2.2} />
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Subpage Body */}
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-2 pb-[calc(28px+env(safe-area-inset-bottom))]">
+          {mobileSubpage === 'account' && (
+            <div className="space-y-4">
+              <div className="flex flex-col items-center pt-1 pb-2 text-center">
+                <SageEmblemIcon size={72} />
+                <div className="mt-3 text-[14px]" style={{ color: 'var(--text-muted)' }}>
+                  {userAccount?.email || 'Cloud workspace'}
+                </div>
+                <span
+                  className="mt-2.5 inline-flex h-9 items-center rounded-full px-4 text-[13.5px] font-semibold"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  {userAccount?.providerLabel || 'Google'} · Synced
+                </span>
+              </div>
+
+              <div
+                className="divide-y overflow-hidden rounded-[20px] border"
+                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+              >
+                <div className="flex items-center justify-between gap-4 px-4 py-3.5" style={{ borderColor: mobileBorder }}>
+                  <span className="text-[15px]" style={{ color: 'var(--text-muted)' }}>
+                    Full name
+                  </span>
+                  <span className="truncate text-[15px] font-medium" style={{ color: 'var(--text-primary)' }}>
+                    {mobileDisplayName}
+                  </span>
+                </div>
+                <label className="flex items-center justify-between gap-4 px-4 py-3.5" style={{ borderColor: mobileBorder }}>
+                  <span className="shrink-0 text-[15px]" style={{ color: 'var(--text-muted)' }}>
+                    Nickname
+                  </span>
+                  <input
+                    aria-label="Nickname"
+                    value={draft.general.addressMeAs}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        general: { ...draft.general, addressMeAs: e.target.value },
+                      })
+                    }
+                    placeholder="How we greet you"
+                    className="min-w-0 flex-1 border-0 bg-transparent text-right text-[15px] font-medium outline-none"
+                    style={{ color: 'var(--text-primary)' }}
+                  />
+                </label>
+              </div>
+              <p className="px-2 text-[13px]" style={{ color: 'var(--text-muted)' }}>
+                {assistantSummaryNames} calls you by your nickname.
+              </p>
+
+              <div className="pt-1">
+                <div className="mb-2 px-1 text-[14px] font-medium" style={{ color: 'var(--text-primary)' }}>
+                  Security &amp; sync
+                </div>
+                <div
+                  className="flex items-center justify-between gap-3 rounded-[20px] border px-4 py-3.5"
+                  style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+                >
+                  <div>
+                    <div className="text-[15px] font-medium">Verified account</div>
+                    <div className="text-[13.5px]" style={{ color: 'var(--text-muted)' }}>
+                      {userAccount?.providerLabel || 'Firebase'} Auth
+                    </div>
+                  </div>
+                  <span
+                    className="rounded-full px-3.5 py-1.5 text-[13px] font-semibold"
+                    style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-primary)' }}
+                  >
+                    Active
+                  </span>
+                </div>
+              </div>
+
+              <div
+                className="flex items-center justify-between gap-3 rounded-[20px] border px-4 py-3.5"
+                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="text-[15px] font-medium">Workspace ID</div>
+                  <div className="mt-0.5 truncate font-mono text-[13px]" style={{ color: 'var(--text-muted)' }}>
+                    {mobileOrgId}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyOrgId}
+                  aria-label="Copy workspace ID"
+                  className="jv-hover jv-focus flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border-0 bg-transparent"
+                  style={{ color: copiedOrgId ? 'var(--status-ok-text)' : 'var(--text-muted)' }}
+                >
+                  {copiedOrgId ? <Check size={17} /> : <Copy size={17} />}
+                </button>
+              </div>
+
+              {onSignOut && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    void onSignOut();
+                  }}
+                  className="jv-hover jv-focus flex w-full items-center gap-3 rounded-[20px] border px-4 py-3.5 text-left text-[15px] font-medium"
+                  style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder, color: 'var(--text-primary)' }}
+                >
+                  <LogOut size={18} />
+                  <span>Sign out</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {mobileSubpage === 'notifications' && (
+            <div className="space-y-3">
+              {[
+                {
+                  id: 'finished',
+                  icon: Bell,
+                  title: 'Finished responses',
+                  desc: `Get notified when ${assistantSummaryNames} finishes responding or a task reminder triggers.`,
+                  checked: draft.general.notifications,
+                  onChange: (v: boolean) =>
+                    setDraft({ ...draft, general: { ...draft.general, notifications: v } }),
+                },
+                {
+                  id: 'briefing',
+                  icon: Sparkles,
+                  title: 'Daily briefing & task checks',
+                  desc: `Prepare start-of-day summaries and timely follow-ups for open workspace tasks.`,
+                  checked: draft.general.dailyBriefing,
+                  onChange: (v: boolean) =>
+                    setDraft({ ...draft, general: { ...draft.general, dailyBriefing: v } }),
+                },
+                {
+                  id: 'sounds',
+                  icon: Volume2,
+                  title: 'Workspace sound alerts',
+                  desc: 'Play chimes and custom ringtones for reminders, completed tasks, and alerts.',
+                  checked: draft.general.soundEffectsEnabled !== false,
+                  onChange: (v: boolean) =>
+                    setDraft({ ...draft, general: { ...draft.general, soundEffectsEnabled: v } }),
+                },
+              ].map((item) => {
+                const Icon = item.icon;
+                return (
+                  <div
+                    key={item.id}
+                    className="flex items-start justify-between gap-3.5 rounded-[20px] border px-4 py-4"
+                    style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+                  >
+                    <div className="flex min-w-0 flex-1 items-start gap-3">
+                      <span className="mt-0.5 shrink-0" style={{ color: 'var(--text-primary)' }}>
+                        <Icon size={20} strokeWidth={1.75} />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-[15.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
+                          {item.title}
+                        </div>
+                        <div className="mt-1 text-[13.5px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+                          {item.desc}
+                        </div>
+                      </div>
+                    </div>
+                    <MobilePillSwitch
+                      checked={item.checked}
+                      label={item.title}
+                      onChange={item.onChange}
+                    />
+                  </div>
+                );
+              })}
+
+              <div
+                className="flex items-center justify-between gap-3 rounded-[20px] border px-4 py-3.5"
+                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+              >
+                <div className="min-w-0">
+                  <div className="text-[14.5px] font-medium">Background web push</div>
+                  <div className="text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
+                    {pushFeedback || (pushStatus?.subscribed ? 'Active on this device' : 'Enable lock-screen alerts')}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={pushBusy || notifPerm === 'unsupported'}
+                  onClick={async () => {
+                    setPushBusy(true);
+                    try {
+                      const res = await subscribeToBackgroundPush();
+                      setPushFeedback(res.message);
+                      const next = await getBackgroundPushStatus();
+                      setPushStatus(next);
+                      setNotifPerm(next.permission);
+                    } finally {
+                      setPushBusy(false);
+                    }
+                  }}
+                  className="jv-focus h-9 shrink-0 rounded-full border-0 px-3.5 text-[12.5px] font-semibold"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    color: pushStatus?.subscribed ? '#2E8B57' : 'var(--text-primary)',
+                  }}
+                >
+                  {pushBusy ? 'Working…' : pushStatus?.subscribed ? 'Subscribed' : 'Enable'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {mobileSubpage === 'voice' && (
+            <div className="space-y-4">
+              <div>
+                <div className="mb-3 px-1 text-[14.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
+                  Voice mode
+                </div>
+                <div className="no-scrollbar -mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-8 py-1">
+                  {CLAUDE_VOICE_MODES.map((mode, idx) => {
+                    const selected = selectedVoiceModeIndex === idx;
+                    return (
+                      <button
+                        key={mode.id}
+                        ref={(el) => {
+                          voiceCardRefs.current[idx] = el;
+                        }}
+                        type="button"
+                        onClick={() => handleSelectVoiceMode(idx)}
+                        className="relative flex h-[160px] w-[158px] shrink-0 snap-center flex-col items-center justify-center overflow-hidden rounded-[26px] border transition-transform active:scale-[0.98]"
+                        style={{
+                          backgroundColor: mobileCardBg,
+                          borderColor: selected ? 'rgba(217, 107, 67, 0.35)' : mobileBorder,
+                          boxShadow: selected ? '0 10px 26px rgba(194, 81, 31, 0.12)' : 'none',
+                        }}
+                      >
+                        <span
+                          className="relative z-10 text-[16px] font-medium"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {mode.label}
+                        </span>
+                        {selected && (
+                          <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-x-0 bottom-0 h-20"
+                            style={{
+                              background:
+                                'radial-gradient(ellipse at 50% 105%, rgba(222, 118, 82, 0.72) 0%, rgba(222, 118, 82, 0.25) 48%, rgba(222, 118, 82, 0) 80%)',
+                            }}
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="mt-3 flex items-center justify-center gap-1.5">
+                  {CLAUDE_VOICE_MODES.map((mode, idx) => (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      aria-label={`Select ${mode.label} voice mode`}
+                      onClick={() => handleSelectVoiceMode(idx)}
+                      className="h-1.5 w-1.5 rounded-full border-0 p-0 transition-all"
+                      style={{
+                        backgroundColor:
+                          selectedVoiceModeIndex === idx ? 'var(--text-primary)' : 'var(--border-input)',
+                        transform: selectedVoiceModeIndex === idx ? 'scale(1.25)' : 'scale(1)',
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <label
+                className="flex items-center justify-between gap-3 rounded-[20px] border px-4 py-3.5"
+                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+              >
+                <div className="flex items-center gap-2.5">
+                  <span className="text-[15.5px] font-medium">Language</span>
+                  <span
+                    className="rounded-full px-2 py-0.5 text-[11.5px] font-medium"
+                    style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-muted)' }}
+                  >
+                    Beta
+                  </span>
+                </div>
+                <select
+                  aria-label="Listening language"
+                  value={draft.voice.listeningLanguage}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      voice: { ...draft.voice, listeningLanguage: e.target.value },
+                    })
+                  }
+                  className="border-0 bg-transparent text-right text-[15px] font-medium outline-none"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  <option>Auto-detect</option>
+                  <option>English</option>
+                  <option>Urdu</option>
+                  <option>Roman Urdu</option>
+                </select>
+              </label>
+
+              <label
+                className="flex items-center justify-between gap-3 rounded-[20px] border px-4 py-3.5"
+                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+              >
+                <span className="text-[15.5px] font-medium">Speed</span>
+                <select
+                  aria-label="Voice speed"
+                  value={String(draft.voice.speechSpeed)}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      voice: { ...draft.voice, speechSpeed: Number(e.target.value) },
+                    })
+                  }
+                  className="border-0 bg-transparent text-right text-[15px] font-medium outline-none"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  <option value="0.85">Slow (0.85×)</option>
+                  <option value="0.9">Mellow (0.9×)</option>
+                  <option value="0.95">Gentle (0.95×)</option>
+                  <option value="1">Normal</option>
+                  <option value="1.1">Crisp (1.1×)</option>
+                  <option value="1.25">Fast (1.25×)</option>
+                  <option value="1.45">Rapid (1.45×)</option>
+                </select>
+              </label>
+
+              <div
+                className="flex items-start justify-between gap-4 rounded-[20px] border px-4 py-4"
+                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="text-[15.5px] font-medium">Approve by voice</div>
+                  <p className="mt-1 mb-0 text-[13.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    Say yes out loud to approve actions without tapping. You can also preview or mute auto-read anytime in Voice settings.
+                  </p>
+                </div>
+                <MobilePillSwitch
+                  checked={Boolean(draft.voice.approveByVoice)}
+                  label="Approve by voice"
+                  onChange={(v) =>
+                    setDraft({ ...draft, voice: { ...draft.voice, approveByVoice: v } })
+                  }
+                />
+              </div>
+
+              <div
+                className="flex items-start justify-between gap-4 rounded-[20px] border px-4 py-4"
+                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="text-[15.5px] font-medium">Allow while this phone is locked</div>
+                  <p className="mt-1 mb-0 text-[13.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    Keep live voice continuity active across your workspace sessions while multitasking.
+                  </p>
+                </div>
+                <MobilePillSwitch
+                  checked={Boolean(draft.voice.allowWhileLocked)}
+                  label="Allow while this phone is locked"
+                  onChange={(v) =>
+                    setDraft({ ...draft, voice: { ...draft.voice, allowWhileLocked: v } })
+                  }
+                />
+              </div>
+
+              <div
+                className="flex items-start justify-between gap-4 rounded-[20px] border px-4 py-4"
+                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="text-[15.5px] font-medium">Auto-read replies</div>
+                  <p className="mt-1 mb-0 text-[13.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    Automatically speak new chat responses aloud.
+                  </p>
+                </div>
+                <MobilePillSwitch
+                  checked={draft.voice.voiceOutputEnabled}
+                  label="Auto-read replies"
+                  onChange={(v) =>
+                    setDraft({ ...draft, voice: { ...draft.voice, voiceOutputEnabled: v } })
+                  }
+                />
+              </div>
+            </div>
+          )}
+
+          {mobileSubpage === 'appearance' && (
+            <div className="space-y-4">
+              <div
+                className="rounded-[20px] border p-4"
+                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+              >
+                <div className="mb-3 text-[15px] font-semibold">Color mode</div>
+                <div className="grid grid-cols-3 gap-2.5">
+                  {(
+                    [
+                      { id: 'light', label: 'Warm cream', previewBg: '#F7ECDF', previewCard: '#FFFFFF', previewDot: '#C2511F' },
+                      { id: 'dark', label: 'Dark', previewBg: '#17100B', previewCard: '#241810', previewDot: '#E8742E' },
+                      { id: 'system', label: 'System', previewBg: 'linear-gradient(135deg,#F7ECDF 50%,#17100B 50%)', previewCard: '#EBD3BC', previewDot: '#B84267' },
+                    ] as Array<{ id: ThemeMode; label: string; previewBg: string; previewCard: string; previewDot: string }>
+                  ).map((opt) => {
+                    const on = draft.appearance.theme === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          setDraft({ ...draft, appearance: { ...draft.appearance, theme: opt.id } })
+                        }
+                        className="jv-focus flex flex-col items-start rounded-xl border p-2 text-left"
+                        style={{
+                          borderColor: on ? 'var(--accent)' : mobileBorder,
+                          backgroundColor: on ? 'var(--bg-active-soft)' : 'var(--bg-input)',
+                        }}
+                      >
+                        <div className="flex h-11 w-full items-end gap-1 rounded-lg p-1.5" style={{ background: opt.previewBg }}>
+                          <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: opt.previewDot }} />
+                          <span className="h-2 flex-1 rounded-sm" style={{ backgroundColor: opt.previewCard }} />
+                        </div>
+                        <span className="mt-2 text-[12px] font-semibold">{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div
+                className="flex items-center justify-between gap-4 rounded-[20px] border px-4 py-4"
+                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+              >
+                <div className="min-w-0">
+                  <div className="text-[15.5px] font-medium">Winter snowfall</div>
+                  <div className="mt-0.5 text-[13px]" style={{ color: 'var(--text-muted)' }}>
+                    Interactive snowdrift, falling flakes, and seasonal greeting.
+                  </div>
+                </div>
+                <MobilePillSwitch
+                  checked={draft.appearance.winterTheme !== false}
+                  label="Winter snowfall"
+                  onChange={(v) =>
+                    setDraft({ ...draft, appearance: { ...draft.appearance, winterTheme: v } })
+                  }
+                />
+              </div>
+
+              <div
+                className="flex items-center justify-between gap-4 rounded-[20px] border px-4 py-4"
+                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+              >
+                <div className="min-w-0">
+                  <div className="text-[15.5px] font-medium">Reduce motion</div>
+                  <div className="mt-0.5 text-[13px]" style={{ color: 'var(--text-muted)' }}>
+                    Calm animations and minimal motion transitions.
+                  </div>
+                </div>
+                <MobilePillSwitch
+                  checked={draft.appearance.reduceMotion}
+                  label="Reduce motion"
+                  onChange={(v) =>
+                    setDraft({ ...draft, appearance: { ...draft.appearance, reduceMotion: v } })
+                  }
+                />
+              </div>
+            </div>
+          )}
+
+          {mobileSubpage === 'assistant' && (
+            <div className="space-y-4">
+              <div
+                className="rounded-[20px] border p-4"
+                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+              >
+                <div className="mb-2.5 text-[15px] font-semibold">Assistant access</div>
+                <div className="grid grid-cols-3 gap-1.5 rounded-xl p-1" style={{ backgroundColor: 'var(--bg-subtle)' }}>
+                  {(
+                    [
+                      { id: 'both', label: 'Both' },
+                      { id: 'jarvis-only', label: jarvisLabel },
+                      { id: 'hania-only', label: haniaLabel },
+                    ] as Array<{ id: AssistantAccessMode; label: string }>
+                  ).map((opt) => {
+                    const on = draft.ai.assistantAccess === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          setDraft({
+                            ...draft,
+                            ai: {
+                              ...draft.ai,
+                              assistantAccess: opt.id,
+                              defaultAssistant:
+                                opt.id === 'hania-only'
+                                  ? 'hania'
+                                  : opt.id === 'jarvis-only'
+                                    ? 'jarvis'
+                                    : draft.ai.defaultAssistant,
+                            },
+                          })
+                        }
+                        className="h-9 rounded-lg border-0 text-[13px] font-semibold"
+                        style={{
+                          backgroundColor: on ? 'var(--accent)' : 'transparent',
+                          color: on ? '#FFFFFF' : 'var(--text-secondary)',
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div
+                className="divide-y rounded-[20px] border"
+                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+              >
+                <label className="flex items-center justify-between gap-3 px-4 py-3.5" style={{ borderColor: mobileBorder }}>
+                  <span className="text-[15px]" style={{ color: 'var(--text-muted)' }}>Response style</span>
+                  <select
+                    value={draft.ai.responseStyle}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        ai: { ...draft.ai, responseStyle: e.target.value as ResponseStyle },
+                      })
+                    }
+                    className="border-0 bg-transparent text-right text-[15px] font-medium outline-none"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    <option value="direct">Direct</option>
+                    <option value="detailed">Detailed</option>
+                    <option value="friendly">Friendly</option>
+                  </select>
+                </label>
+                <label className="flex items-center justify-between gap-3 px-4 py-3.5" style={{ borderColor: mobileBorder }}>
+                  <span className="text-[15px]" style={{ color: 'var(--text-muted)' }}>Reply language</span>
+                  <select
+                    value={draft.ai.replyLanguage}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        ai: { ...draft.ai, replyLanguage: e.target.value },
+                      })
+                    }
+                    className="border-0 bg-transparent text-right text-[15px] font-medium outline-none"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    <option>Match my language</option>
+                    <option>English</option>
+                    <option>Urdu</option>
+                    <option>Roman Urdu</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+          )}
+
+          {mobileSubpage === 'capabilities' && (
+            <div className="space-y-3">
+              {[
+                {
+                  id: 'web',
+                  icon: Globe,
+                  title: 'Live web search',
+                  desc: 'Ground answers with real-time web search inside chats.',
+                  checked: draft.ai.webSearchEnabled,
+                  onChange: (v: boolean) => setDraft({ ...draft, ai: { ...draft.ai, webSearchEnabled: v } }),
+                },
+                {
+                  id: 'code',
+                  icon: Briefcase,
+                  title: 'Code formatting & IDE steps',
+                  desc: 'Display agent notes and structured syntax-highlighted code.',
+                  checked: draft.ai.codeRunnerEnabled,
+                  onChange: (v: boolean) =>
+                    setDraft({
+                      ...draft,
+                      ai: { ...draft.ai, codeRunnerEnabled: v, showAgentActivity: v },
+                    }),
+                },
+                {
+                  id: 'confirm',
+                  icon: Shield,
+                  title: 'Confirm destructive actions',
+                  desc: 'Prompt before deleting chats, memories, or projects.',
+                  checked: draft.ai.askBeforeRiskyActions,
+                  onChange: (v: boolean) =>
+                    setDraft({ ...draft, ai: { ...draft.ai, askBeforeRiskyActions: v } }),
+                },
+              ].map((cap) => {
+                const Icon = cap.icon;
+                return (
+                  <div
+                    key={cap.id}
+                    className="flex items-start justify-between gap-3.5 rounded-[20px] border px-4 py-4"
+                    style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+                  >
+                    <div className="flex min-w-0 flex-1 items-start gap-3">
+                      <span className="mt-0.5 shrink-0"><Icon size={19} /></span>
+                      <div>
+                        <div className="text-[15.5px] font-medium">{cap.title}</div>
+                        <div className="mt-1 text-[13px]" style={{ color: 'var(--text-muted)' }}>{cap.desc}</div>
+                      </div>
+                    </div>
+                    <MobilePillSwitch checked={cap.checked} label={cap.title} onChange={cap.onChange} />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {mobileSubpage === 'privacy' && (
+            <div className="space-y-4">
+              <div
+                className="flex items-center justify-between gap-4 rounded-[20px] border px-4 py-4"
+                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+              >
+                <div className="min-w-0">
+                  <div className="text-[15.5px] font-medium">Remember across chats</div>
+                  <div className="mt-0.5 text-[13px]" style={{ color: 'var(--text-muted)' }}>
+                    {memories.length} saved memories
+                  </div>
+                </div>
+                <MobilePillSwitch
+                  checked={draft.ai.memoryEnabled}
+                  label="Remember across chats"
+                  onChange={(v) => setDraft({ ...draft, ai: { ...draft.ai, memoryEnabled: v } })}
+                />
+              </div>
+
+              <div
+                className="divide-y overflow-hidden rounded-[20px] border"
+                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+              >
+                <button
+                  type="button"
+                  onClick={onExportAllData}
+                  className="jv-hover flex w-full items-center justify-between border-0 bg-transparent px-4 py-3.5 text-left text-[15px] font-medium"
+                  style={{ borderColor: mobileBorder, color: 'var(--text-primary)' }}
+                >
+                  <span>Export workspace backup (JSON)</span>
+                  <Download size={17} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmKind('history')}
+                  className="jv-hover flex w-full items-center justify-between border-0 bg-transparent px-4 py-3.5 text-left text-[15px] font-medium"
+                  style={{ borderColor: mobileBorder, color: 'var(--text-primary)' }}
+                >
+                  <span>Clear all conversation history</span>
+                  <Trash2 size={17} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmKind('memories')}
+                  className="jv-hover flex w-full items-center justify-between border-0 bg-transparent px-4 py-3.5 text-left text-[15px] font-medium"
+                  style={{ color: 'var(--status-danger)' }}
+                >
+                  <span>Clear all saved memories</span>
+                  <Trash2 size={17} />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {(mobileSubpage === 'billing' || mobileSubpage === 'about') && (
+            <div className="space-y-4">
+              <div
+                className="rounded-[20px] border p-5"
+                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+              >
+                <div className="text-[17px] font-semibold">Workspace Studio</div>
+                <p className="mt-1 mb-4 text-[13.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                  Dual-AI continuity across {jarvisLabel} &amp; {haniaLabel}, cloud memory sync, Live Voice, and Projects IDE.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenBrand();
+                  }}
+                  className="jv-focus flex h-10 items-center gap-2 rounded-full border px-4 text-[13.5px] font-semibold"
+                  style={{ borderColor: mobileBorder, backgroundColor: 'var(--bg-subtle)', color: 'var(--text-primary)' }}
+                >
+                  <Sparkles size={15} /> Open brand kit
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const renderMobileMainMenu = () => (
+    <div
+      className="flex h-full w-full flex-col overflow-hidden md:hidden"
+      style={{ backgroundColor: mobileSurfaceBg, color: 'var(--text-primary)' }}
+    >
+      {/* Mobile Root Header */}
+      <div className="flex shrink-0 items-center justify-between px-4 pt-[calc(12px+env(safe-area-inset-top))] pb-2">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close settings"
+          className="jv-press jv-focus flex h-10 w-10 items-center justify-center rounded-full border-0"
+          style={{
+            backgroundColor: mobileCardBg,
+            color: 'var(--text-primary)',
+            boxShadow: '0 1px 4px rgba(0,0,0,0.06)',
+          }}
+        >
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <line x1="4.5" y1="7.5" x2="15.5" y2="7.5" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" />
+            <line x1="4.5" y1="12.5" x2="11" y2="12.5" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" />
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setMobileSubpage('about')}
+          aria-label="About and brand kit"
+          className="jv-press jv-focus flex h-10 w-10 items-center justify-center rounded-full border-0"
+          style={{
+            backgroundColor: mobileCardBg,
+            color: 'var(--text-primary)',
+            boxShadow: '0 1px 4px rgba(0,0,0,0.06)',
+          }}
+        >
+          <Info size={18} strokeWidth={1.85} />
+        </button>
+      </div>
+
+      {/* Scrollable Claude-Style Grouped Cards */}
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pt-1 pb-[calc(28px+env(safe-area-inset-bottom))]">
+        <h1 className="m-0 px-1 text-[30px] font-bold tracking-[-0.025em]">Settings</h1>
+
+        {/* Profile Summary Card */}
+        <button
+          type="button"
+          onClick={() => setMobileSubpage('account')}
+          className="jv-hover jv-focus flex w-full items-center gap-3.5 rounded-[20px] border px-4 py-3.5 text-left"
+          style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+        >
+          <SageEmblemIcon size={44} />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[16px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+              {mobileDisplayName}
+            </div>
+            <div className="mt-0.5 truncate text-[13.5px]" style={{ color: 'var(--text-muted)' }}>
+              {userAccount?.email || 'Local profile'} · {userAccount?.providerLabel || 'Synced'}
+            </div>
+          </div>
+          <ChevronRight size={17} style={{ color: 'var(--text-faint)' }} />
+        </button>
+
+        {/* Workspace Feature Card */}
+        <div
+          className="rounded-[20px] border p-4"
+          style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+        >
+          <div className="text-[16px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+            Personalize {assistantSummaryNames}?
+          </div>
+          <p className="mt-1 mb-3.5 text-[14px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+            Tune voice modes, winter snowfall, and shared memory across chats.
+          </p>
+          <button
+            type="button"
+            onClick={() => setMobileSubpage('assistant')}
+            className="jv-press jv-focus inline-flex h-10 items-center rounded-full border-0 px-5 text-[14px] font-semibold"
+            style={{ backgroundColor: 'var(--text-primary)', color: 'var(--bg-editor)' }}
+          >
+            Configure AI
+          </button>
+        </div>
+
+        {/* Group 1: Account & Billing */}
+        <div
+          className="divide-y overflow-hidden rounded-[20px] border"
+          style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+        >
+          {[
+            { id: 'account' as MobileSettingsSubpage, label: 'Account', icon: User },
+            { id: 'billing' as MobileSettingsSubpage, label: 'Workspace Plan', icon: CreditCard },
+          ].map((row) => {
+            const Icon = row.icon;
+            return (
+              <button
+                key={row.id}
+                type="button"
+                onClick={() => setMobileSubpage(row.id)}
+                className="jv-hover jv-focus flex w-full items-center gap-3.5 border-0 bg-transparent px-4 py-3.5 text-left text-[15.5px] font-medium"
+                style={{ borderColor: mobileBorder, color: 'var(--text-primary)' }}
+              >
+                <Icon size={19} strokeWidth={1.75} />
+                <span className="flex-1">{row.label}</span>
+                <ChevronRight size={16} style={{ color: 'var(--text-faint)' }} />
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Group 2: Appearance, AI, Capabilities, Notifications, Privacy, Voice */}
+        <div
+          className="divide-y overflow-hidden rounded-[20px] border"
+          style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+        >
+          {[
+            { id: 'appearance' as MobileSettingsSubpage, label: 'Appearance', icon: Palette },
+            { id: 'assistant' as MobileSettingsSubpage, label: `Your ${jarvisLabel} & ${haniaLabel}`, icon: Sparkles },
+            { id: 'capabilities' as MobileSettingsSubpage, label: 'Capabilities', icon: Briefcase },
+            { id: 'notifications' as MobileSettingsSubpage, label: 'Notifications', icon: Bell },
+            { id: 'privacy' as MobileSettingsSubpage, label: 'Privacy & Memory', icon: Shield },
+            { id: 'voice' as MobileSettingsSubpage, label: 'Voice and dictation', icon: Mic },
+          ].map((row) => {
+            const Icon = row.icon;
+            return (
+              <button
+                key={row.id}
+                type="button"
+                onClick={() => setMobileSubpage(row.id)}
+                className="jv-hover jv-focus flex w-full items-center gap-3.5 border-0 bg-transparent px-4 py-3.5 text-left text-[15.5px] font-medium"
+                style={{ borderColor: mobileBorder, color: 'var(--text-primary)' }}
+              >
+                <Icon size={19} strokeWidth={1.75} />
+                <span className="flex-1">{row.label}</span>
+                <ChevronRight size={16} style={{ color: 'var(--text-faint)' }} />
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Sign Out Card */}
+        {onSignOut && (
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              void onSignOut();
+            }}
+            className="jv-hover jv-focus flex w-full items-center gap-3.5 rounded-[20px] border px-4 py-3.5 text-left text-[15.5px] font-medium"
+            style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder, color: 'var(--text-primary)' }}
+          >
+            <LogOut size={19} strokeWidth={1.75} />
+            <span>Sign out</span>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 md:items-center md:p-6"
@@ -422,10 +1487,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           color: 'var(--text-primary)',
         }}
       >
-        {/* Left Category Rail (horizontal tabs on mobile, vertical sidebar on desktop) */}
+        {/* Claude-style Mobile Settings Root & Drill-Down UI (< 768px) */}
+        {mobileSubpage ? renderMobileSubpage() : renderMobileMainMenu()}
+
+        {/* Desktop Left Category Rail (>= 768px) */}
         <aside
           aria-label="Settings categories"
-          className="flex shrink-0 flex-col border-b md:w-[224px] md:border-r md:border-b-0"
+          className="hidden shrink-0 flex-col border-b md:flex md:w-[224px] md:border-r md:border-b-0"
           style={{
             backgroundColor: 'var(--bg-sidebar)',
             borderColor: 'var(--border-main)',
@@ -512,8 +1580,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </aside>
 
-        {/* Right Content Area */}
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {/* Desktop Right Content Area (>= 768px) */}
+        <div className="hidden min-h-0 flex-1 flex-col overflow-hidden md:flex">
           {/* Desktop Close Header inside content pane */}
           <div className="hidden shrink-0 items-center justify-end px-5 pt-4 pb-0 md:flex">
             <button

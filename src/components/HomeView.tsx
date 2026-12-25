@@ -1147,47 +1147,46 @@ export const HomeView: React.FC<HomeViewProps> = ({
           >
             {!hasMessages ? (
               /* Clean Editorial Welcome Stage */
-              <div className="flex flex-1 flex-col items-center justify-center py-4 md:flex-none md:py-0">
-                <AuraOrb
-                  assistant={activeAssistant}
-                  state={dictating ? 'listening' : isStreaming ? 'thinking' : 'idle'}
-                  size={winterEnabled ? 'md' : 'lg'}
-                />
+              <div className="flex flex-1 flex-col items-center justify-center py-3 md:flex-none md:py-0">
+                {(!winterEnabled || dictating || isStreaming) && (
+                  <AuraOrb
+                    assistant={activeAssistant}
+                    state={dictating ? 'listening' : isStreaming ? 'thinking' : 'idle'}
+                    size={winterEnabled ? 'md' : 'lg'}
+                  />
+                )}
 
-                {/* Desktop Winter Seasonal Greeting (Claude-style starburst + serif headline) */}
+                {/* Winter Seasonal Greeting (Claude-style starburst above serif headline on mobile & desktop) */}
                 {winterEnabled ? (
-                  <>
+                  <div className="flex flex-col items-center">
+                    <svg
+                      width="36"
+                      height="36"
+                      viewBox="0 0 28 28"
+                      fill="none"
+                      aria-hidden="true"
+                      className="mb-3 shrink-0 md:h-8 md:w-8"
+                    >
+                      {Array.from({ length: 12 }).map((_, rayIdx) => (
+                        <rect
+                          key={rayIdx}
+                          x="13"
+                          y="2"
+                          width="2"
+                          height="8.5"
+                          rx="1"
+                          fill={profile.accentHex}
+                          transform={`rotate(${rayIdx * 30} 14 14)`}
+                        />
+                      ))}
+                    </svg>
                     <h1
                       data-testid="desktop-winter-greeting"
-                      className="font-serif-display mt-3 hidden items-center justify-center gap-2.5 text-center text-[34px] leading-[1.12] font-medium tracking-[-0.02em] md:inline-flex lg:text-[40px]"
+                      className="font-serif-display text-center text-[30px] leading-[1.14] font-medium tracking-[-0.02em] sm:text-[34px] lg:text-[40px]"
                     >
-                      <svg
-                        width="28"
-                        height="28"
-                        viewBox="0 0 28 28"
-                        fill="none"
-                        aria-hidden="true"
-                        className="shrink-0"
-                      >
-                        {Array.from({ length: 12 }).map((_, rayIdx) => (
-                          <rect
-                            key={rayIdx}
-                            x="13"
-                            y="2"
-                            width="2"
-                            height="8.5"
-                            rx="1"
-                            fill={profile.accentHex}
-                            transform={`rotate(${rayIdx * 30} 14 14)`}
-                          />
-                        ))}
-                      </svg>
-                      <span>{resolveSnowGreeting(settings.general.addressMeAs)}</span>
+                      {resolveSnowGreeting(settings.general.addressMeAs)}
                     </h1>
-                    <h1 className="font-serif-display mt-3 text-center text-[31px] leading-[1.14] font-medium tracking-[-0.02em] md:hidden">
-                      {getGreetingByHour(new Date().getHours(), settings.general.addressMeAs)}
-                    </h1>
-                  </>
+                  </div>
                 ) : (
                   <h1 className="font-serif-display mt-3 text-center text-[31px] leading-[1.14] font-medium tracking-[-0.02em] sm:text-[38px]">
                     {getGreetingByHour(new Date().getHours(), settings.general.addressMeAs)}
@@ -1195,14 +1194,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 )}
 
                 <p
-                  className="mt-2 max-w-[440px] text-center text-[14.5px] leading-relaxed font-normal"
+                  className="mt-2 max-w-[440px] text-center text-[14px] leading-relaxed font-normal sm:text-[14.5px]"
                   style={{ color: 'var(--text-muted)' }}
                 >
                   {greetingHint}
                 </p>
 
                 {/* Mobile quick starter cards stay cleanly above composer */}
-                <div className="mt-6 grid w-full max-w-[640px] grid-cols-2 gap-2.5 md:hidden">
+                <div className="mt-5 grid w-full max-w-[640px] grid-cols-2 gap-2.5 md:hidden">
                   {PROMPT_ITEMS.map(({ label, prompt, icon: Icon }, idx) => (
                     <button
                       key={label}

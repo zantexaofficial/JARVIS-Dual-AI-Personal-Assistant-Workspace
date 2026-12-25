@@ -6,6 +6,7 @@ import {
   MessageSquare,
   PanelRight,
   Search,
+  Snowflake,
   X,
 } from 'lucide-react';
 import { auth } from './firebase.ts';
@@ -230,6 +231,8 @@ export default function App() {
   const [virtualKeyboardOpen, setVirtualKeyboardOpen] = useState(false);
   const [liveTranscriptOpen, setLiveTranscriptOpen] = useState(false);
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  const [searchExpanding, setSearchExpanding] = useState(false);
+  const searchExpandTimerRef = useRef<number | null>(null);
   const [quickSearchQuery, setQuickSearchQuery] = useState('');
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [systemPrefersDark, setSystemPrefersDark] = useState(() =>
@@ -1753,6 +1756,47 @@ export default function App() {
     }));
   };
 
+  const winterEnabled = store.settings.appearance.winterTheme !== false;
+
+  const handleToggleWinterTheme = () => {
+    const nextEnabled = !(storeRef.current.settings.appearance.winterTheme !== false);
+    setStore((prev) => ({
+      ...prev,
+      settings: {
+        ...prev.settings,
+        appearance: {
+          ...prev.settings.appearance,
+          winterTheme: nextEnabled,
+        },
+      },
+    }));
+    showLiquidToast({
+      title: nextEnabled ? 'Snowfall on' : 'Snowfall off',
+      tone: 'info',
+    });
+  };
+
+  const handleOpenSearchWithExpand = useCallback(() => {
+    if (quickSearchOpen || searchExpanding) return;
+    setQuickSearchQuery('');
+    setSearchExpanding(true);
+    if (searchExpandTimerRef.current !== null) {
+      window.clearTimeout(searchExpandTimerRef.current);
+    }
+    searchExpandTimerRef.current = window.setTimeout(() => {
+      setSearchExpanding(false);
+      setQuickSearchOpen(true);
+    }, 210);
+  }, [quickSearchOpen, searchExpanding]);
+
+  useEffect(() => {
+    return () => {
+      if (searchExpandTimerRef.current !== null) {
+        window.clearTimeout(searchExpandTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleNewConversation = (viaPull = false) => {
     setActiveConversationId('');
     setScreen('home');
@@ -1853,7 +1897,7 @@ export default function App() {
       <div
         role="group"
         aria-label="Switch assistant"
-        className="flex h-[42px] shrink-0 items-center gap-0.5 rounded-full p-1 md:h-9"
+        className="flex h-[38px] shrink-0 items-center gap-0.5 rounded-full p-1 sm:h-[42px] md:h-9"
         style={{
           backgroundColor: topButtonBg,
           boxShadow: topButtonShadow,
@@ -1868,7 +1912,7 @@ export default function App() {
               type="button"
               aria-pressed={on}
               onClick={() => switchAssistant(id)}
-              className="jv-press jv-focus h-full rounded-full border-0 px-3.5 text-[12.5px] font-semibold whitespace-nowrap transition-all"
+              className="jv-press jv-focus h-full rounded-full border-0 px-2.5 text-[12px] font-semibold whitespace-nowrap transition-all sm:px-3.5 sm:text-[12.5px]"
               style={{
                 backgroundColor: on ? p.accentHex : 'transparent',
                 color: on ? '#FFFFFF' : isVoiceDark ? '#C9B29A' : 'var(--text-secondary)',
@@ -2093,7 +2137,7 @@ export default function App() {
       >
         {/* Claude-Style Realistic Top Navigation Bar */}
         <header
-          className="grid h-[58px] shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 px-3.5 md:h-[52px] md:px-4"
+          className="grid h-[56px] shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5 px-3 sm:gap-2 sm:px-3.5 md:h-[52px] md:px-4"
           style={{
             backgroundColor: 'transparent',
             color: isVoiceDark ? '#FFE9D2' : 'var(--text-primary)',
@@ -2107,7 +2151,7 @@ export default function App() {
                 onClick={() => setLeftOpen(true)}
                 aria-label="Open sidebar"
                 title="Open sidebar (Ctrl+B)"
-                className="jv-press jv-focus flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full border-0 transition-all md:h-9 md:w-9 lg:hidden"
+                className="jv-press jv-focus flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-0 transition-all sm:h-[42px] sm:w-[42px] md:h-9 md:w-9 lg:hidden"
                 style={{
                   backgroundColor: topButtonBg,
                   color: isVoiceDark ? '#FFE9D2' : 'var(--text-primary)',
@@ -2166,20 +2210,58 @@ export default function App() {
           {/* Center slot: Jarvis / Hania switcher (always preserved) */}
           <div className="flex justify-center">{renderAssistantSwitch()}</div>
 
-          {/* Right slot: Claude-style realistic split-capsule (Search chats + Panel/Transcript) + PWA Install */}
-          <div className="flex items-center justify-end gap-2">
+          {/* Right slot: Search (right-to-left expand) + Snow toggle + Panel/Transcript + PWA Install */}
+          <div className="relative flex min-w-0 items-center justify-end gap-1 sm:gap-1.5">
             <PWAInstallButton />
-            <div className="flex items-center gap-[2px]">
+
+            {/* Dedicated Snowflake On/Off Button (Claude seasonal style) */}
+            {screen === 'home' && (
+              <Tooltip
+                content={winterEnabled ? 'Turn off snowfall' : 'Turn on snowfall'}
+                side="bottom"
+              >
+                <button
+                  type="button"
+                  onClick={handleToggleWinterTheme}
+                  aria-label={winterEnabled ? 'Turn off snowfall' : 'Turn on snowfall'}
+                  aria-pressed={winterEnabled}
+                  data-testid="snow-toggle-button"
+                  className="jv-press jv-focus flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-0 transition-all sm:h-10 sm:w-10 md:h-9 md:w-9"
+                  style={{
+                    backgroundColor: winterEnabled
+                      ? isDarkUi
+                        ? 'rgba(138, 184, 232, 0.2)'
+                        : '#EDF5FD'
+                      : topButtonBg,
+                    color: winterEnabled
+                      ? isDarkUi
+                        ? '#CFE6FF'
+                        : '#2E6AA8'
+                      : isVoiceDark
+                        ? '#FFE9D2'
+                        : 'var(--text-muted)',
+                    boxShadow: topButtonShadow,
+                  }}
+                >
+                  <Snowflake
+                    size={16}
+                    strokeWidth={winterEnabled ? 2.1 : 1.8}
+                    className="transition-transform duration-300"
+                    style={{ transform: winterEnabled ? 'rotate(0deg) scale(1)' : 'rotate(-20deg) scale(0.92)' }}
+                  />
+                </button>
+              </Tooltip>
+            )}
+
+            <div className="relative flex items-center gap-[2px]">
               <Tooltip content="Search chats (Ctrl+K)" side="bottom">
                 <button
                   type="button"
-                  onClick={() => {
-                    setQuickSearchQuery('');
-                    setQuickSearchOpen(true);
-                  }}
+                  onClick={handleOpenSearchWithExpand}
                   aria-label="Search chats"
                   title="Search chats (Ctrl+K)"
-                  className={`jv-press jv-focus flex h-[42px] w-[44px] items-center justify-center border-0 transition-all md:h-9 md:w-10 ${
+                  data-testid="header-search-button"
+                  className={`jv-press jv-focus flex h-9 w-9 items-center justify-center border-0 transition-all sm:h-10 sm:w-10 md:h-9 md:w-10 ${
                     hasRightCapsuleAction ? 'rounded-l-full rounded-r-[8px]' : 'rounded-full'
                   }`}
                   style={{
@@ -2188,7 +2270,7 @@ export default function App() {
                     boxShadow: topButtonShadow,
                   }}
                 >
-                  <Search size={18} strokeWidth={1.9} />
+                  <Search size={17} strokeWidth={1.9} />
                 </button>
               </Tooltip>
 
@@ -2200,14 +2282,14 @@ export default function App() {
                     aria-label={rightOpen ? 'Close panel' : 'Open panel'}
                     aria-pressed={rightOpen}
                     title={rightOpen ? 'Hide panel (Ctrl+Alt+B)' : 'Show panel (Ctrl+Alt+B)'}
-                    className="jv-press jv-focus flex h-[42px] w-[44px] items-center justify-center rounded-r-full rounded-l-[8px] border-0 transition-all md:h-9 md:w-10"
+                    className="jv-press jv-focus flex h-9 w-9 items-center justify-center rounded-r-full rounded-l-[8px] border-0 transition-all sm:h-10 sm:w-10 md:h-9 md:w-10"
                     style={{
                       backgroundColor: rightOpen ? 'var(--bg-active)' : topButtonBg,
                       color: rightOpen ? 'var(--accent-strong)' : 'var(--text-primary)',
                       boxShadow: topButtonShadow,
                     }}
                   >
-                    <PanelRight size={18} strokeWidth={1.9} />
+                    <PanelRight size={17} strokeWidth={1.9} />
                   </button>
                 </Tooltip>
               )}
@@ -2220,7 +2302,7 @@ export default function App() {
                     aria-label={liveTranscriptOpen ? 'Close transcript' : 'Open transcript'}
                     aria-pressed={liveTranscriptOpen}
                     title="Transcript"
-                    className="jv-press jv-focus flex h-[42px] w-[44px] items-center justify-center rounded-r-full rounded-l-[8px] border-0 transition-all md:h-9 md:w-10"
+                    className="jv-press jv-focus flex h-9 w-9 items-center justify-center rounded-r-full rounded-l-[8px] border-0 transition-all sm:h-10 sm:w-10 md:h-9 md:w-10"
                     style={{
                       backgroundColor: liveTranscriptOpen
                         ? isVoiceDark
@@ -2242,6 +2324,26 @@ export default function App() {
                 </Tooltip>
               )}
             </div>
+
+            {/* Right-to-left expanding pill animation overlay before full-screen Search opens */}
+            {searchExpanding && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 right-0 z-30 -translate-y-1/2"
+              >
+                <div
+                  className="jv-search-expand-rtl flex h-9 w-[min(calc(100vw-72px),320px)] items-center gap-2.5 rounded-full px-3.5 sm:h-10 md:h-9"
+                  style={{
+                    backgroundColor: topButtonBg,
+                    color: isVoiceDark ? '#FFE9D2' : 'var(--text-muted)',
+                    boxShadow: topButtonShadow,
+                  }}
+                >
+                  <Search size={17} strokeWidth={2} className="shrink-0" />
+                  <span className="truncate text-[13.5px] font-medium">Search…</span>
+                </div>
+              </div>
+            )}
           </div>
         </header>
 

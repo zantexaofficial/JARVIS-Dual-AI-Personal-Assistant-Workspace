@@ -461,7 +461,7 @@ export const WinterSnowOverlay: React.FC<WinterSnowStageProps> = ({
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      if (window.innerWidth < 768 || e.button !== 0) return;
+      if (e.pointerType !== 'touch' && e.button !== 0) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest('button, a, input, textarea, select, [role="menu"], [role="menuitem"], [role="listbox"]')) {
         return;
@@ -550,7 +550,6 @@ export const WinterSnowOverlay: React.FC<WinterSnowStageProps> = ({
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      if (window.innerWidth < 768) return;
       const metrics = getComposerMetrics();
       if (!metrics) return;
       const { sRect, cRect } = metrics;
@@ -674,7 +673,6 @@ export const WinterSnowOverlay: React.FC<WinterSnowStageProps> = ({
     };
 
     const onDoubleClick = (e: MouseEvent) => {
-      if (window.innerWidth < 768) return;
       const metrics = getComposerMetrics();
       if (!metrics) return;
       const { sRect, cRect } = metrics;
@@ -702,15 +700,25 @@ export const WinterSnowOverlay: React.FC<WinterSnowStageProps> = ({
       }
     };
 
+    const onTouchMovePreventScroll = (e: TouchEvent) => {
+      if (dragBallRef.current && e.cancelable) {
+        e.preventDefault();
+      }
+    };
+
     stageEl.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('touchmove', onTouchMovePreventScroll, { passive: false });
     window.addEventListener('pointerup', releaseDraggedBall);
+    window.addEventListener('pointercancel', releaseDraggedBall);
     stageEl.addEventListener('pointerleave', onPointerLeave);
     stageEl.addEventListener('dblclick', onDoubleClick);
     return () => {
       stageEl.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('touchmove', onTouchMovePreventScroll);
       window.removeEventListener('pointerup', releaseDraggedBall);
+      window.removeEventListener('pointercancel', releaseDraggedBall);
       stageEl.removeEventListener('pointerleave', onPointerLeave);
       stageEl.removeEventListener('dblclick', onDoubleClick);
     };
@@ -743,7 +751,8 @@ export const WinterSnowOverlay: React.FC<WinterSnowStageProps> = ({
     }
 
     if (flakesRef.current.length === 0) {
-      const targetCount = reduceMotion ? 42 : 108;
+      const isMobileInit = stageW < 768;
+      const targetCount = reduceMotion ? (isMobileInit ? 20 : 36) : isMobileInit ? 42 : 108;
       for (let i = 0; i < targetCount; i++) {
         flakesRef.current.push(createFlake(stageW, stageH, true));
       }
@@ -987,11 +996,6 @@ export const WinterSnowOverlay: React.FC<WinterSnowStageProps> = ({
       const dtSeconds = Math.min(0.05, rawMs / 1000);
       lastTick = now;
 
-      if (window.innerWidth < 768) {
-        rafId = window.requestAnimationFrame(renderFrame);
-        return;
-      }
-
       if (stageEl.clientWidth !== stageW || stageEl.clientHeight !== stageH) {
         stageW = stageEl.clientWidth;
         stageH = stageEl.clientHeight;
@@ -1065,7 +1069,18 @@ export const WinterSnowOverlay: React.FC<WinterSnowStageProps> = ({
       }
 
       const flakeColor = isDark ? '220, 236, 255' : '138, 178, 224';
-      const targetFlakeCount = reduceMotion ? 36 : isBlizzard ? 185 : 108;
+      const isMobile = stageW < 768;
+      const targetFlakeCount = reduceMotion
+        ? isMobile
+          ? 20
+          : 36
+        : isBlizzard
+          ? isMobile
+            ? 90
+            : 185
+          : isMobile
+            ? 42
+            : 108;
       if (flakesRef.current.length < targetFlakeCount && Math.random() < (isBlizzard ? 0.85 : 0.35)) {
         flakesRef.current.push(createFlake(stageW, stageH, false));
       } else if (flakesRef.current.length > targetFlakeCount + 12) {
@@ -1190,7 +1205,7 @@ export const WinterSnowOverlay: React.FC<WinterSnowStageProps> = ({
         ref={stageCanvasRef}
         aria-hidden="true"
         data-testid="winter-snow-stage-canvas"
-        className="pointer-events-none absolute inset-0 z-10 hidden h-full w-full md:block"
+        className="pointer-events-none absolute inset-0 z-10 h-full w-full block"
         style={{ cursor: hoverInteractive ?? undefined }}
       />
       <DriftCanvasPortalTarget
@@ -1229,7 +1244,7 @@ const DriftCanvasPortalTarget: React.FC<DriftCanvasPortalTargetProps> = ({
       ref={driftCanvasRef}
       aria-hidden="true"
       data-testid="winter-composer-snowdrift"
-      className="pointer-events-none absolute z-20 hidden md:block"
+      className="pointer-events-none absolute z-20 block"
       style={{
         top: `-${DRIFT_CANVAS_TOP_PAD}px`,
         left: `-${DRIFT_CANVAS_SIDE_PAD}px`,

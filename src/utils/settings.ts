@@ -43,6 +43,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
     listeningLanguage: 'Auto-detect',
     preferredMicLabel: 'Default microphone',
     preferredSpeakerLabel: 'Default speakers',
+    approveByVoice: false,
+    allowWhileLocked: false,
   },
 };
 

@@ -586,3 +586,41 @@
   }
 }
 
+
+/* Smooth right-to-left pill expansion before full-screen Search */
+@keyframes searchExpandRightToLeft {
+  0% {
+    opacity: 0.4;
+    transform: scaleX(0.18);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+.jv-search-expand-rtl {
+  animation: searchExpandRightToLeft 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: right center;
+}
+
+@keyframes modalRevealSoft {
+  0% {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.jv-modal-reveal {
+  animation: modalRevealSoft 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jv-search-expand-rtl,
+  .jv-modal-reveal {
+    animation: none !important;
+  }
+}
+
