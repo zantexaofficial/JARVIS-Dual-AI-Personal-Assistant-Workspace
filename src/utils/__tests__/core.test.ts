@@ -1672,3 +1672,39 @@ test('parseSlashTrigger handles leading whitespace and isValidProfilePhotoUrl en
   assert.equal(isValidProfilePhotoUrl(123), false);
 });
 
+test('recentSearches helpers normalize, deduplicate, cap, remove, and scope history safely', async () => {
+  const {
+    getRecentSearchStorageKey,
+    parseRecentSearches,
+    pushRecentSearch,
+    removeRecentSearch,
+  } = await import('../recentSearches.ts');
+
+  assert.equal(getRecentSearchStorageKey('uid_abc'), 'jarvis.recentSearches.v1:uid_abc');
+  assert.equal(getRecentSearchStorageKey(''), 'jarvis.recentSearches.v1:guest');
+
+  let history: string[] = [];
+  history = pushRecentSearch(history, '  React   hooks  ');
+  history = pushRecentSearch(history, 'Firebase rules');
+  history = pushRecentSearch(history, 'react hooks'); // case-insensitive move to front
+  assert.deepEqual(history, ['react hooks', 'Firebase rules']);
+
+  history = pushRecentSearch(history, '   '); // ignores blank
+  assert.deepEqual(history, ['react hooks', 'Firebase rules']);
+
+  for (let i = 1; i <= 10; i++) {
+    history = pushRecentSearch(history, `query ${i}`, 5);
+  }
+  assert.equal(history.length, 5);
+  assert.equal(history[0], 'query 10');
+
+  const removed = removeRecentSearch(history, 'QUERY 9');
+  assert.equal(removed.length, 4);
+  assert.ok(!removed.includes('query 9'));
+
+  assert.deepEqual(parseRecentSearches('[" alpha ","Alpha",123,"","beta"]', 5), ['alpha', 'beta']);
+  assert.deepEqual(parseRecentSearches('{bad-json'), []);
+  assert.deepEqual(parseRecentSearches(null), []);
+});
+
+

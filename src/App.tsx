@@ -6,7 +6,6 @@ import {
   MessageSquare,
   PanelRight,
   Search,
-  Snowflake,
   X,
 } from 'lucide-react';
 import { auth } from './firebase.ts';
@@ -128,6 +127,61 @@ import { BrandView } from './components/BrandView.tsx';
 import { WorkspaceSkeleton } from './components/WorkspaceSkeleton.tsx';
 import { CommandSearchModal } from './components/CommandSearchModal.tsx';
 import { InlineSearchSheet } from './components/InlineSearchSheet.tsx';
+import {
+  getRecentSearchStorageKey,
+  parseRecentSearches,
+  pushRecentSearch,
+  removeRecentSearch,
+} from './utils/recentSearches.ts';
+
+const SnowflakeToggleIcon: React.FC<{ active: boolean; size?: number }> = ({
+  active,
+  size = 17,
+}) => {
+  const arm = (
+    <>
+      <line x1="12" y1="2.75" x2="12" y2="21.25" />
+      <path d="M9.65 5.15 12 7.5l2.35-2.35" />
+      <path d="M9.65 18.85 12 16.5l2.35 2.35" />
+    </>
+  );
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {!active && (
+        <defs>
+          <mask id="jv-snow-slash-mask">
+            <rect x="0" y="0" width="24" height="24" fill="white" />
+            <line
+              x1="3.4"
+              y1="3.4"
+              x2="20.6"
+              y2="20.6"
+              stroke="black"
+              strokeWidth="4.2"
+              strokeLinecap="round"
+            />
+          </mask>
+        </defs>
+      )}
+      <g mask={!active ? 'url(#jv-snow-slash-mask)' : undefined}>
+        <g>{arm}</g>
+        <g transform="rotate(60 12 12)">{arm}</g>
+        <g transform="rotate(120 12 12)">{arm}</g>
+      </g>
+      {!active && <line x1="3.6" y1="3.6" x2="20.4" y2="20.4" />}
+    </svg>
+  );
+};
 
 function createEmptyConversation(): Conversation {
   const now = new Date().toISOString();
@@ -235,6 +289,7 @@ export default function App() {
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [inlineSearchOpen, setInlineSearchOpen] = useState(false);
   const [inlineSearchQuery, setInlineSearchQuery] = useState('');
+  const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const inlineSearchInputRef = useRef<HTMLInputElement>(null);
   const [quickSearchQuery, setQuickSearchQuery] = useState('');
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -1790,6 +1845,49 @@ export default function App() {
     });
   };
 
+  const recentSearchStorageKey = getRecentSearchStorageKey(firebaseUser?.uid);
+
+  useEffect(() => {
+    try {
+      setRecentSearches(parseRecentSearches(window.localStorage.getItem(recentSearchStorageKey)));
+    } catch {
+      setRecentSearches([]);
+    }
+  }, [recentSearchStorageKey]);
+
+  const commitRecentSearch = useCallback(
+    (raw: string) => {
+      setRecentSearches((prev) => {
+        const next = pushRecentSearch(prev, raw);
+        try {
+          window.localStorage.setItem(recentSearchStorageKey, JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+    },
+    [recentSearchStorageKey],
+  );
+
+  const handleRemoveRecentSearch = useCallback(
+    (term: string) => {
+      setRecentSearches((prev) => {
+        const next = removeRecentSearch(prev, term);
+        try {
+          window.localStorage.setItem(recentSearchStorageKey, JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+    },
+    [recentSearchStorageKey],
+  );
+
+  const handleClearRecentSearches = useCallback(() => {
+    setRecentSearches([]);
+    try {
+      window.localStorage.removeItem(recentSearchStorageKey);
+    } catch {}
+  }, [recentSearchStorageKey]);
+
   const handleOpenInlineSearch = useCallback(() => {
     setQuickSearchOpen(false);
     setInlineSearchQuery('');
@@ -2223,6 +2321,9 @@ export default function App() {
                       e.preventDefault();
                       setInlineSearchOpen(false);
                       setInlineSearchQuery('');
+                    } else if (e.key === 'Enter' && inlineSearchQuery.trim()) {
+                      e.preventDefault();
+                      commitRecentSearch(inlineSearchQuery);
                     }
                   }}
                   placeholder="Search chats"
@@ -2318,18 +2419,14 @@ export default function App() {
                 <div className="pointer-events-auto">{renderAssistantSwitch()}</div>
               </div>
 
-              {/* Right slot: Unified pill capsule [ Search | Snowflake (center) | Panel / Transcript ] */}
+              {/* Right slot: Three separate rounded cards [ Search ] [ Snowflake ] [ Panel / Transcript ] */}
               <div className="relative z-20 flex shrink-0 items-center justify-end gap-1.5">
                 <PWAInstallButton />
 
                 <div
                   role="group"
                   aria-label="Workspace actions"
-                  className="flex shrink-0 items-center rounded-full"
-                  style={{
-                    backgroundColor: topButtonBg,
-                    boxShadow: topButtonShadow,
-                  }}
+                  className="flex shrink-0 items-center gap-[3px]"
                 >
                   <Tooltip content="Search chats (Ctrl+K)" side="bottom">
                     <button
@@ -2338,13 +2435,15 @@ export default function App() {
                       aria-label="Search chats"
                       title="Search chats (Ctrl+K)"
                       data-testid="header-search-button"
-                      className={`jv-press jv-focus flex h-9 w-[34px] items-center justify-center border-0 bg-transparent transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.07] sm:w-9 md:w-10 ${
+                      className={`jv-press jv-focus flex h-9 w-[34px] items-center justify-center border-0 transition-all hover:brightness-[0.97] dark:hover:brightness-[1.12] sm:w-9 md:w-10 ${
                         screen === 'home' || showRightToggle || screen === 'live-voice'
-                          ? 'rounded-l-full rounded-r-[4px]'
+                          ? 'rounded-l-full rounded-r-[9px]'
                           : 'rounded-full'
                       }`}
                       style={{
+                        backgroundColor: topButtonBg,
                         color: isVoiceDark ? '#FFE9D2' : 'var(--text-primary)',
+                        boxShadow: topButtonShadow,
                       }}
                     >
                       <Search size={16} strokeWidth={1.9} />
@@ -2352,133 +2451,82 @@ export default function App() {
                   </Tooltip>
 
                   {screen === 'home' && (
-                    <>
-                      <span
-                        aria-hidden="true"
-                        className="h-5 w-px shrink-0"
+                    <Tooltip
+                      content={winterEnabled ? 'Turn off snowfall' : 'Turn on snowfall'}
+                      side="bottom"
+                    >
+                      <button
+                        type="button"
+                        onClick={handleToggleWinterTheme}
+                        aria-label={winterEnabled ? 'Turn off snowfall' : 'Turn on snowfall'}
+                        aria-pressed={winterEnabled}
+                        data-testid="snow-toggle-button"
+                        className="jv-press jv-focus flex h-9 w-[34px] shrink-0 items-center justify-center rounded-[9px] border-0 transition-all hover:brightness-[0.97] dark:hover:brightness-[1.12] sm:w-9 md:w-10"
                         style={{
-                          backgroundColor: isDarkUi
-                            ? 'rgba(255, 255, 255, 0.09)'
-                            : 'rgba(42, 31, 23, 0.08)',
+                          backgroundColor: topButtonBg,
+                          color: isVoiceDark ? '#FFE9D2' : 'var(--text-primary)',
+                          boxShadow: topButtonShadow,
                         }}
-                      />
-                      <Tooltip
-                        content={winterEnabled ? 'Turn off snowfall' : 'Turn on snowfall'}
-                        side="bottom"
                       >
-                        <button
-                          type="button"
-                          onClick={handleToggleWinterTheme}
-                          aria-label={winterEnabled ? 'Turn off snowfall' : 'Turn on snowfall'}
-                          aria-pressed={winterEnabled}
-                          data-testid="snow-toggle-button"
-                          className="jv-press jv-focus flex h-9 w-[34px] shrink-0 items-center justify-center rounded-[4px] border-0 transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.07] sm:w-9 md:w-10"
-                          style={{
-                            backgroundColor: winterEnabled
-                              ? isDarkUi
-                                ? 'rgba(138, 184, 232, 0.2)'
-                                : '#EEF5FC'
-                              : 'transparent',
-                            color: winterEnabled
-                              ? isDarkUi
-                                ? '#CFE6FF'
-                                : '#2B68A8'
-                              : isVoiceDark
-                                ? '#FFE9D2'
-                                : 'var(--text-muted)',
-                          }}
-                        >
-                          <Snowflake
-                            size={16}
-                            strokeWidth={winterEnabled ? 2.05 : 1.8}
-                            className="transition-transform duration-300"
-                            style={{
-                              transform: winterEnabled
-                                ? 'rotate(0deg) scale(1)'
-                                : 'rotate(-20deg) scale(0.92)',
-                            }}
-                          />
-                        </button>
-                      </Tooltip>
-                    </>
+                        <SnowflakeToggleIcon active={winterEnabled} size={17} />
+                      </button>
+                    </Tooltip>
                   )}
 
                   {showRightToggle && (
-                    <>
-                      <span
-                        aria-hidden="true"
-                        className="h-5 w-px shrink-0"
+                    <Tooltip
+                      content={rightOpen ? 'Hide panel (Ctrl+Alt+B)' : 'Show panel (Ctrl+Alt+B)'}
+                      side="bottom"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setRightOpen((v) => !v)}
+                        aria-label={rightOpen ? 'Close panel' : 'Open panel'}
+                        aria-pressed={rightOpen}
+                        title={rightOpen ? 'Hide panel (Ctrl+Alt+B)' : 'Show panel (Ctrl+Alt+B)'}
+                        className="jv-press jv-focus flex h-9 w-[34px] items-center justify-center rounded-r-full rounded-l-[9px] border-0 transition-all hover:brightness-[0.97] dark:hover:brightness-[1.12] sm:w-9 md:w-10"
                         style={{
-                          backgroundColor: isDarkUi
-                            ? 'rgba(255, 255, 255, 0.09)'
-                            : 'rgba(42, 31, 23, 0.08)',
+                          backgroundColor: rightOpen ? 'var(--bg-active)' : topButtonBg,
+                          color: rightOpen ? 'var(--accent-strong)' : 'var(--text-primary)',
+                          boxShadow: topButtonShadow,
                         }}
-                      />
-                      <Tooltip
-                        content={rightOpen ? 'Hide panel (Ctrl+Alt+B)' : 'Show panel (Ctrl+Alt+B)'}
-                        side="bottom"
                       >
-                        <button
-                          type="button"
-                          onClick={() => setRightOpen((v) => !v)}
-                          aria-label={rightOpen ? 'Close panel' : 'Open panel'}
-                          aria-pressed={rightOpen}
-                          title={rightOpen ? 'Hide panel (Ctrl+Alt+B)' : 'Show panel (Ctrl+Alt+B)'}
-                          className="jv-press jv-focus flex h-9 w-[34px] items-center justify-center rounded-r-full rounded-l-[4px] border-0 transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.07] sm:w-9 md:w-10"
-                          style={{
-                            backgroundColor: rightOpen ? 'var(--bg-active)' : 'transparent',
-                            color: rightOpen ? 'var(--accent-strong)' : 'var(--text-primary)',
-                          }}
-                        >
-                          <PanelRight size={16} strokeWidth={1.9} />
-                        </button>
-                      </Tooltip>
-                    </>
+                        <PanelRight size={16} strokeWidth={1.9} />
+                      </button>
+                    </Tooltip>
                   )}
 
                   {screen === 'live-voice' && (
-                    <>
-                      <span
-                        aria-hidden="true"
-                        className="h-5 w-px shrink-0"
+                    <Tooltip
+                      content={liveTranscriptOpen ? 'Close transcript' : 'Open transcript'}
+                      side="bottom"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setLiveTranscriptOpen((v) => !v)}
+                        aria-label={liveTranscriptOpen ? 'Close transcript' : 'Open transcript'}
+                        aria-pressed={liveTranscriptOpen}
+                        title="Transcript"
+                        className="jv-press jv-focus flex h-9 w-[34px] items-center justify-center rounded-r-full rounded-l-[9px] border-0 transition-all hover:brightness-[0.97] dark:hover:brightness-[1.12] sm:w-9 md:w-10"
                         style={{
-                          backgroundColor: isVoiceDark
-                            ? 'rgba(255, 233, 210, 0.14)'
-                            : isDarkUi
-                              ? 'rgba(255, 255, 255, 0.09)'
-                              : 'rgba(42, 31, 23, 0.08)',
+                          backgroundColor: liveTranscriptOpen
+                            ? isVoiceDark
+                              ? 'rgba(255,194,77,0.22)'
+                              : 'var(--bg-active)'
+                            : topButtonBg,
+                          color: liveTranscriptOpen
+                            ? isVoiceDark
+                              ? '#FFC24D'
+                              : 'var(--accent-strong)'
+                            : isVoiceDark
+                              ? '#FFE9D2'
+                              : 'var(--text-primary)',
+                          boxShadow: topButtonShadow,
                         }}
-                      />
-                      <Tooltip
-                        content={liveTranscriptOpen ? 'Close transcript' : 'Open transcript'}
-                        side="bottom"
                       >
-                        <button
-                          type="button"
-                          onClick={() => setLiveTranscriptOpen((v) => !v)}
-                          aria-label={liveTranscriptOpen ? 'Close transcript' : 'Open transcript'}
-                          aria-pressed={liveTranscriptOpen}
-                          title="Transcript"
-                          className="jv-press jv-focus flex h-9 w-[34px] items-center justify-center rounded-r-full rounded-l-[4px] border-0 transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.07] sm:w-9 md:w-10"
-                          style={{
-                            backgroundColor: liveTranscriptOpen
-                              ? isVoiceDark
-                                ? 'rgba(255,194,77,0.22)'
-                                : 'var(--bg-active)'
-                              : 'transparent',
-                            color: liveTranscriptOpen
-                              ? isVoiceDark
-                                ? '#FFC24D'
-                                : 'var(--accent-strong)'
-                              : isVoiceDark
-                                ? '#FFE9D2'
-                                : 'var(--text-primary)',
-                          }}
-                        >
-                          <MessageSquare size={16} strokeWidth={1.9} />
-                        </button>
-                      </Tooltip>
-                    </>
+                        <MessageSquare size={16} strokeWidth={1.9} />
+                      </button>
+                    </Tooltip>
                   )}
                 </div>
               </div>
@@ -2513,11 +2561,28 @@ export default function App() {
                 query={inlineSearchQuery}
                 effectiveTheme={effectiveTheme}
                 footerHidden={hideMobileFooter}
+                recentSearches={recentSearches}
+                onSelectRecentSearch={(term) => {
+                  setInlineSearchQuery(term);
+                  commitRecentSearch(term);
+                  inlineSearchInputRef.current?.focus();
+                }}
+                onRemoveRecentSearch={(term) => {
+                  handleRemoveRecentSearch(term);
+                  inlineSearchInputRef.current?.focus();
+                }}
+                onClearRecentSearches={() => {
+                  handleClearRecentSearches();
+                  inlineSearchInputRef.current?.focus();
+                }}
                 onClearQuery={() => {
                   setInlineSearchQuery('');
                   inlineSearchInputRef.current?.focus();
                 }}
                 onSelectConversation={(convId) => {
+                  if (inlineSearchQuery.trim()) {
+                    commitRecentSearch(inlineSearchQuery);
+                  }
                   setActiveConversationId(convId);
                   setInlineSearchOpen(false);
                   setInlineSearchQuery('');

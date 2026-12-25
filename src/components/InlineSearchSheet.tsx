@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Pin, Plus, Search, X } from 'lucide-react';
+import { Clock, Pin, Plus, Search, X } from 'lucide-react';
 import type { Conversation } from '../types.ts';
 import { filterConversationsByQuery } from '../utils/memory.ts';
 import { formatChatRelativeTime } from '../utils/navigation.ts';
@@ -10,6 +10,10 @@ export interface InlineSearchSheetProps {
   query: string;
   effectiveTheme: 'light' | 'dark';
   footerHidden?: boolean;
+  recentSearches?: string[];
+  onSelectRecentSearch?: (term: string) => void;
+  onRemoveRecentSearch?: (term: string) => void;
+  onClearRecentSearches?: () => void;
   onClearQuery: () => void;
   onSelectConversation: (convId: string) => void;
   onNewChat: () => void;
@@ -36,6 +40,10 @@ export const InlineSearchSheet: React.FC<InlineSearchSheetProps> = ({
   query,
   effectiveTheme,
   footerHidden = false,
+  recentSearches = [],
+  onSelectRecentSearch,
+  onRemoveRecentSearch,
+  onClearRecentSearches,
   onClearQuery,
   onSelectConversation,
   onNewChat,
@@ -71,6 +79,81 @@ export const InlineSearchSheet: React.FC<InlineSearchSheetProps> = ({
         role="region"
         aria-label="Search chats results"
       >
+        {recentSearches.length > 0 && (
+          <div
+            data-testid="recent-search-chips"
+            aria-label="Recent searches"
+            className="mx-auto w-full max-w-[780px] px-3.5 pb-2 sm:px-5"
+          >
+            <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
+              <span
+                className="inline-flex items-center gap-1.5 text-[11.5px] font-medium tracking-[0.01em]"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <Clock size={12} strokeWidth={2} aria-hidden="true" />
+                Recent
+              </span>
+              {onClearRecentSearches && (
+                <button
+                  type="button"
+                  onClick={onClearRecentSearches}
+                  className="jv-focus rounded-md border-0 bg-transparent px-1.5 py-0.5 text-[11.5px] font-medium transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {recentSearches.map((term) => {
+                const isSelected = trimmedQuery.toLowerCase() === term.toLowerCase();
+                return (
+                  <div
+                    key={term}
+                    className="inline-flex min-h-[32px] shrink-0 items-center overflow-hidden rounded-full border transition-colors"
+                    style={{
+                      backgroundColor: isSelected
+                        ? isDark
+                          ? 'rgba(255, 255, 255, 0.14)'
+                          : 'rgba(42, 31, 23, 0.09)'
+                        : isDark
+                          ? 'rgba(255, 255, 255, 0.06)'
+                          : '#F4F0EA',
+                      borderColor: isSelected
+                        ? isDark
+                          ? 'rgba(255, 255, 255, 0.22)'
+                          : 'rgba(42, 31, 23, 0.16)'
+                        : 'transparent',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onSelectRecentSearch?.(term)}
+                      className="jv-focus max-w-[168px] truncate border-0 bg-transparent py-1.5 pl-3 pr-1.5 text-[13px] leading-none font-normal"
+                      style={{ color: 'var(--text-primary)' }}
+                      title={term}
+                    >
+                      {term}
+                    </button>
+                    {onRemoveRecentSearch && (
+                      <button
+                        type="button"
+                        onClick={() => onRemoveRecentSearch(term)}
+                        aria-label={`Remove ${term} from recent searches`}
+                        className="jv-focus flex h-[30px] w-[26px] shrink-0 items-center justify-center rounded-r-full border-0 bg-transparent pr-0.5 transition-colors hover:bg-black/[0.08] dark:hover:bg-white/[0.12]"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        <X size={12} strokeWidth={2.2} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {filteredChats.length === 0 ? (
           <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
             <span
