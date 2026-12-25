@@ -20,6 +20,17 @@ import {
   extractSourcesFromInteraction,
   getSkillDefinition,
 } from '../src/utils/skills.ts';
+import {
+  buildWebSearchSystemPolicy,
+  formatTavilyContextForPrompt,
+  getTavilyApiKey,
+  redactTavilyKey,
+  resolveCurrentDateLabel,
+  sanitizeTavilySearchParams,
+  searchTavily,
+  searchTavilySmart,
+  shouldAutoSearchWeb,
+} from './tavily.ts';
 import type {
   AssistantAccessMode,
   AssistantId,
@@ -598,7 +609,9 @@ function buildChatInteractionInput(
 
 export function extractReadableError(err: unknown): string {
   if (err instanceof Error) {
-    const rawMsg = (err.message || 'Unknown error').replace(/AIza[0-9A-Za-z_-]+/g, '[REDACTED]');
+    const rawMsg = redactTavilyKey(
+      (err.message || 'Unknown error').replace(/AIza[0-9A-Za-z_-]+/g, '[REDACTED]'),
+    );
     if (/free tier is not available|billing/i.test(rawMsg)) {
       return 'The Gemini API free tier is unavailable for the current API project. Enable billing or check API keys in Vercel environment settings.';
     }
@@ -621,7 +634,37 @@ app.use(express.json({ limit: '12mb' }));
 
 // Health check (exposes no secrets)
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, configured: getApiKeys().length > 0, keyCount: getApiKeys().length });
+  res.json({
+    ok: true,
+    configured: getApiKeys().length > 0,
+    keyCount: getApiKeys().length,
+    tavilyConfigured: Boolean(getTavilyApiKey()),
+  });
+});
+
+// Server-side Tavily live web search endpoint (keeps TAVILY_API_KEY exclusively on the server)
+app.post('/api/search/tavily', async (req, res) => {
+  if (!getTavilyApiKey()) {
+    res.status(503).json({
+      error: 'Tavily search is not configured yet. Please add TAVILY_API_KEY in server environment secrets.',
+    });
+    return;
+  }
+
+  const parsed = sanitizeTavilySearchParams(req.body);
+  if (!parsed) {
+    res.status(400).json({ error: 'A non-empty search query is required.' });
+    return;
+  }
+
+  try {
+    const data = await searchTavily(parsed);
+    res.json(data);
+  } catch (err) {
+    const msg = extractReadableError(err);
+    console.warn('[api/search/tavily] error:', msg);
+    res.status(502).json({ error: msg });
+  }
 });
 
 // Streaming dual-assistant chat endpoint
@@ -671,6 +714,8 @@ app.post('/api/chat', async (req, res) => {
 
   const clientLocalTime =
     typeof body.clientLocalTime === 'string' ? body.clientLocalTime.trim().slice(0, 80) : '';
+  const currentDateLabel = resolveCurrentDateLabel(clientLocalTime);
+  const needsLiveSearch = webSearchEnabled || (Boolean(message) && shouldAutoSearchWeb(message));
   const openTasks = Array.isArray(body.openTasks)
     ? body.openTasks
         .filter(
@@ -701,13 +746,17 @@ app.post('/api/chat', async (req, res) => {
     haniaName: customNames.haniaName,
     assistantAccess,
     route,
-    currentLocalTime: clientLocalTime,
+    currentLocalTime: clientLocalTime || currentDateLabel,
     openTasks,
   });
   const skillAddendum = buildSkillSystemAddendum(activeSkill?.id);
-  const systemInstruction = skillAddendum
+  let systemInstruction = skillAddendum
     ? `${baseSystemInstruction}\n\n${skillAddendum}`
     : baseSystemInstruction;
+
+  if (needsLiveSearch) {
+    systemInstruction = `${systemInstruction}\n\n${buildWebSearchSystemPolicy(currentDateLabel)}`;
+  }
 
   const inputPayload = buildChatInteractionInput(history, message, validImages);
 
@@ -731,13 +780,37 @@ app.post('/api/chat', async (req, res) => {
 
   let sentAnyText = false;
   const collectedSources: Array<{ url: string; title?: string }> = [];
+  let usedTavilyGrounding = false;
+
+  if (needsLiveSearch && message && getTavilyApiKey()) {
+    try {
+      const tavilyRes = await searchTavilySmart(message, {
+        currentDateLabel,
+        deepResearch: activeSkill?.id === 'research',
+      });
+      const tavilyContext = formatTavilyContextForPrompt(tavilyRes);
+      if (tavilyContext) {
+        systemInstruction = `${systemInstruction}\n\n${tavilyContext}`;
+        usedTavilyGrounding = true;
+        for (const src of tavilyRes.sources) {
+          collectedSources.push(src);
+        }
+      } else {
+        systemInstruction = `${systemInstruction}\n\nSEARCH STATUS: Live Tavily search ran for "${tavilyRes.query}" but returned no usable results. Tell the user honestly and suggest narrowing the query — do not fill gaps from memory.`;
+      }
+    } catch (err) {
+      const reason = extractReadableError(err);
+      console.warn('[api/chat] Tavily search unavailable, falling back to Gemini grounding:', reason);
+      systemInstruction = `${systemInstruction}\n\nSEARCH STATUS: Primary Tavily search was unavailable (${reason}). Only cite facts if the fallback web search tool returns verified sources.`;
+    }
+  }
 
   try {
     const stream = await createInteractionWithFallback({
       model: 'gemini-3.5-flash-lite',
       input: inputPayload,
       system_instruction: systemInstruction,
-      ...(webSearchEnabled ? { tools: [{ type: 'google_search' }] } : {}),
+      ...(needsLiveSearch && !usedTavilyGrounding ? { tools: [{ type: 'google_search' }] } : {}),
       stream: true,
       store: false,
       preferFallback: body.preferFallback === true,

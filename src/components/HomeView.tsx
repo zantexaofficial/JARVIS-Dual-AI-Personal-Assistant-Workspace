@@ -26,6 +26,7 @@ import {
   Plus,
   RefreshCw,
   Repeat,
+  Search,
   Snowflake,
   Sparkles,
   Square,
@@ -470,9 +471,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
-  const plusButtonRef = useRef<HTMLButtonElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const composerRef = useRef<HTMLDivElement>(null);
+  const plusButtonRef = useRef<HTMLButtonElement | null>(null);
+  const [plusBtnEl, setPlusBtnEl] = useState<HTMLButtonElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [textareaEl, setTextareaEl] = useState<HTMLTextAreaElement | null>(null);
+  const composerRef = useRef<HTMLDivElement | null>(null);
+  const [composerEl, setComposerEl] = useState<HTMLDivElement | null>(null);
+  const [isNarrowSheet, setIsNarrowSheet] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 639px)').matches : false,
+  );
   const blurTimerRef = useRef<number | null>(null);
   const menuCloseTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
@@ -530,7 +537,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
     () => (slashQuery !== null ? filterSkillDefinitions(slashQuery) : []),
     [slashQuery],
   );
-  const slashMenuOpen = slashQuery !== null && !slashDismissed && matchedSlashSkills.length > 0;
+  const slashMenuOpen =
+    slashQuery !== null && !slashDismissed && (matchedSlashSkills.length > 0 || isNarrowSheet);
 
   useEffect(() => {
     setSlashDismissed(false);
@@ -697,9 +705,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
     window.addEventListener('resize', updateTouchMode);
     const mq = window.matchMedia?.('(pointer: coarse)');
     mq?.addEventListener?.('change', updateTouchMode);
+    const sheetMq = window.matchMedia?.('(max-width: 639px)');
+    const updateNarrowSheet = () => setIsNarrowSheet(Boolean(sheetMq?.matches));
+    updateNarrowSheet();
+    sheetMq?.addEventListener?.('change', updateNarrowSheet);
     return () => {
       window.removeEventListener('resize', updateTouchMode);
       mq?.removeEventListener?.('change', updateTouchMode);
+      sheetMq?.removeEventListener?.('change', updateNarrowSheet);
     };
   }, []);
 
@@ -713,27 +726,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
       onInputActiveChange?.(false);
     };
   }, [onInputActiveChange]);
-
-  useEffect(() => {
-    if (!plusMenuOpen) return;
-    const onPointerDown = (e: MouseEvent | TouchEvent) => {
-      const target = e.target as Node | null;
-      if (composerRef.current && target && !composerRef.current.contains(target)) {
-        setPlusMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPlusMenuOpen(false);
-    };
-    window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('touchstart', onPointerDown, { passive: true });
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('touchstart', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [plusMenuOpen]);
+  // Note: Outside click, Escape, and mutual exclusion for plusMenuOpen are handled
+  // directly by FloatingMenu (rendered in FloatingPortal under document.body).
 
   const handleComposerFocusCapture = () => {
     if (blurTimerRef.current !== null) {
@@ -1729,7 +1723,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
           }`}
         >
           <div
-            ref={composerRef}
+            ref={(node) => {
+              composerRef.current = node;
+              setComposerEl(node);
+            }}
             onFocusCapture={handleComposerFocusCapture}
             onBlurCapture={handleComposerBlurCapture}
             onPaste={handleComposerPaste}
@@ -1771,8 +1768,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
               menuId="composer-plus-menu"
               open={plusMenuOpen}
               onClose={() => setPlusMenuOpen(false)}
-              anchorEl={plusButtonRef.current}
-              returnFocusEl={plusButtonRef.current}
+              anchorEl={plusBtnEl}
+              returnFocusEl={plusBtnEl}
               placement="top-start"
               width={290}
               maxHeight={420}
@@ -1921,8 +1918,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
               menuId="composer-slash-menu"
               open={slashMenuOpen}
               onClose={() => setSlashDismissed(true)}
-              anchorEl={composerRef.current}
-              returnFocusEl={textareaRef.current}
+              anchorEl={composerEl}
+              returnFocusEl={textareaEl}
               placement={hasMessages ? 'top-start' : 'bottom-start'}
               width={360}
               maxHeight={340}
@@ -1930,6 +1927,54 @@ export const HomeView: React.FC<HomeViewProps> = ({
               sheetTitle="Skills & Actions"
               sheetSubtitle={
                 slashQuery ? `Filtering by "/${slashQuery}"` : 'Select a skill to attach to your prompt'
+              }
+              sheetHeaderExtra={
+                <div
+                  className="flex items-center gap-2 rounded-xl border px-3 py-2"
+                  style={{
+                    backgroundColor: 'var(--bg-input)',
+                    borderColor: 'var(--border-input)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  <Search size={15} className="shrink-0 opacity-60" />
+                  <input
+                    type="text"
+                    inputMode="search"
+                    enterKeyHint="search"
+                    aria-label="Filter slash skills"
+                    placeholder="Filter skills (e.g. research, code, plan)…"
+                    value={slashQuery ?? ''}
+                    onChange={(e) => {
+                      const next = e.target.value.replace(/^\/+/, '');
+                      setSlashDismissed(false);
+                      setSlashIndex(0);
+                      setDraft(`/${next}`);
+                    }}
+                    className="w-full min-w-0 border-0 bg-transparent text-[14px] outline-none placeholder:opacity-55"
+                    style={{ color: 'var(--text-primary)' }}
+                  />
+                  {slashQuery && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSlashIndex(0);
+                        setDraft('/');
+                      }}
+                      aria-label="Clear skill filter"
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-0"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+              }
+              emptyMessage={
+                slashQuery ? `No skills match "/${slashQuery}"` : 'No skills available'
               }
               testId="slash-skills-menu"
               preserveExternalFocus
@@ -1994,7 +2039,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       textareaRef.current?.focus();
                     }}
                     aria-label={`Remove ${activeSkill.label} skill`}
-                    className="jv-press jv-focus flex h-5 w-5 items-center justify-center rounded-full border-0 bg-transparent opacity-75 hover:opacity-100"
+                    className="jv-press jv-focus flex h-6 w-6 items-center justify-center rounded-full border-0 bg-transparent opacity-75 hover:opacity-100 sm:h-5 sm:w-5"
                     style={{ color: 'inherit' }}
                   >
                     <X size={12} />
@@ -2006,7 +2051,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <label className="block">
               <span className="sr-only">Message {activeDisplayLabel}</span>
               <textarea
-                ref={textareaRef}
+                ref={(node) => {
+                  textareaRef.current = node;
+                  setTextareaEl(node);
+                }}
                 value={draft}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -2080,7 +2128,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <div className="mt-2.5 flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
                 <button
-                  ref={plusButtonRef}
+                  ref={(node) => {
+                    plusButtonRef.current = node;
+                    setPlusBtnEl(node);
+                  }}
                   type="button"
                   onClick={() => {
                     if (menuCloseTimerRef.current !== null) {

@@ -109,6 +109,22 @@ function useIsMobileSheetViewport(): boolean {
   return isMobile;
 }
 
+function getTransformOriginFromPlacement(placement: Placement): string {
+  const [side, align] = placement.split('-') as [string, string | undefined];
+  const yOrigin = side === 'top' ? 'bottom' : side === 'bottom' ? 'top' : 'center';
+  const xOrigin =
+    side === 'left'
+      ? 'right'
+      : side === 'right'
+        ? 'left'
+        : align === 'start'
+          ? 'left'
+          : align === 'end'
+            ? 'right'
+            : 'center';
+  return `${xOrigin} ${yOrigin}`;
+}
+
 export interface FloatingMenuItem {
   id: string;
   label: string;
@@ -137,6 +153,7 @@ export interface FloatingMenuProps {
   maxHeight?: number;
   ariaLabel: string;
   header?: React.ReactNode;
+  sheetHeaderExtra?: React.ReactNode;
   sheetTitle?: string;
   sheetSubtitle?: string;
   testId?: string;
@@ -151,6 +168,8 @@ export interface FloatingMenuProps {
   children?: React.ReactNode;
   /** Declarative list items for automatic ArrowUp/ArrowDown/Home/End/Enter navigation. */
   items?: FloatingMenuItem[];
+  /** Optional empty state when filtered items list is empty. */
+  emptyMessage?: string;
   /** Custom footer inside bottom sheet (e.g. separate destructive Delete button). */
   sheetFooter?: React.ReactNode;
   /** Optional quick action row rendered above list inside mobile bottom sheet. */
@@ -168,6 +187,7 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({
   maxHeight = 420,
   ariaLabel,
   header,
+  sheetHeaderExtra,
   sheetTitle,
   sheetSubtitle,
   testId,
@@ -177,6 +197,7 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({
   returnFocusEl,
   children,
   items,
+  emptyMessage,
   sheetFooter,
   sheetQuickActions,
 }) => {
@@ -185,12 +206,18 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({
 
   const [internalActiveIndex, setInternalActiveIndex] = useState<number>(-1);
   const [sheetDragY, setSheetDragY] = useState(0);
+  const [computedMaxHeight, setComputedMaxHeight] = useState<number>(maxHeight);
+  const [computedWidth, setComputedWidth] = useState<number>(width);
+
   const dragStartYRef = useRef<number | null>(null);
+  const dragCurrentYRef = useRef<number>(0);
+  const dragMovedRef = useRef(false);
   const sheetScrollRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Array<HTMLElement | null>>([]);
   const prevOpenRef = useRef(false);
   const storedReturnFocusRef = useRef<HTMLElement | null>(null);
-  const closedBySelectionRef = useRef(false);
+  const lastSelectAtRef = useRef(0);
+  const openedAtRef = useRef(0);
 
   const isControlledIndex = typeof controlledActiveIndex === 'number';
   const activeIndex = isControlledIndex ? controlledActiveIndex : internalActiveIndex;
@@ -206,8 +233,13 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({
   // Capture focus origin on open and restore cleanly on close
   useEffect(() => {
     if (open && !prevOpenRef.current) {
-      closedBySelectionRef.current = false;
+      openedAtRef.current = Date.now();
+      dragStartYRef.current = null;
+      dragCurrentYRef.current = 0;
+      dragMovedRef.current = false;
       setSheetDragY(0);
+      setComputedMaxHeight(maxHeight);
+      setComputedWidth(width);
       storedReturnFocusRef.current =
         returnFocusEl ??
         anchorEl ??
@@ -217,14 +249,19 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({
       }
     } else if (!open && prevOpenRef.current) {
       const target = returnFocusEl ?? storedReturnFocusRef.current;
-      if (!preserveExternalFocus && target && typeof target.focus === 'function' && target.isConnected) {
+      if (
+        !preserveExternalFocus &&
+        target &&
+        typeof target.focus === 'function' &&
+        target.isConnected
+      ) {
         window.requestAnimationFrame(() => {
           target.focus({ preventScroll: true });
         });
       }
     }
     prevOpenRef.current = open;
-  }, [open, anchorEl, returnFocusEl, preserveExternalFocus, isControlledIndex]);
+  }, [open, anchorEl, returnFocusEl, preserveExternalFocus, isControlledIndex, maxHeight, width]);
 
   const virtualReference = useMemo<VirtualElement | null>(() => {
     if (!virtualPoint) return null;
@@ -244,7 +281,13 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({
     };
   }, [virtualPoint]);
 
-  const { refs, floatingStyles, context } = useFloating({
+  const {
+    refs,
+    floatingStyles,
+    context,
+    isPositioned,
+    placement: resolvedPlacement,
+  } = useFloating({
     open: open && !isMobileSheet,
     onOpenChange: (nextOpen) => {
       if (!nextOpen) onClose();
@@ -252,20 +295,20 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({
     placement,
     strategy: 'fixed',
     whileElementsMounted: autoUpdate,
+    elements: {
+      reference: virtualReference ? null : (anchorEl ?? null),
+    },
     middleware: [
       offset(8),
       flip({ padding: 10, crossAxis: true, fallbackAxisSideDirection: 'start' }),
       shift({ padding: 10 }),
       size({
         padding: 10,
-        apply({ availableHeight, availableWidth, elements }) {
-          const cappedH = Math.max(120, Math.min(maxHeight, availableHeight - 4));
-          const cappedW = Math.min(width, Math.max(180, availableWidth - 8));
-          Object.assign(elements.floating.style, {
-            maxHeight: `${Math.round(cappedH)}px`,
-            width: `${Math.round(cappedW)}px`,
-            maxWidth: `${Math.round(Math.max(180, availableWidth - 8))}px`,
-          });
+        apply({ availableHeight, availableWidth }) {
+          const nextMaxH = Math.max(120, Math.min(maxHeight, Math.floor(availableHeight - 4)));
+          const nextW = Math.min(width, Math.max(180, Math.floor(availableWidth - 8)));
+          setComputedMaxHeight((prev) => (Math.abs(prev - nextMaxH) >= 1 ? nextMaxH : prev));
+          setComputedWidth((prev) => (Math.abs(prev - nextW) >= 1 ? nextW : prev));
         },
       }),
     ],
@@ -274,11 +317,9 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({
   useLayoutEffect(() => {
     if (isMobileSheet) return;
     if (virtualReference) {
-      refs.setReference(virtualReference);
-    } else if (anchorEl) {
-      refs.setReference(anchorEl);
+      refs.setPositionReference(virtualReference);
     } else {
-      refs.setReference(null);
+      refs.setPositionReference(anchorEl ?? null);
     }
   }, [isMobileSheet, virtualReference, anchorEl, refs]);
 
@@ -288,8 +329,9 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({
     escapeKey: true,
     outsidePress: (event) => {
       const target = event.target as Node | null;
-      if (anchorEl && target && anchorEl.contains(target)) {
-        return true;
+      // Let anchor button's own click handler toggle cleanly without close->reopen bounce
+      if (!virtualReference && anchorEl && target && anchorEl.contains(target)) {
+        return false;
       }
       return true;
     },
@@ -297,7 +339,7 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({
   const role = useRole(context, { role: preserveExternalFocus ? 'listbox' : 'menu' });
   const { getFloatingProps } = useInteractions([dismiss, role]);
 
-  // Escape handler for mobile bottom sheet (and preserveExternalFocus safety)
+  // Escape handler for mobile bottom sheet
   useEffect(() => {
     if (!open || !isMobileSheet) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -309,6 +351,14 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, isMobileSheet, onClose]);
+
+  const invokeItemSelect = useCallback((item: FloatingMenuItem) => {
+    if (item.disabled) return;
+    const now = Date.now();
+    if (now - lastSelectAtRef.current < 160) return;
+    lastSelectAtRef.current = now;
+    item.onSelect?.();
+  }, []);
 
   // Keyboard navigation when menu owns focus
   const handleMenuKeyDown = useCallback(
@@ -350,16 +400,15 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({
           const picked = items[activeIndex];
           if (picked.htmlFor) {
             e.preventDefault();
-            const labelEl = itemRefs.current[activeIndex];
-            labelEl?.click();
+            itemRefs.current[activeIndex]?.click();
             return;
           }
           e.preventDefault();
-          picked.onSelect?.();
+          invokeItemSelect(picked);
         }
       }
     },
-    [items, activeIndex, setActiveIdx],
+    [items, activeIndex, setActiveIdx, invokeItemSelect],
   );
 
   // Scroll highlighted item into view when controlled externally (e.g. slash skills)
@@ -373,11 +422,22 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({
 
   const renderDeclarativeItems = (isSheet: boolean) => {
     if (!items) return null;
+    if (items.length === 0) {
+      return emptyMessage ? (
+        <p
+          className="px-3 py-5 text-center text-[13px] font-medium"
+          style={{ color: 'var(--text-muted)' }}
+        >
+          {emptyMessage}
+        </p>
+      ) : null;
+    }
+
     return items.map((item, idx) => {
       const highlighted = idx === activeIndex || Boolean(item.active);
       const isSwitch = item.role === 'switch';
       const itemClasses = `jv-focus flex w-full items-center gap-3 rounded-xl border-0 text-left transition-colors ${
-        isSheet ? 'min-h-[44px] px-3 py-2.5' : 'min-h-[36px] px-2.5 py-2'
+        isSheet ? 'min-h-[46px] px-3 py-2.5' : 'min-h-[36px] px-2.5 py-2'
       } ${item.disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer jv-hover'}`;
 
       const itemStyle: React.CSSProperties = {
@@ -409,9 +469,7 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({
           <span className="min-w-0 flex-1">
             <span className="flex items-center gap-2">
               <span
-                className={`truncate font-semibold ${
-                  isSheet ? 'text-[14px]' : 'text-[13px]'
-                }`}
+                className={`truncate font-semibold ${isSheet ? 'text-[14px]' : 'text-[13px]'}`}
               >
                 {item.label}
               </span>
@@ -474,10 +532,11 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({
               htmlFor={item.htmlFor}
               role={item.role || 'menuitem'}
               tabIndex={-1}
-              onMouseEnter={() => setActiveIdx(idx)}
+              onMouseEnter={() => {
+                if (!isSheet) setActiveIdx(idx);
+              }}
               onClick={() => {
-                closedBySelectionRef.current = true;
-                item.onSelect?.();
+                invokeItemSelect(item);
               }}
               className={itemClasses}
               style={itemStyle}
@@ -494,24 +553,26 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({
               aria-checked={isSwitch ? Boolean(item.checked) : undefined}
               aria-selected={item.role === 'option' ? highlighted : undefined}
               disabled={item.disabled}
-              tabIndex={preserveExternalFocus ? -1 : -1}
-              onMouseEnter={() => setActiveIdx(idx)}
+              tabIndex={-1}
+              onMouseEnter={() => {
+                if (!isSheet) setActiveIdx(idx);
+              }}
               onMouseDown={
-                preserveExternalFocus
+                preserveExternalFocus && !isSheet
                   ? (e) => {
+                      // Prevent textarea blur on desktop while clicking slash menu items
                       e.preventDefault();
-                      if (!item.disabled) item.onSelect?.();
+                      invokeItemSelect(item);
                     }
                   : undefined
               }
               onClick={(e) => {
-                if (preserveExternalFocus) {
-                  e.preventDefault();
-                  return;
-                }
                 if (item.disabled) return;
-                closedBySelectionRef.current = true;
-                item.onSelect?.();
+                if (preserveExternalFocus && !isSheet) {
+                  e.preventDefault();
+                }
+                if (isSheet && dragMovedRef.current) return;
+                invokeItemSelect(item);
               }}
               className={itemClasses}
               style={itemStyle}
@@ -524,25 +585,39 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({
     });
   };
 
-  // Below 640px: responsive bottom sheet with drag-to-close, safe-area padding & 44px touch targets
+  // Below 640px: responsive bottom sheet with drag-to-close, safe-area padding & 44px+ touch targets.
+  // Outer wrapper handles drag transform; inner wrapper runs entry keyframe animation so CSS `both`
+  // never overrides drag translation!
   if (isMobileSheet) {
-    const startDrag = (clientY: number) => {
+    const startDrag = (clientY: number, fromHandle: boolean) => {
       const scroller = sheetScrollRef.current;
-      if (scroller && scroller.scrollTop > 2) return;
+      if (!fromHandle && scroller && scroller.scrollTop > 2) return;
       dragStartYRef.current = clientY;
+      dragCurrentYRef.current = 0;
+      dragMovedRef.current = false;
     };
     const moveDrag = (clientY: number) => {
       if (dragStartYRef.current === null) return;
       const dy = clientY - dragStartYRef.current;
-      if (dy > 0) setSheetDragY(dy);
+      if (Math.abs(dy) > 8) dragMovedRef.current = true;
+      if (dy > 0) {
+        dragCurrentYRef.current = dy;
+        setSheetDragY(dy);
+      }
     };
     const endDrag = () => {
-      if (sheetDragY > 68) {
+      const finalDy = dragCurrentYRef.current;
+      dragStartYRef.current = null;
+      dragCurrentYRef.current = 0;
+      if (finalDy > 68) {
+        setSheetDragY(0);
         onClose();
       } else {
         setSheetDragY(0);
       }
-      dragStartYRef.current = null;
+      window.setTimeout(() => {
+        dragMovedRef.current = false;
+      }, 60);
     };
 
     return (
@@ -552,115 +627,151 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({
           aria-modal={preserveExternalFocus ? undefined : true}
           aria-label={ariaLabel}
           data-testid={testId}
-          className="fixed inset-0 z-[140] flex items-end justify-center bg-black/38 px-2.5 pt-10 pb-[calc(10px+env(safe-area-inset-bottom))] backdrop-blur-[3px] transition-opacity"
-          onClick={onClose}
+          className="fixed inset-0 z-[140] flex items-end justify-center bg-black/40 px-2.5 pt-10 pb-[calc(10px+env(safe-area-inset-bottom))] backdrop-blur-[3px]"
+          onClick={() => {
+            if (Date.now() - openedAtRef.current < 240) return;
+            onClose();
+          }}
         >
+          {/* Outer drag container (NO keyframe animation on transform!) */}
           <div
             onClick={(e) => e.stopPropagation()}
             onKeyDown={handleMenuKeyDown}
             onTouchStart={(e) => {
+              const target = e.target as HTMLElement | null;
+              if (target?.closest('input, textarea')) return;
               const t = e.touches[0];
-              if (t) startDrag(t.clientY);
+              if (t) startDrag(t.clientY, Boolean(target?.closest('[data-sheet-handle="true"]')));
             }}
             onTouchMove={(e) => {
+              if (dragStartYRef.current === null) return;
               const t = e.touches[0];
               if (t) moveDrag(t.clientY);
             }}
             onTouchEnd={endDrag}
             onTouchCancel={endDrag}
-            className="liquid-island-glass liquid-sheet-in relative flex max-h-[82dvh] w-full max-w-[480px] flex-col overflow-hidden rounded-[28px] px-3.5 pt-2 pb-3.5"
+            className="w-full max-w-[480px]"
             style={{
-              color: 'var(--text-primary)',
-              transform: sheetDragY > 0 ? `translate3d(0, ${sheetDragY}px, 0)` : undefined,
+              transform: sheetDragY > 0 ? `translate3d(0, ${sheetDragY}px, 0)` : 'translate3d(0, 0, 0)',
               transition:
                 sheetDragY === 0 ? 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none',
             }}
           >
-            {/* Drag Handle */}
+            {/* Inner animated card */}
             <div
-              onPointerDown={(e) => startDrag(e.clientY)}
-              onPointerMove={(e) => {
-                if (e.buttons === 1) moveDrag(e.clientY);
-              }}
-              onPointerUp={endDrag}
-              className="mx-auto mb-2.5 flex w-full cursor-grab justify-center py-1"
+              className="liquid-island-glass liquid-sheet-in relative flex max-h-[82dvh] w-full flex-col overflow-hidden rounded-[28px] px-3.5 pt-1.5 pb-3.5"
+              style={{ color: 'var(--text-primary)' }}
             >
-              <span className="h-1 w-10 rounded-full bg-current opacity-25" />
-            </div>
-
-            {(sheetTitle || header) && (
-              <div className="mb-2.5 flex items-start justify-between gap-3 px-1">
-                <div className="min-w-0 flex-1">
-                  {header ?? (
-                    <>
-                      <h3 className="truncate text-[15.5px] font-semibold tracking-[-0.01em]">
-                        {sheetTitle}
-                      </h3>
-                      {sheetSubtitle && (
-                        <p
-                          className="mt-0.5 truncate text-[12px] font-medium"
-                          style={{ color: 'var(--text-muted)' }}
-                        >
-                          {sheetSubtitle}
-                        </p>
-                      )}
-                    </>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  aria-label={`Close ${ariaLabel}`}
-                  className="jv-press jv-focus flex h-11 w-11 -mr-1.5 -mt-1.5 shrink-0 items-center justify-center rounded-full border-0 bg-transparent"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  <span
-                    className="flex h-8 w-8 items-center justify-center rounded-full"
-                    style={{ backgroundColor: 'var(--bg-subtle)' }}
-                  >
-                    <X size={15} />
-                  </span>
-                </button>
+              {/* Drag Handle (generous 28px touch target) */}
+              <div
+                data-sheet-handle="true"
+                onPointerDown={(e) => {
+                  (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+                  startDrag(e.clientY, true);
+                }}
+                onPointerMove={(e) => {
+                  if (dragStartYRef.current !== null && e.buttons === 1) moveDrag(e.clientY);
+                }}
+                onPointerUp={endDrag}
+                onPointerCancel={endDrag}
+                className="mx-auto mb-1 flex min-h-[28px] w-full cursor-grab items-center justify-center touch-none active:cursor-grabbing"
+              >
+                <span className="h-1 w-10 rounded-full bg-current opacity-25" />
               </div>
-            )}
 
-            <div
-              ref={sheetScrollRef}
-              className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-0.5"
-            >
-              {sheetQuickActions && <div className="mb-2.5">{sheetQuickActions}</div>}
-              {children ?? <div className="flex flex-col gap-0.5">{renderDeclarativeItems(true)}</div>}
+              {(sheetTitle || header) && (
+                <div className="mb-2 flex items-start justify-between gap-3 px-1">
+                  <div className="min-w-0 flex-1">
+                    {sheetTitle ? (
+                      <>
+                        <h3 className="truncate text-[15.5px] font-semibold tracking-[-0.01em]">
+                          {sheetTitle}
+                        </h3>
+                        {sheetSubtitle && (
+                          <p
+                            className="mt-0.5 truncate text-[12px] font-medium"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            {sheetSubtitle}
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      header
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    aria-label={`Close ${ariaLabel}`}
+                    className="jv-press jv-focus -mt-1.5 -mr-1.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-0 bg-transparent"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    <span
+                      className="flex h-8 w-8 items-center justify-center rounded-full"
+                      style={{ backgroundColor: 'var(--bg-subtle)' }}
+                    >
+                      <X size={15} />
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {sheetHeaderExtra && <div className="mb-2 shrink-0 px-1">{sheetHeaderExtra}</div>}
+
+              <div
+                ref={sheetScrollRef}
+                className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-0.5"
+              >
+                {sheetQuickActions && <div className="mb-2.5">{sheetQuickActions}</div>}
+                {children ?? (
+                  <div className="flex flex-col gap-0.5">{renderDeclarativeItems(true)}</div>
+                )}
+              </div>
+
+              {sheetFooter && <div className="mt-2.5 shrink-0">{sheetFooter}</div>}
             </div>
-
-            {sheetFooter && <div className="mt-2.5 shrink-0">{sheetFooter}</div>}
           </div>
         </div>
       </FloatingPortal>
     );
   }
 
-  // >= 640px: Floating UI positioned popover menu with auto flip, shift, size & internal scroll
+  // >= 640px: CRITICAL — outer div holds Floating UI `floatingStyles` (translate/top/left) with NO
+  // CSS animation class so keyframes NEVER overwrite Floating UI positioning!
   const floatingContent = (
     <div
       ref={refs.setFloating}
       style={{
         ...floatingStyles,
-        backgroundColor: 'var(--bg-card-solid)',
-        borderColor: 'var(--border-card)',
-        boxShadow: 'var(--shadow-menu)',
-        color: 'var(--text-primary)',
+        width: `${computedWidth}px`,
+        maxWidth: 'calc(100vw - 16px)',
+        maxHeight: `${computedMaxHeight}px`,
+        visibility: isPositioned ? 'visible' : 'hidden',
+        zIndex: 140,
       }}
       data-testid={testId}
       aria-label={ariaLabel}
-      className="jv-menu-pop z-[140] flex flex-col overflow-hidden rounded-2xl border p-1.5"
       onKeyDown={handleMenuKeyDown}
       {...getFloatingProps()}
     >
-      {header && <div className="shrink-0">{header}</div>}
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        {children ?? renderDeclarativeItems(false)}
+      <div
+        className="jv-menu-pop flex max-h-[inherit] w-full flex-col overflow-hidden rounded-2xl border p-1.5"
+        style={{
+          transformOrigin: getTransformOriginFromPlacement(resolvedPlacement),
+          backgroundColor: 'var(--bg-card-solid)',
+          borderColor: 'var(--border-card)',
+          boxShadow: 'var(--shadow-menu)',
+          color: 'var(--text-primary)',
+          maxHeight: `${computedMaxHeight}px`,
+        }}
+      >
+        {header && <div className="shrink-0">{header}</div>}
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          {children ?? renderDeclarativeItems(false)}
+        </div>
+        {sheetFooter && <div className="mt-1 shrink-0">{sheetFooter}</div>}
       </div>
-      {sheetFooter && <div className="mt-1 shrink-0">{sheetFooter}</div>}
     </div>
   );
 

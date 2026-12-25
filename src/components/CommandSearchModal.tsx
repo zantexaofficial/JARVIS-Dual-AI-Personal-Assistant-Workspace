@@ -729,67 +729,74 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
             ref={actionMenuRef}
             role="menu"
             onClick={(e) => e.stopPropagation()}
-            className="jv-menu-pop fixed z-[150] w-44 rounded-xl border p-1"
+            className="fixed z-[150] w-44"
             style={{
               top: `${actionMenuPos.top}px`,
               left: `${actionMenuPos.left}px`,
               transform: actionMenuPos.flipUp ? 'translateY(-100%)' : undefined,
-              transformOrigin: actionMenuPos.flipUp ? 'bottom right' : 'top right',
-              backgroundColor: surfaceBg,
-              borderColor: surfaceBorder,
-              boxShadow: isDark
-                ? '0 14px 36px rgba(0,0,0,0.6)'
-                : '0 12px 30px rgba(0,0,0,0.14)',
-              color: textMain,
             }}
           >
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => executeItem(menuItem)}
-              className="jv-hover flex h-8 w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 text-left text-[12.5px] font-medium"
-              style={{ color: textMain }}
+            <div
+              className="jv-menu-pop w-full overflow-y-auto overscroll-contain rounded-xl border p-1"
+              style={{
+                transformOrigin: actionMenuPos.flipUp ? 'bottom right' : 'top right',
+                maxHeight: `${Math.max(120, actionMenuPos.flipUp ? actionMenuPos.top - 10 : (typeof window !== 'undefined' ? window.innerHeight : 800) - actionMenuPos.top - 10)}px`,
+                backgroundColor: surfaceBg,
+                borderColor: surfaceBorder,
+                boxShadow: isDark
+                  ? '0 14px 36px rgba(0,0,0,0.6)'
+                  : '0 12px 30px rgba(0,0,0,0.14)',
+                color: textMain,
+              }}
             >
-              <CornerDownLeft size={13} /> Open
-            </button>
-            {menuItem.kind === 'session' && menuItem.convId && onTogglePinSession && (
               <button
                 type="button"
                 role="menuitem"
-                onClick={() => {
-                  onTogglePinSession(menuItem.convId!);
-                  closeActionMenu();
-                }}
-                className="jv-hover flex h-8 w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 text-left text-[12.5px] font-medium"
+                onClick={() => executeItem(menuItem)}
+                className="jv-hover flex h-9 w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 text-left text-[12.5px] font-medium"
                 style={{ color: textMain }}
               >
-                {menuPinned ? <PinOff size={13} /> : <Pin size={13} />}
-                {menuPinned ? 'Unpin' : 'Pin'}
+                <CornerDownLeft size={13} /> Open
               </button>
-            )}
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => void handleCopyTitle(menuItem)}
-              className="jv-hover flex h-8 w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 text-left text-[12.5px] font-medium"
-              style={{ color: textMain }}
-            >
-              <Copy size={13} /> Copy title
-            </button>
-            {menuItem.kind === 'session' && menuItem.convId && onDeleteSession && (
+              {menuItem.kind === 'session' && menuItem.convId && onTogglePinSession && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onTogglePinSession(menuItem.convId!);
+                    closeActionMenu();
+                  }}
+                  className="jv-hover flex h-9 w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 text-left text-[12.5px] font-medium"
+                  style={{ color: textMain }}
+                >
+                  {menuPinned ? <PinOff size={13} /> : <Pin size={13} />}
+                  {menuPinned ? 'Unpin' : 'Pin'}
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"
-                onClick={() => {
-                  onDeleteSession(menuItem.convId!);
-                  closeActionMenu();
-                }}
-                className="jv-hover flex h-8 w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 text-left text-[12.5px] font-semibold"
-                style={{ color: 'var(--status-danger)' }}
+                onClick={() => void handleCopyTitle(menuItem)}
+                className="jv-hover flex h-9 w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 text-left text-[12.5px] font-medium"
+                style={{ color: textMain }}
               >
-                <Trash2 size={13} /> Delete
+                <Copy size={13} /> Copy title
               </button>
-            )}
+              {menuItem.kind === 'session' && menuItem.convId && onDeleteSession && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onDeleteSession(menuItem.convId!);
+                    closeActionMenu();
+                  }}
+                  className="jv-hover flex h-9 w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 text-left text-[12.5px] font-semibold"
+                  style={{ color: 'var(--status-danger)' }}
+                >
+                  <Trash2 size={13} /> Delete
+                </button>
+              )}
+            </div>
           </div>
         );
       })()}
