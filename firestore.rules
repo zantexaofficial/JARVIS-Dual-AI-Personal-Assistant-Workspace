@@ -55,6 +55,7 @@ service cloud.firestore {
         'email',
         'displayName',
         'preferredName',
+        'photoDataUrl',
         'interests',
         'onboardingCompleted',
         'activeAssistant',
@@ -67,6 +68,7 @@ service cloud.firestore {
       data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
       data.displayName is string && data.displayName.size() <= 80 &&
       data.preferredName is string && data.preferredName.size() <= 40 &&
+      (!('photoDataUrl' in data) || (data.photoDataUrl is string && data.photoDataUrl.size() <= 40000)) &&
       data.interests is list && data.interests.size() <= 12 &&
       (data.interests.size() == 0 || (data.interests[0] is string && data.interests[0].size() <= 48)) &&
       data.onboardingCompleted is bool &&
@@ -226,6 +228,8 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['preferredName', 'activeAssistant', 'settings', 'updatedAt']) ||
           // Action: Update profile interests
           incoming().diff(existing()).affectedKeys().hasOnly(['preferredName', 'interests', 'updatedAt']) ||
+          // Action: Update or clear profile picture
+          incoming().diff(existing()).affectedKeys().hasOnly(['photoDataUrl', 'updatedAt']) ||
           // Action: Refresh verified email or display name
           incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt'])
         );

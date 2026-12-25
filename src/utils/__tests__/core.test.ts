@@ -1649,3 +1649,26 @@ test('formatChatRelativeTime formats recent intervals concisely and handles inva
   assert.equal(formatChatRelativeTime('2026-12-21T12:00:00.000Z', now), '4d');
   assert.equal(formatChatRelativeTime('invalid-date', now), '');
 });
+
+test('parseSlashTrigger handles leading whitespace and isValidProfilePhotoUrl enforces safe avatar URLs', async () => {
+  const { parseSlashTrigger } = await import('../winterSnow.ts');
+  const { isValidProfilePhotoUrl, MAX_PROFILE_PHOTO_LENGTH } = await import('../profileAvatar.ts');
+
+  assert.equal(parseSlashTrigger(' /res'), 'res');
+  assert.equal(parseSlashTrigger('  /'), '');
+
+  assert.equal(isValidProfilePhotoUrl(''), true);
+  assert.equal(isValidProfilePhotoUrl('data:image/jpeg;base64,/9j/4AAQSkZJRg=='), true);
+  assert.equal(isValidProfilePhotoUrl('data:image/png;base64,iVBORw0KGgo='), true);
+  assert.equal(isValidProfilePhotoUrl('data:image/webp;base64,UklGRh4='), true);
+  assert.equal(isValidProfilePhotoUrl('https://example.com/avatar.png'), true);
+
+  assert.equal(isValidProfilePhotoUrl(`data:image/jpeg;base64,${'A'.repeat(MAX_PROFILE_PHOTO_LENGTH)}`), false);
+  assert.equal(isValidProfilePhotoUrl('javascript:alert(1)'), false);
+  assert.equal(isValidProfilePhotoUrl('http://example.com/avatar.png'), false);
+  assert.equal(isValidProfilePhotoUrl('data:text/html;base64,PHNjcmlwdD4='), false);
+  assert.equal(isValidProfilePhotoUrl('data:image/svg+xml;base64,PHN2Zz4='), false);
+  assert.equal(isValidProfilePhotoUrl(null), false);
+  assert.equal(isValidProfilePhotoUrl(123), false);
+});
+

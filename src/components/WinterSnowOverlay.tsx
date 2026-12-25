@@ -112,30 +112,48 @@ function createPowderyStipplePattern(isDark: boolean): HTMLCanvasElement | null 
   return tile;
 }
 
+function createNearFlakeSprite(colorRgb: string): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const size = 28;
+  const tile = document.createElement('canvas');
+  tile.width = size;
+  tile.height = size;
+  const ctx = tile.getContext('2d');
+  if (!ctx) return null;
+  const half = size / 2;
+  const grad = ctx.createRadialGradient(half, half, 1.2, half, half, half - 1);
+  grad.addColorStop(0, `rgba(${colorRgb}, 1)`);
+  grad.addColorStop(0.55, `rgba(${colorRgb}, 0.48)`);
+  grad.addColorStop(1, `rgba(${colorRgb}, 0)`);
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(half, half, half - 1, 0, Math.PI * 2);
+  ctx.fill();
+  return tile;
+}
+
 function drawLayeredSnowflake(
   ctx: CanvasRenderingContext2D,
   flake: AmbientSnowflake,
   colorRgb: string,
+  nearSprite: HTMLCanvasElement | null,
 ) {
   const enterAlpha = flake.y < 52 ? Math.max(0, Math.min(1, (flake.y + 18) / 70)) : 1;
   const effAlpha = flake.alpha * enterAlpha;
   if (effAlpha <= 0.01) return;
 
   if (flake.layer === 'near') {
-    const grad = ctx.createRadialGradient(
-      flake.x,
-      flake.y,
-      flake.radius * 0.12,
-      flake.x,
-      flake.y,
-      flake.radius * 1.32,
-    );
-    grad.addColorStop(0, `rgba(${colorRgb}, ${effAlpha.toFixed(3)})`);
-    grad.addColorStop(0.58, `rgba(${colorRgb}, ${(effAlpha * 0.48).toFixed(3)})`);
-    grad.addColorStop(1, `rgba(${colorRgb}, 0)`);
-    ctx.fillStyle = grad;
+    const drawR = flake.radius * 1.32;
+    if (nearSprite) {
+      const prevAlpha = ctx.globalAlpha;
+      ctx.globalAlpha = effAlpha;
+      ctx.drawImage(nearSprite, flake.x - drawR, flake.y - drawR, drawR * 2, drawR * 2);
+      ctx.globalAlpha = prevAlpha;
+      return;
+    }
+    ctx.fillStyle = `rgba(${colorRgb}, ${(effAlpha * 0.72).toFixed(3)})`;
     ctx.beginPath();
-    ctx.arc(flake.x, flake.y, flake.radius * 1.32, 0, Math.PI * 2);
+    ctx.arc(flake.x, flake.y, flake.radius, 0, Math.PI * 2);
     ctx.fill();
     return;
   }
@@ -258,6 +276,8 @@ export const WinterSnowOverlay: React.FC<WinterSnowStageProps> = ({
   const flakesRef = useRef<AmbientSnowflake[]>([]);
   const particlesRef = useRef<SnowBlastParticle[]>([]);
   const stippleTileRef = useRef<{ dark: boolean; tile: HTMLCanvasElement } | null>(null);
+  const nearFlakeSpriteRef = useRef<{ dark: boolean; sprite: HTMLCanvasElement } | null>(null);
+  const cachedDriftPatternRef = useRef<{ ctx: CanvasRenderingContext2D; dark: boolean; pattern: CanvasPattern | null } | null>(null);
 
   const pointerRef = useRef<{ x: number; y: number; vx: number; vy: number; inside: boolean }>({
     x: -999,
@@ -304,8 +324,9 @@ export const WinterSnowOverlay: React.FC<WinterSnowStageProps> = ({
           tint: tints[i % tints.length],
         });
       }
-      if (next.length > 260) {
-        next.splice(0, next.length - 260);
+      const cap = typeof window !== 'undefined' && window.innerWidth < 768 ? 110 : 260;
+      if (next.length > cap) {
+        next.splice(0, next.length - cap);
       }
     },
     [],
@@ -727,8 +748,27 @@ export const WinterSnowOverlay: React.FC<WinterSnowStageProps> = ({
   // Main smooth animation loop for Stage Snowfall + Powdery Snowdrift & Rolling Snowballs
   useEffect(() => {
     if (!enabled) {
+      flakesRef.current = [];
+      particlesRef.current = [];
+      snowballsRef.current = [];
+      dragBallRef.current = null;
+      heightsRef.current = createSnowPileHeightmap(SNOW_PILE_BINS);
+      displayHeightsRef.current = heightsRef.current.slice();
+      lastRenderedHeightsRef.current = [];
+      cachedDriftPatternRef.current = null;
+      driftDirtyRef.current = true;
       if (composerRef.current) {
         composerRef.current.style.transform = '';
+      }
+      const sCanvas = stageCanvasRef.current;
+      if (sCanvas) {
+        const sctx = sCanvas.getContext('2d');
+        sctx?.clearRect(0, 0, sCanvas.width, sCanvas.height);
+      }
+      const dCanvas = driftCanvasRef.current;
+      if (dCanvas) {
+        const dctx = dCanvas.getContext('2d');
+        dctx?.clearRect(0, 0, dCanvas.width, dCanvas.height);
       }
       return;
     }
@@ -737,22 +777,72 @@ export const WinterSnowOverlay: React.FC<WinterSnowStageProps> = ({
     const stageEl = stageRef.current;
     if (!stageCanvas || !stageEl) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     let stageW = stageEl.clientWidth;
     let stageH = stageEl.clientHeight;
+    const resolveDpr = (width: number) =>
+      width < 768 ? Math.min(window.devicePixelRatio || 1, 1.5) : Math.min(window.devicePixelRatio || 1, 2);
+    let dpr = resolveDpr(stageW);
+
+    const syncStageSize = () => {
+      const nextW = stageEl.clientWidth;
+      const nextH = stageEl.clientHeight;
+      if (nextW <= 0 || nextH <= 0) return;
+      const nextDpr = resolveDpr(nextW);
+      if (
+        nextW === stageW &&
+        nextH === stageH &&
+        nextDpr === dpr &&
+        stageCanvas.width === Math.max(1, Math.floor(nextW * nextDpr)) &&
+        stageCanvas.height === Math.max(1, Math.floor(nextH * nextDpr))
+      ) {
+        return;
+      }
+      const prevW = Math.max(1, stageW);
+      const prevH = Math.max(1, stageH);
+      stageW = nextW;
+      stageH = nextH;
+      dpr = nextDpr;
+      stageCanvas.width = Math.max(1, Math.floor(stageW * dpr));
+      stageCanvas.height = Math.max(1, Math.floor(stageH * dpr));
+      // Keep flakes proportionally inside viewport when mobile address bar / keyboard resizes stage
+      for (const f of flakesRef.current) {
+        if (f.x > stageW + 16) f.x = (f.x / prevW) * stageW;
+        if (f.y > stageH + 14) f.y = (f.y / prevH) * stageH;
+        if (f.x < -16) f.x = Math.random() * stageW;
+        if (f.y < -14) f.y = Math.random() * stageH;
+      }
+      driftDirtyRef.current = true;
+    };
+
     stageCanvas.width = Math.max(1, Math.floor(stageW * dpr));
     stageCanvas.height = Math.max(1, Math.floor(stageH * dpr));
+
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => syncStageSize()) : null;
+    resizeObserver?.observe(stageEl);
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    vv?.addEventListener('resize', syncStageSize);
+    window.addEventListener('resize', syncStageSize);
 
     if (!stippleTileRef.current || stippleTileRef.current.dark !== isDark) {
       const tile = createPowderyStipplePattern(isDark);
       if (tile) {
         stippleTileRef.current = { dark: isDark, tile };
+        cachedDriftPatternRef.current = null;
+      }
+    }
+
+    const flakeColor = isDark ? '220, 236, 255' : '138, 178, 224';
+    if (!nearFlakeSpriteRef.current || nearFlakeSpriteRef.current.dark !== isDark) {
+      const sprite = createNearFlakeSprite(flakeColor);
+      if (sprite) {
+        nearFlakeSpriteRef.current = { dark: isDark, sprite };
       }
     }
 
     if (flakesRef.current.length === 0) {
       const isMobileInit = stageW < 768;
-      const targetCount = reduceMotion ? (isMobileInit ? 20 : 36) : isMobileInit ? 42 : 108;
+      const targetCount = reduceMotion ? (isMobileInit ? 12 : 36) : isMobileInit ? 24 : 108;
       for (let i = 0; i < targetCount; i++) {
         flakesRef.current.push(createFlake(stageW, stageH, true));
       }
@@ -760,6 +850,7 @@ export const WinterSnowOverlay: React.FC<WinterSnowStageProps> = ({
 
     let rafId = 0;
     let lastTick = performance.now();
+    let lastMobileDriftDraw = 0;
     driftDirtyRef.current = true;
 
     const drawDriftCanvas = () => {
@@ -773,10 +864,12 @@ export const WinterSnowOverlay: React.FC<WinterSnowStageProps> = ({
       const heights = displayHeightsRef.current;
       const n = heights.length;
 
+      const isMobileDrift = stageW < 768;
+      const heightDiffThreshold = isMobileDrift ? 0.16 : 0.05;
       let heightChanged = lastRenderedHeightsRef.current.length !== n;
       if (!heightChanged) {
         for (let i = 0; i < n; i++) {
-          if (Math.abs(heights[i] - lastRenderedHeightsRef.current[i]) > 0.05) {
+          if (Math.abs(heights[i] - lastRenderedHeightsRef.current[i]) > heightDiffThreshold) {
             heightChanged = true;
             break;
           }
@@ -784,9 +877,17 @@ export const WinterSnowOverlay: React.FC<WinterSnowStageProps> = ({
       }
 
       const hasMovingBalls = snowballsRef.current.some((b) => !b.resting || b.grabbed);
-      if (!driftDirtyRef.current && !heightChanged && !hasMovingBalls && Math.abs(cw - lastDriftWidthRef.current) < 0.5) {
+      const widthChanged = Math.abs(cw - lastDriftWidthRef.current) >= 0.5;
+      const nowPerf = performance.now();
+      if (
+        !driftDirtyRef.current &&
+        !hasMovingBalls &&
+        !widthChanged &&
+        (!heightChanged || (isMobileDrift && nowPerf - lastMobileDriftDraw < 66))
+      ) {
         return;
       }
+      lastMobileDriftDraw = nowPerf;
       lastDriftWidthRef.current = cw;
       driftDirtyRef.current = false;
       lastRenderedHeightsRef.current = heights.slice();
@@ -811,7 +912,19 @@ export const WinterSnowOverlay: React.FC<WinterSnowStageProps> = ({
       }
 
       const tileCanvas = stippleTileRef.current?.tile ?? null;
-      const pattern = tileCanvas ? dctx.createPattern(tileCanvas, 'repeat') : null;
+      let pattern: CanvasPattern | null = null;
+      if (tileCanvas) {
+        if (
+          cachedDriftPatternRef.current &&
+          cachedDriftPatternRef.current.ctx === dctx &&
+          cachedDriftPatternRef.current.dark === isDark
+        ) {
+          pattern = cachedDriftPatternRef.current.pattern;
+        } else {
+          pattern = dctx.createPattern(tileCanvas, 'repeat');
+          cachedDriftPatternRef.current = { ctx: dctx, dark: isDark, pattern };
+        }
+      }
 
       if (maxH > 0.35) {
         const xStart = leftEdge + 2;
@@ -991,17 +1104,18 @@ export const WinterSnowOverlay: React.FC<WinterSnowStageProps> = ({
     };
 
     const renderFrame = (now: number) => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        lastTick = now;
+        rafId = window.requestAnimationFrame(renderFrame);
+        return;
+      }
+
       const rawMs = Math.max(4, now - lastTick);
       const dt = Math.min(1.85, Math.max(0.45, rawMs / 16.67));
       const dtSeconds = Math.min(0.05, rawMs / 1000);
       lastTick = now;
 
-      if (stageEl.clientWidth !== stageW || stageEl.clientHeight !== stageH) {
-        stageW = stageEl.clientWidth;
-        stageH = stageEl.clientHeight;
-        stageCanvas.width = Math.max(1, Math.floor(stageW * dpr));
-        stageCanvas.height = Math.max(1, Math.floor(stageH * dpr));
-      }
+      syncStageSize();
 
       const ctx = stageCanvas.getContext('2d');
       if (!ctx) return;
@@ -1068,27 +1182,27 @@ export const WinterSnowOverlay: React.FC<WinterSnowStageProps> = ({
         }
       }
 
-      const flakeColor = isDark ? '220, 236, 255' : '138, 178, 224';
       const isMobile = stageW < 768;
       const targetFlakeCount = reduceMotion
         ? isMobile
-          ? 20
+          ? 12
           : 36
         : isBlizzard
           ? isMobile
-            ? 90
+            ? 48
             : 185
           : isMobile
-            ? 42
+            ? 24
             : 108;
       if (flakesRef.current.length < targetFlakeCount && Math.random() < (isBlizzard ? 0.85 : 0.35)) {
         flakesRef.current.push(createFlake(stageW, stageH, false));
-      } else if (flakesRef.current.length > targetFlakeCount + 12) {
-        flakesRef.current.splice(0, 2);
+      } else if (flakesRef.current.length > targetFlakeCount + (isMobile ? 4 : 12)) {
+        flakesRef.current.splice(0, isMobile ? 3 : 2);
       }
 
       const pointer = pointerRef.current;
       const windDrift = isBlizzard ? 1.1 : 0.08 * Math.sin(now * 0.00042);
+      const nearSprite = nearFlakeSpriteRef.current?.sprite ?? null;
 
       if (!reduceMotion) {
         for (let i = 0; i < flakesRef.current.length; i++) {
@@ -1133,11 +1247,11 @@ export const WinterSnowOverlay: React.FC<WinterSnowStageProps> = ({
             flakesRef.current[i] = createFlake(stageW, stageH, false);
           }
 
-          drawLayeredSnowflake(ctx, f, flakeColor);
+          drawLayeredSnowflake(ctx, f, flakeColor, nearSprite);
         }
       } else {
         for (const f of flakesRef.current) {
-          drawLayeredSnowflake(ctx, f, flakeColor);
+          drawLayeredSnowflake(ctx, f, flakeColor, nearSprite);
         }
       }
 
@@ -1193,11 +1307,16 @@ export const WinterSnowOverlay: React.FC<WinterSnowStageProps> = ({
     rafId = window.requestAnimationFrame(renderFrame);
     return () => {
       window.cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
+      vv?.removeEventListener('resize', syncStageSize);
+      window.removeEventListener('resize', syncStageSize);
       if (composerRef.current) {
         composerRef.current.style.transform = '';
       }
     };
   }, [composerRef, enabled, isDark, reduceMotion, spawnBurstParticles, stageRef]);
+
+  if (!enabled) return null;
 
   return (
     <>
@@ -1205,7 +1324,7 @@ export const WinterSnowOverlay: React.FC<WinterSnowStageProps> = ({
         ref={stageCanvasRef}
         aria-hidden="true"
         data-testid="winter-snow-stage-canvas"
-        className="pointer-events-none absolute inset-0 z-10 h-full w-full block"
+        className="pointer-events-none absolute inset-0 z-[25] block h-full w-full"
         style={{ cursor: hoverInteractive ?? undefined }}
       />
       <DriftCanvasPortalTarget

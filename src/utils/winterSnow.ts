@@ -567,9 +567,10 @@ export function resolveSnowGreeting(addressMeAs: string): string {
  * Detects an active leading slash command query (e.g. "/", "/res", "/bliz") in the composer draft.
  */
 export function parseSlashTrigger(draft: string): string | null {
-  if (!draft.startsWith('/')) return null;
-  if (/\s/.test(draft)) return null;
-  return draft.slice(1).toLowerCase();
+  const trimmedStart = draft.trimStart();
+  if (!trimmedStart.startsWith('/')) return null;
+  if (/\s/.test(trimmedStart)) return null;
+  return trimmedStart.slice(1).toLowerCase();
 }
 
 /**

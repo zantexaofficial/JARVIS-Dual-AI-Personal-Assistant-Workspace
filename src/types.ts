@@ -214,6 +214,7 @@ export interface UserProfile {
   email: string;
   displayName: string;
   preferredName: string;
+  photoDataUrl?: string;
   interests: string[];
   onboardingCompleted: boolean;
   activeAssistant: AssistantId;

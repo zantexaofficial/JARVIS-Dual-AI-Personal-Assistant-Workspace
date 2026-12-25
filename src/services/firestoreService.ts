@@ -151,6 +151,10 @@ export async function loadUserProfile(uid: string): Promise<UserProfile | null> 
       email: typeof data.email === 'string' ? data.email : '',
       displayName: typeof data.displayName === 'string' ? data.displayName : '',
       preferredName: typeof data.preferredName === 'string' ? data.preferredName : '',
+      photoDataUrl:
+        typeof data.photoDataUrl === 'string' && data.photoDataUrl.trim()
+          ? data.photoDataUrl
+          : undefined,
       interests: Array.isArray(data.interests)
         ? data.interests.filter((x): x is string => typeof x === 'string')
         : [],
@@ -405,6 +409,7 @@ export async function completeUserOnboarding(params: {
       email,
       displayName,
       preferredName: cleanName,
+      photoDataUrl: params.existingProfile?.photoDataUrl,
       interests: cleanInterests,
       onboardingCompleted: true,
       activeAssistant: params.existingProfile?.activeAssistant || 'jarvis',
@@ -475,6 +480,22 @@ export async function syncUserPreferences(
       preferredName: settings.general.addressMeAs.trim().slice(0, 40),
       activeAssistant,
       settings: normalizeSettings(settings),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateUserProfilePhoto(
+  uid: string,
+  photoDataUrl: string | null,
+): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    const clean = typeof photoDataUrl === 'string' ? photoDataUrl.trim().slice(0, 40000) : '';
+    await updateDoc(doc(db, 'users', uid), {
+      photoDataUrl: clean ? clean : deleteField(),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

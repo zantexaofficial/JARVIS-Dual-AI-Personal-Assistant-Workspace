@@ -587,11 +587,11 @@
 }
 
 
-/* Smooth right-to-left pill expansion before full-screen Search */
+/* Smooth right-to-left expansion for the in-place header Search bar */
 @keyframes searchExpandRightToLeft {
   0% {
-    opacity: 0.4;
-    transform: scaleX(0.18);
+    opacity: 0.55;
+    transform: scaleX(0.22);
   }
   100% {
     opacity: 1;
@@ -599,8 +599,36 @@
   }
 }
 .jv-search-expand-rtl {
-  animation: searchExpandRightToLeft 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: searchExpandRightToLeft 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
   transform-origin: right center;
+}
+
+@keyframes inlineSearchBackIn {
+  0% {
+    opacity: 0;
+    transform: translateX(-8px) scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+.jv-search-back-in {
+  animation: inlineSearchBackIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes inlineSearchSheetIn {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.jv-inline-search-sheet {
+  animation: inlineSearchSheetIn 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @keyframes modalRevealSoft {
@@ -619,8 +647,9 @@
 
 @media (prefers-reduced-motion: reduce) {
   .jv-search-expand-rtl,
+  .jv-search-back-in,
+  .jv-inline-search-sheet,
   .jv-modal-reveal {
     animation: none !important;
   }
 }
-

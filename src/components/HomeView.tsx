@@ -526,7 +526,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
     setSlashIndex(0);
   }, [slashQuery]);
 
+  const lastSlashApplyAtRef = useRef(0);
+
   const applySlashSkill = (skill: SlashSkill) => {
+    const now = Date.now();
+    if (now - lastSlashApplyAtRef.current < 160) return;
+    lastSlashApplyAtRef.current = now;
     if (skill.action === 'blizzard') {
       setDraft('');
       setSlashDismissed(true);
@@ -1113,15 +1118,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
         ref={stageMainRef}
         className="relative flex min-w-0 flex-1 flex-col items-center overflow-hidden bg-transparent"
       >
-        {/* Interactive Desktop Winter Snowfall + Composer Snowdrift + Rolling Snowballs */}
-        <WinterSnowOverlay
-          enabled={winterEnabled}
-          isDark={effectiveDark}
-          reduceMotion={settings.appearance.reduceMotion}
-          composerRef={composerRef}
-          stageRef={stageMainRef}
-          snowHandleRef={snowHandleRef}
-        />
+        {/* Interactive Winter Snowfall + Composer Snowdrift + Rolling Snowballs */}
+        {winterEnabled && (
+          <WinterSnowOverlay
+            enabled={winterEnabled}
+            isDark={effectiveDark}
+            reduceMotion={settings.appearance.reduceMotion}
+            composerRef={composerRef}
+            stageRef={stageMainRef}
+            snowHandleRef={snowHandleRef}
+          />
+        )}
 
         <div
           ref={chatScrollRef}
@@ -1647,7 +1654,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <div
                 role="menu"
                 aria-label="More chat options"
-                className="jv-menu-pop absolute bottom-[calc(100%+10px)] left-0 z-50 w-[280px] max-w-[calc(100vw-2rem)] rounded-2xl border p-1.5"
+                className="jv-menu-pop absolute bottom-[calc(100%+10px)] left-0 z-50 max-h-[min(360px,60dvh)] w-[280px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border p-1.5"
                 style={{
                   backgroundColor: 'var(--bg-card-solid)',
                   borderColor: 'var(--border-card)',
@@ -1880,7 +1887,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 data-testid="slash-skills-menu"
                 className={`jv-menu-pop absolute left-0 z-50 w-[340px] max-w-[calc(100vw-2rem)] rounded-2xl border p-1.5 ${
                   !hasMessages
-                    ? 'top-[calc(100%+10px)] origin-top-left'
+                    ? 'bottom-[calc(100%+10px)] origin-bottom-left md:top-[calc(100%+10px)] md:bottom-auto md:origin-top-left'
                     : 'bottom-[calc(100%+14px)] origin-bottom-left'
                 }`}
                 style={{
@@ -1895,9 +1902,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   style={{ color: 'var(--text-faint)' }}
                 >
                   <span>Skills &amp; Actions</span>
-                  <span>Enter to use</span>
+                  <span className="hidden sm:inline">Enter to use</span>
+                  <span className="sm:hidden">Tap to use</span>
                 </div>
-                <div className="max-h-[260px] overflow-y-auto">
+                <div className="max-h-[min(260px,42dvh)] overflow-y-auto overscroll-contain">
                   {matchedSlashSkills.map((skill, idx) => {
                     const active = idx === slashIndex;
                     const SkillIcon =
@@ -1925,7 +1933,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           e.preventDefault();
                           applySlashSkill(skill);
                         }}
-                        className="jv-focus flex w-full items-center gap-2.5 rounded-xl border-0 px-2.5 py-2 text-left transition-colors"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          applySlashSkill(skill);
+                        }}
+                        className="jv-focus flex w-full items-center gap-2.5 rounded-xl border-0 px-2.5 py-2.5 text-left transition-colors sm:py-2"
                         style={{
                           backgroundColor: active ? 'var(--bg-active-soft)' : 'transparent',
                           color: 'var(--text-primary)',

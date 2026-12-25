@@ -95,21 +95,81 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
   const [filterPinnedOnly, setFilterPinnedOnly] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [actionMenuId, setActionMenuId] = useState<string | null>(null);
+  const [actionMenuPos, setActionMenuPos] = useState<{
+    top: number;
+    left: number;
+    flipUp: boolean;
+  } | null>(null);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const actionTriggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const actionMenuRef = useRef<HTMLDivElement>(null);
+  const resultsScrollRef = useRef<HTMLDivElement>(null);
   const isDark = effectiveTheme === 'dark';
+
+  const closeActionMenu = () => {
+    setActionMenuId(null);
+    setActionMenuPos(null);
+  };
+
+  const openActionMenuFor = (itemId: string, triggerEl?: HTMLButtonElement | null) => {
+    const el = triggerEl ?? actionTriggerRefs.current.get(itemId);
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const menuWidth = 176;
+    const estimatedHeight = 164;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const spaceBelow = vh - rect.bottom - 10;
+    const spaceAbove = rect.top - 10;
+    const flipUp = spaceBelow < estimatedHeight && spaceAbove > spaceBelow;
+    const left = Math.max(8, Math.min(vw - menuWidth - 8, rect.right - menuWidth));
+    const top = flipUp ? Math.max(8, rect.top - 6) : Math.min(vh - estimatedHeight - 8, rect.bottom + 6);
+    setActionMenuPos({ top, left, flipUp });
+    setActionMenuId(itemId);
+  };
 
   useEffect(() => {
     if (!open) {
-      setActionMenuId(null);
+      closeActionMenu();
       return;
     }
     setActiveIndex(0);
-    setActionMenuId(null);
+    closeActionMenu();
     const id = window.setTimeout(() => inputRef.current?.focus(), 20);
     return () => window.clearTimeout(id);
   }, [open]);
+
+  useEffect(() => {
+    if (!actionMenuId) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (actionMenuRef.current?.contains(target)) return;
+      const trigger = actionTriggerRefs.current.get(actionMenuId);
+      if (trigger?.contains(target)) return;
+      closeActionMenu();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        closeActionMenu();
+      }
+    };
+    const onScrollOrResize = () => closeActionMenu();
+    const scroller = resultsScrollRef.current;
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('resize', onScrollOrResize);
+    scroller?.addEventListener('scroll', onScrollOrResize, { passive: true });
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('resize', onScrollOrResize);
+      scroller?.removeEventListener('scroll', onScrollOrResize);
+    };
+  }, [actionMenuId]);
 
   const grouped = useMemo(
     () =>
@@ -339,7 +399,6 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
             const flatIdx = grouped.flat.indexOf(item);
             const isActive = flatIdx === activeIndex;
             const isMenuOpen = actionMenuId === item.id;
-            const isPinned = Boolean(item.pinned);
             const hasInlineActions =
               item.kind === 'session' || item.kind === 'project' || item.kind === 'code' || item.kind === 'artifact';
 
@@ -381,12 +440,18 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
                     <div className="flex shrink-0 items-center gap-1.5">
                       {hasInlineActions && (
                         <button
+                          ref={(el) => {
+                            if (el) actionTriggerRefs.current.set(item.id, el);
+                            else actionTriggerRefs.current.delete(item.id);
+                          }}
                           type="button"
                           aria-label={`Actions for ${item.title}`}
+                          aria-haspopup="menu"
                           aria-expanded={isMenuOpen}
                           onClick={(e) => {
                             e.stopPropagation();
-                            setActionMenuId(isMenuOpen ? null : item.id);
+                            if (isMenuOpen) closeActionMenu();
+                            else openActionMenuFor(item.id, e.currentTarget);
                           }}
                           className="jv-focus flex h-[26px] w-[26px] items-center justify-center rounded-[7px] border-0 bg-transparent transition-colors hover:bg-black/10 dark:hover:bg-white/10"
                           style={{ color: textMain }}
@@ -407,70 +472,6 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
                     </div>
                   )}
                 </div>
-
-                {/* Inline Row Actions Popover (triggered by ··· or Alt+Enter) */}
-                {isMenuOpen && (
-                  <div
-                    role="menu"
-                    onClick={(e) => e.stopPropagation()}
-                    className="fade-up absolute top-11 right-3 z-30 w-44 origin-top-right rounded-xl border p-1"
-                    style={{
-                      backgroundColor: surfaceBg,
-                      borderColor: surfaceBorder,
-                      boxShadow: isDark
-                        ? '0 14px 36px rgba(0,0,0,0.6)'
-                        : '0 12px 30px rgba(0,0,0,0.14)',
-                    }}
-                  >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => executeItem(item)}
-                      className="jv-hover flex h-8 w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 text-left text-[12.5px] font-medium"
-                      style={{ color: textMain }}
-                    >
-                      <CornerDownLeft size={13} /> Open
-                    </button>
-                    {item.kind === 'session' && item.convId && onTogglePinSession && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          onTogglePinSession(item.convId!);
-                          setActionMenuId(null);
-                        }}
-                        className="jv-hover flex h-8 w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 text-left text-[12.5px] font-medium"
-                        style={{ color: textMain }}
-                      >
-                        {isPinned ? <PinOff size={13} /> : <Pin size={13} />}
-                        {isPinned ? 'Unpin' : 'Pin'}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => void handleCopyTitle(item)}
-                      className="jv-hover flex h-8 w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 text-left text-[12.5px] font-medium"
-                      style={{ color: textMain }}
-                    >
-                      <Copy size={13} /> Copy title
-                    </button>
-                    {item.kind === 'session' && item.convId && onDeleteSession && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          onDeleteSession(item.convId!);
-                          setActionMenuId(null);
-                        }}
-                        className="jv-hover flex h-8 w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 text-left text-[12.5px] font-semibold"
-                        style={{ color: 'var(--status-danger)' }}
-                      >
-                        <Trash2 size={13} /> Delete
-                      </button>
-                    )}
-                  </div>
-                )}
               </div>
             );
           })}
@@ -624,7 +625,7 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
         )}
 
         {/* Grouped Results List */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2.5 sm:px-3">
+        <div ref={resultsScrollRef} className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2.5 sm:px-3">
           {renderSection('Needs attention', grouped.attention)}
           {renderSection('Recents', grouped.recents)}
           {renderSection('Actions', grouped.actions)}
@@ -714,6 +715,84 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Portal Row Actions Popover (never clipped by modal scroller) */}
+      {(() => {
+        if (!actionMenuId || !actionMenuPos) return null;
+        const menuItem = grouped.flat.find((it) => it.id === actionMenuId);
+        if (!menuItem) return null;
+        const menuPinned = Boolean(
+          menuItem.convId && conversations.find((c) => c.id === menuItem.convId)?.pinned,
+        );
+        return (
+          <div
+            ref={actionMenuRef}
+            role="menu"
+            onClick={(e) => e.stopPropagation()}
+            className="jv-menu-pop fixed z-[150] w-44 rounded-xl border p-1"
+            style={{
+              top: `${actionMenuPos.top}px`,
+              left: `${actionMenuPos.left}px`,
+              transform: actionMenuPos.flipUp ? 'translateY(-100%)' : undefined,
+              transformOrigin: actionMenuPos.flipUp ? 'bottom right' : 'top right',
+              backgroundColor: surfaceBg,
+              borderColor: surfaceBorder,
+              boxShadow: isDark
+                ? '0 14px 36px rgba(0,0,0,0.6)'
+                : '0 12px 30px rgba(0,0,0,0.14)',
+              color: textMain,
+            }}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => executeItem(menuItem)}
+              className="jv-hover flex h-8 w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 text-left text-[12.5px] font-medium"
+              style={{ color: textMain }}
+            >
+              <CornerDownLeft size={13} /> Open
+            </button>
+            {menuItem.kind === 'session' && menuItem.convId && onTogglePinSession && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onTogglePinSession(menuItem.convId!);
+                  closeActionMenu();
+                }}
+                className="jv-hover flex h-8 w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 text-left text-[12.5px] font-medium"
+                style={{ color: textMain }}
+              >
+                {menuPinned ? <PinOff size={13} /> : <Pin size={13} />}
+                {menuPinned ? 'Unpin' : 'Pin'}
+              </button>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => void handleCopyTitle(menuItem)}
+              className="jv-hover flex h-8 w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 text-left text-[12.5px] font-medium"
+              style={{ color: textMain }}
+            >
+              <Copy size={13} /> Copy title
+            </button>
+            {menuItem.kind === 'session' && menuItem.convId && onDeleteSession && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onDeleteSession(menuItem.convId!);
+                  closeActionMenu();
+                }}
+                className="jv-hover flex h-8 w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 text-left text-[12.5px] font-semibold"
+                style={{ color: 'var(--status-danger)' }}
+              >
+                <Trash2 size={13} /> Delete
+              </button>
+            )}
+          </div>
+        );
+      })()}
     </div>,
     document.body,
   );

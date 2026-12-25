@@ -4,25 +4,22 @@ import {
   ArrowUp,
   Bell,
   Bot,
-  Briefcase,
+  Camera,
   Check,
   ChevronRight,
   Copy,
-  CreditCard,
   Database,
   Download,
-  Globe,
   Info,
   Keyboard,
   Loader2,
   LogOut,
   Mic,
   Palette,
-  Plus,
   Play,
+  Plus,
   Search,
   Settings as SettingsIcon,
-  Shield,
   Sparkles,
   Square,
   Sun,
@@ -66,18 +63,21 @@ import {
 } from '../utils/sounds.ts';
 import { countChangedSettingsFields, normalizeSettings } from '../utils/settings.ts';
 import { filterSettingsCategories, type SettingsCategoryConfig } from '../utils/navigation.ts';
+import { compressAvatarFile } from '../utils/profileAvatar.ts';
 import { ConfirmModal } from './ConfirmModal.tsx';
 
 interface SettingsViewProps {
   settings: AppSettings;
   memories: MemoryItem[];
   userAccount?: {
+    uid?: string;
     email: string;
     displayName: string;
     photoURL?: string | null;
     interests: string[];
     providerLabel: string;
   };
+  onUpdateProfilePhoto?: (photoDataUrl: string | null) => Promise<void> | void;
   onSignOut?: () => Promise<void> | void;
   onSaveSettings: (next: AppSettings) => void;
   onAddMemory: (content: string, category: MemoryItem['category'], options?: AddMemoryOptions) => void;
@@ -97,60 +97,42 @@ interface SettingsViewProps {
 }
 
 type SettingsTab = SettingsCategoryConfig['id'];
-type MobileSettingsSubpage =
-  | 'account'
-  | 'billing'
-  | 'appearance'
-  | 'assistant'
-  | 'capabilities'
-  | 'notifications'
-  | 'privacy'
-  | 'voice'
-  | 'about';
+type MobileSettingsSubpage = 'account' | SettingsTab;
 
 const MALE_VOICES = ['Charon', 'Puck', 'Fenrir', 'Orus', 'Enceladus'];
 const FEMALE_VOICES = ['Kore', 'Zephyr', 'Aoede', 'Leda', 'Fola'];
 
-const CLAUDE_VOICE_MODES: Array<{
-  id: string;
-  label: string;
-  jarvisVoice: string;
-  haniaVoice: string;
-  speed: number;
-}> = [
-  { id: 'buttery', label: 'Buttery', jarvisVoice: 'Orus', haniaVoice: 'Aoede', speed: 0.95 },
-  { id: 'airy', label: 'Airy', jarvisVoice: 'Puck', haniaVoice: 'Zephyr', speed: 1.0 },
-  { id: 'mellow', label: 'Mellow', jarvisVoice: 'Charon', haniaVoice: 'Kore', speed: 0.9 },
-  { id: 'warm', label: 'Warm', jarvisVoice: 'Enceladus', haniaVoice: 'Leda', speed: 1.0 },
-  { id: 'crisp', label: 'Crisp', jarvisVoice: 'Fenrir', haniaVoice: 'Fola', speed: 1.1 },
-];
-
-const SageEmblemIcon: React.FC<{ size?: number }> = ({ size = 44 }) => (
-  <div
-    className="flex shrink-0 items-center justify-center rounded-full"
-    style={{
-      width: size,
-      height: size,
-      backgroundColor: '#C5D9CD',
-      color: '#171717',
-    }}
-    aria-hidden="true"
-  >
-    <svg width={Math.round(size * 0.56)} height={Math.round(size * 0.56)} viewBox="0 0 24 24" fill="none">
-      {Array.from({ length: 8 }).map((_, idx) => {
-        const angle = (idx * Math.PI) / 4;
-        const x2 = 12 + Math.cos(angle) * 7.5;
-        const y2 = 12 + Math.sin(angle) * 7.5;
-        return (
-          <g key={idx}>
-            <line x1="12" y1="12" x2={x2} y2={y2} stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
-            <circle cx={x2} cy={y2} r="1.95" fill="currentColor" />
-          </g>
-        );
-      })}
-    </svg>
-  </div>
-);
+const UserAvatar: React.FC<{
+  photoURL?: string | null;
+  name: string;
+  size?: number;
+}> = ({ photoURL, name, size = 44 }) => {
+  const initial = (name.trim()[0] || 'U').toUpperCase();
+  return (
+    <div
+      className="flex shrink-0 items-center justify-center overflow-hidden rounded-full border font-bold"
+      style={{
+        width: size,
+        height: size,
+        backgroundColor: 'var(--bg-subtle)',
+        borderColor: 'var(--border-main)',
+        color: 'var(--text-primary)',
+        fontSize: Math.max(13, Math.round(size * 0.36)),
+      }}
+    >
+      {photoURL ? (
+        <img
+          src={photoURL}
+          alt={name || 'Profile photo'}
+          className="h-full w-full object-cover"
+          referrerPolicy="no-referrer"
+        />
+      ) : (
+        <span aria-hidden="true">{initial}</span>
+      )}
+    </div>
+  );
+};
 
 const MobilePillSwitch: React.FC<{
   checked: boolean;
@@ -243,6 +225,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   memories,
   userAccount,
+  onUpdateProfilePhoto,
   onSignOut,
   onSaveSettings,
   onAddMemory,
@@ -291,13 +274,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [pushFeedback, setPushFeedback] = useState<string | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
   const [mobileSubpage, setMobileSubpage] = useState<MobileSettingsSubpage | null>(null);
-  const [copiedOrgId, setCopiedOrgId] = useState(false);
-  const [selectedVoiceModeIndex, setSelectedVoiceModeIndex] = useState<number>(() => {
-    const idx = CLAUDE_VOICE_MODES.findIndex(
-      (m) => m.jarvisVoice === settings.voice.jarvisVoice && m.haniaVoice === settings.voice.haniaVoice,
-    );
-    return idx >= 0 ? idx : 1;
-  });
+  const [copiedUid, setCopiedUid] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarError, setAvatarError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -313,15 +292,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [confirmKind, setConfirmKind] = useState<'memories' | 'history' | 'reset' | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const voiceCardRefs = useRef<Array<HTMLButtonElement | null>>([]);
-
-  useEffect(() => {
-    if (mobileSubpage !== 'voice') return;
-    const card = voiceCardRefs.current[selectedVoiceModeIndex];
-    if (card) {
-      card.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
-    }
-  }, [mobileSubpage, selectedVoiceModeIndex]);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     return () => {
@@ -506,51 +477,300 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const mobileBorder = 'var(--border-soft)';
   const mobileDisplayName =
     userAccount?.displayName || draft.general.addressMeAs || userAccount?.email?.split('@')[0] || 'User';
-  const mobileOrgId = useMemo(() => {
-    const src = userAccount?.email || 'workspace-cloud-sync';
-    let hash = 0;
-    for (let i = 0; i < src.length; i++) {
-      hash = (hash * 31 + src.charCodeAt(i)) >>> 0;
-    }
-    const hex = hash.toString(16).padStart(8, '0');
-    return `${hex}-e644-4a48-9354-93afabc7f886`;
-  }, [userAccount?.email]);
 
-  const handleCopyOrgId = async () => {
+  const handleAvatarFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onUpdateProfilePhoto) return;
+    setAvatarBusy(true);
+    setAvatarError(null);
     try {
-      await navigator.clipboard.writeText(mobileOrgId);
-      setCopiedOrgId(true);
-      window.setTimeout(() => setCopiedOrgId(false), 1800);
+      const compressed = await compressAvatarFile(file);
+      await onUpdateProfilePhoto(compressed);
+    } catch (err) {
+      setAvatarError(err instanceof Error ? err.message : 'Could not update profile picture.');
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  const handleRemoveAvatar = async () => {
+    if (!onUpdateProfilePhoto) return;
+    setAvatarBusy(true);
+    setAvatarError(null);
+    try {
+      await onUpdateProfilePhoto(null);
+    } catch (err) {
+      setAvatarError(err instanceof Error ? err.message : 'Could not remove profile picture.');
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  const handleCopyAccountUid = async () => {
+    if (!userAccount?.uid) return;
+    try {
+      await navigator.clipboard.writeText(userAccount.uid);
+      setCopiedUid(true);
+      window.setTimeout(() => setCopiedUid(false), 1800);
     } catch {}
   };
 
-  const handleSelectVoiceMode = (idx: number) => {
-    setSelectedVoiceModeIndex(idx);
-    const mode = CLAUDE_VOICE_MODES[idx];
-    if (!mode) return;
-    setDraft((prev) => ({
-      ...prev,
-      voice: {
-        ...prev.voice,
-        jarvisVoice: mode.jarvisVoice,
-        haniaVoice: mode.haniaVoice,
-        speechSpeed: mode.speed,
-      },
-    }));
-  };
+  const renderBackupFileInput = () => (
+    <input
+      ref={fileInputRef}
+      type="file"
+      accept="application/json"
+      className="hidden"
+      onChange={(e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === 'string') {
+            const ok = onImportAllData(reader.result);
+            setImportStatus(
+              ok ? 'Workspace restored from backup.' : 'Invalid backup file.',
+            );
+          }
+        };
+        reader.readAsText(file);
+        e.target.value = '';
+      }}
+    />
+  );
+
+  const renderMobileMemorySection = (label: string, items: MemoryItem[]) => (
+    <section key={label} className="space-y-2">
+      <div className="px-1 text-[13px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+        {label}
+      </div>
+      <div
+        className="divide-y overflow-hidden rounded-[20px] border"
+        style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+      >
+        {items.map((m) => {
+          const isEditing = editingMemId === m.id && editMemDraft !== null;
+          return (
+            <div key={m.id} style={{ borderColor: mobileBorder }}>
+              <button
+                type="button"
+                onClick={() => startEditMemory(m)}
+                aria-expanded={isEditing}
+                className="jv-hover jv-focus flex w-full flex-col gap-0.5 border-0 bg-transparent px-4 py-3 text-left"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-[14.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    {m.title || 'Note'}
+                  </span>
+                  <span className="shrink-0 text-[11.5px] tabular-nums" style={{ color: 'var(--text-faint)' }}>
+                    {formatMemoryUpdatedDate(m.updatedAt)}
+                  </span>
+                </div>
+                <span className="line-clamp-2 text-[13px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+                  {m.content}
+                </span>
+              </button>
+
+              {isEditing && editMemDraft && (
+                <div
+                  className="space-y-2.5 border-t px-4 py-3"
+                  style={{ borderColor: mobileBorder }}
+                >
+                  <input
+                    aria-label="Edit memory title"
+                    maxLength={60}
+                    value={editMemDraft.title}
+                    onChange={(e) => setEditMemDraft({ ...editMemDraft, title: e.target.value })}
+                    placeholder="Title (e.g. Profile)"
+                    className="jv-focus h-10 w-full rounded-xl border px-3 text-[13.5px] outline-none"
+                    style={inputStyle}
+                  />
+                  <select
+                    aria-label="Edit memory scope"
+                    value={
+                      editMemDraft.scope === 'personal'
+                        ? `personal:${editMemDraft.ownerPersona}`
+                        : 'shared'
+                    }
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (v === 'shared') {
+                        setEditMemDraft({ ...editMemDraft, scope: 'shared' });
+                      } else if (v === 'personal:jarvis') {
+                        setEditMemDraft({
+                          ...editMemDraft,
+                          scope: 'personal',
+                          ownerPersona: 'jarvis',
+                        });
+                      } else {
+                        setEditMemDraft({
+                          ...editMemDraft,
+                          scope: 'personal',
+                          ownerPersona: 'hania',
+                        });
+                      }
+                    }}
+                    className="jv-focus h-10 w-full rounded-xl border px-3 text-[13.5px] outline-none"
+                    style={inputStyle}
+                  >
+                    <option value="shared">Shared ({jarvisLabel} &amp; {haniaLabel})</option>
+                    <option value="personal:jarvis">{jarvisLabel} personal</option>
+                    <option value="personal:hania">{haniaLabel} personal</option>
+                  </select>
+                  <textarea
+                    aria-label="Edit memory content"
+                    rows={3}
+                    maxLength={320}
+                    value={editMemDraft.content}
+                    onChange={(e) => setEditMemDraft({ ...editMemDraft, content: e.target.value })}
+                    className="jv-focus w-full resize-none rounded-xl border px-3 py-2 text-[13.5px] leading-snug outline-none"
+                    style={inputStyle}
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      aria-label="Edit memory section"
+                      value={editMemDraft.section}
+                      onChange={(e) =>
+                        setEditMemDraft({ ...editMemDraft, section: e.target.value as MemorySection })
+                      }
+                      className="jv-focus h-9 rounded-xl border px-2.5 text-[13px] outline-none"
+                      style={inputStyle}
+                    >
+                      <option value="you">You</option>
+                      <option value="area">Areas</option>
+                    </select>
+                    <select
+                      aria-label="Edit memory category"
+                      value={editMemDraft.category}
+                      onChange={(e) =>
+                        setEditMemDraft({
+                          ...editMemDraft,
+                          category: e.target.value as MemoryItem['category'],
+                        })
+                      }
+                      className="jv-focus h-9 rounded-xl border px-2.5 text-[13px] outline-none"
+                      style={inputStyle}
+                    >
+                      <option value="fact">Fact</option>
+                      <option value="preference">Preference</option>
+                      <option value="project">Project</option>
+                      <option value="workflow">Workflow</option>
+                    </select>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDeleteMemory(m.id);
+                        setEditingMemId(null);
+                        setEditMemDraft(null);
+                      }}
+                      className="jv-focus flex h-9 items-center gap-1 rounded-xl border px-3 text-[13px] font-medium"
+                      style={{
+                        borderColor: 'var(--status-danger-border)',
+                        backgroundColor: 'transparent',
+                        color: 'var(--status-danger)',
+                      }}
+                    >
+                      <Trash2 size={14} /> Delete
+                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingMemId(null);
+                          setEditMemDraft(null);
+                        }}
+                        className="jv-focus h-9 rounded-xl border px-3 text-[13px] font-medium"
+                        style={inputStyle}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSaveMemoryEdit(m.id)}
+                        className="jv-focus h-9 rounded-xl border-0 px-3.5 text-[13px] font-semibold text-white"
+                        style={{ backgroundColor: 'var(--accent)' }}
+                      >
+                        Save
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+
+  const renderSoundRows = () => (
+    <div
+      className="divide-y overflow-hidden rounded-[20px] border"
+      style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+    >
+      {SOUND_LIST.map((sound) => {
+        const isPlaying = testingSound === sound.id;
+        return (
+          <div
+            key={sound.id}
+            className="flex items-center justify-between gap-3 px-4 py-3"
+            style={{ borderColor: mobileBorder }}
+          >
+            <div className="min-w-0">
+              <div className="text-[14px] font-medium">{sound.label}</div>
+              <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                {sound.description}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (isPlaying) {
+                  stopAppSound(sound.id);
+                  setTestingSound(null);
+                  return;
+                }
+                setTestingSound(sound.id);
+                playAppSound(sound.id, {
+                  enabled: true,
+                  volume: draft.general.soundVolume ?? 0.85,
+                  loop: false,
+                });
+                window.setTimeout(() => {
+                  setTestingSound((prev) => (prev === sound.id ? null : prev));
+                }, sound.id === 'task_reminder' ? 6000 : 2800);
+              }}
+              aria-label={`${isPlaying ? 'Stop' : 'Preview'} ${sound.label}`}
+              className="jv-focus inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold"
+              style={{
+                borderColor: isPlaying ? 'var(--accent)' : mobileBorder,
+                backgroundColor: isPlaying ? 'var(--bg-active)' : 'var(--bg-subtle)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              {isPlaying ? <Square size={11} /> : <Play size={11} />}
+              {isPlaying ? 'Stop' : 'Play'}
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  );
 
   const renderMobileSubpage = () => {
     if (!mobileSubpage) return null;
 
     const subpageTitles: Record<MobileSettingsSubpage, string> = {
       account: 'Account',
-      billing: 'Workspace Plan',
+      general: 'General & Sounds',
       appearance: 'Appearance',
-      assistant: `Your ${jarvisLabel} & ${haniaLabel}`,
-      capabilities: 'Capabilities',
-      notifications: 'Notifications',
-      privacy: 'Privacy & Memory',
-      voice: 'Voice and dictation',
+      assistant: 'AI Preferences',
+      voice: 'Voice & Audio',
+      memory: 'Memory',
+      shortcuts: 'Shortcuts',
       about: 'Data & Brand',
     };
 
@@ -591,9 +811,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             )}
             <button
               type="button"
-              onClick={() => {
-                handleSave();
-              }}
+              onClick={handleSave}
               aria-label="Save changes"
               className="jv-press jv-focus flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-0 transition-colors"
               style={{
@@ -612,19 +830,50 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {mobileSubpage === 'account' && (
             <div className="space-y-4">
               <div className="flex flex-col items-center pt-1 pb-2 text-center">
-                <SageEmblemIcon size={72} />
+                <UserAvatar photoURL={userAccount?.photoURL} name={mobileDisplayName} size={84} />
                 <div className="mt-3 text-[14px]" style={{ color: 'var(--text-muted)' }}>
                   {userAccount?.email || 'Cloud workspace'}
                 </div>
-                <span
-                  className="mt-2.5 inline-flex h-9 items-center rounded-full px-4 text-[13.5px] font-semibold"
-                  style={{
-                    backgroundColor: 'var(--bg-subtle)',
-                    color: 'var(--text-primary)',
-                  }}
-                >
-                  {userAccount?.providerLabel || 'Google'} · Synced
-                </span>
+
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                  {onUpdateProfilePhoto && (
+                    <button
+                      type="button"
+                      disabled={avatarBusy}
+                      onClick={() => avatarInputRef.current?.click()}
+                      className="jv-press jv-focus inline-flex h-9 items-center gap-1.5 rounded-full border-0 px-4 text-[13px] font-semibold disabled:opacity-60"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      {avatarBusy ? <Loader2 size={14} className="animate-spin" /> : <Camera size={14} />}
+                      <span>{userAccount?.photoURL ? 'Change photo' : 'Upload photo'}</span>
+                    </button>
+                  )}
+                  {onUpdateProfilePhoto && userAccount?.photoURL && (
+                    <button
+                      type="button"
+                      disabled={avatarBusy}
+                      onClick={() => void handleRemoveAvatar()}
+                      className="jv-press jv-focus inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-[13px] font-semibold disabled:opacity-60"
+                      style={{
+                        borderColor: 'var(--status-danger-border)',
+                        backgroundColor: 'transparent',
+                        color: 'var(--status-danger)',
+                      }}
+                    >
+                      <Trash2 size={13} />
+                      <span>Remove</span>
+                    </button>
+                  )}
+                </div>
+
+                {avatarError && (
+                  <p className="mt-2 mb-0 text-[12.5px] font-medium" style={{ color: 'var(--status-danger)' }}>
+                    {avatarError}
+                  </p>
+                )}
               </div>
 
               <div
@@ -659,52 +908,71 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </label>
               </div>
               <p className="px-2 text-[13px]" style={{ color: 'var(--text-muted)' }}>
-                {assistantSummaryNames} calls you by your nickname.
+                {assistantSummaryNames} calls you by your nickname. Tap the check mark above to save.
               </p>
 
-              <div className="pt-1">
-                <div className="mb-2 px-1 text-[14px] font-medium" style={{ color: 'var(--text-primary)' }}>
-                  Security &amp; sync
-                </div>
+              {userAccount && userAccount.interests.length > 0 && (
                 <div
-                  className="flex items-center justify-between gap-3 rounded-[20px] border px-4 py-3.5"
+                  className="rounded-[20px] border p-4"
                   style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
                 >
-                  <div>
-                    <div className="text-[15px] font-medium">Verified account</div>
-                    <div className="text-[13.5px]" style={{ color: 'var(--text-muted)' }}>
-                      {userAccount?.providerLabel || 'Firebase'} Auth
-                    </div>
+                  <div className="mb-2 text-[13.5px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                    Your interests
                   </div>
-                  <span
-                    className="rounded-full px-3.5 py-1.5 text-[13px] font-semibold"
-                    style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-primary)' }}
-                  >
-                    Active
-                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {userAccount.interests.map((interest) => (
+                      <span
+                        key={interest}
+                        className="rounded-full px-3 py-1 text-[12.5px] font-medium"
+                        style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-primary)' }}
+                      >
+                        {interest}
+                      </span>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div
                 className="flex items-center justify-between gap-3 rounded-[20px] border px-4 py-3.5"
                 style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
               >
-                <div className="min-w-0 flex-1">
-                  <div className="text-[15px] font-medium">Workspace ID</div>
-                  <div className="mt-0.5 truncate font-mono text-[13px]" style={{ color: 'var(--text-muted)' }}>
-                    {mobileOrgId}
+                <div className="min-w-0">
+                  <div className="text-[15px] font-medium">Signed in via {userAccount?.providerLabel || 'Firebase'}</div>
+                  <div className="mt-0.5 text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
+                    Cloud synced with Firebase Firestore
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleCopyOrgId}
-                  aria-label="Copy workspace ID"
-                  className="jv-hover jv-focus flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border-0 bg-transparent"
-                  style={{ color: copiedOrgId ? 'var(--status-ok-text)' : 'var(--text-muted)' }}
+                <span
+                  className="shrink-0 rounded-full px-3 py-1 text-[12.5px] font-semibold"
+                  style={{ backgroundColor: 'var(--status-ok-bg)', color: 'var(--status-ok-text)' }}
                 >
-                  {copiedOrgId ? <Check size={17} /> : <Copy size={17} />}
-                </button>
+                  Synced
+                </span>
               </div>
+
+              {userAccount?.uid && (
+                <div
+                  className="flex items-center justify-between gap-3 rounded-[20px] border px-4 py-3.5"
+                  style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[14.5px] font-medium">Account ID</div>
+                    <div className="mt-0.5 truncate font-mono text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
+                      {userAccount.uid}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyAccountUid()}
+                    aria-label="Copy account ID"
+                    className="jv-hover jv-focus flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border-0 bg-transparent"
+                    style={{ color: copiedUid ? 'var(--status-ok-text)' : 'var(--text-muted)' }}
+                  >
+                    {copiedUid ? <Check size={17} /> : <Copy size={17} />}
+                  </button>
+                </div>
+              )}
 
               {onSignOut && (
                 <button
@@ -723,279 +991,242 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           )}
 
-          {mobileSubpage === 'notifications' && (
-            <div className="space-y-3">
-              {[
-                {
-                  id: 'finished',
-                  icon: Bell,
-                  title: 'Finished responses',
-                  desc: `Get notified when ${assistantSummaryNames} finishes responding or a task reminder triggers.`,
-                  checked: draft.general.notifications,
-                  onChange: (v: boolean) =>
-                    setDraft({ ...draft, general: { ...draft.general, notifications: v } }),
-                },
-                {
-                  id: 'briefing',
-                  icon: Sparkles,
-                  title: 'Daily briefing & task checks',
-                  desc: `Prepare start-of-day summaries and timely follow-ups for open workspace tasks.`,
-                  checked: draft.general.dailyBriefing,
-                  onChange: (v: boolean) =>
-                    setDraft({ ...draft, general: { ...draft.general, dailyBriefing: v } }),
-                },
-                {
-                  id: 'sounds',
-                  icon: Volume2,
-                  title: 'Workspace sound alerts',
-                  desc: 'Play chimes and custom ringtones for reminders, completed tasks, and alerts.',
-                  checked: draft.general.soundEffectsEnabled !== false,
-                  onChange: (v: boolean) =>
-                    setDraft({ ...draft, general: { ...draft.general, soundEffectsEnabled: v } }),
-                },
-              ].map((item) => {
-                const Icon = item.icon;
-                return (
-                  <div
-                    key={item.id}
-                    className="flex items-start justify-between gap-3.5 rounded-[20px] border px-4 py-4"
-                    style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+          {mobileSubpage === 'general' && (
+            <div className="space-y-4">
+              <div
+                className="divide-y overflow-hidden rounded-[20px] border"
+                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+              >
+                <label className="flex items-center justify-between gap-3 px-4 py-3.5" style={{ borderColor: mobileBorder }}>
+                  <span className="shrink-0 text-[15px]" style={{ color: 'var(--text-muted)' }}>Display name</span>
+                  <input
+                    aria-label="Address me as"
+                    value={draft.general.addressMeAs}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        general: { ...draft.general, addressMeAs: e.target.value },
+                      })
+                    }
+                    className="min-w-0 flex-1 border-0 bg-transparent text-right text-[15px] font-medium outline-none"
+                    style={{ color: 'var(--text-primary)' }}
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-3 px-4 py-3.5" style={{ borderColor: mobileBorder }}>
+                  <span className="text-[15px]" style={{ color: 'var(--text-muted)' }}>App language</span>
+                  <select
+                    aria-label="Application language"
+                    value={draft.general.language}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        general: { ...draft.general, language: e.target.value },
+                      })
+                    }
+                    className="border-0 bg-transparent text-right text-[15px] font-medium outline-none"
+                    style={{ color: 'var(--text-primary)' }}
                   >
-                    <div className="flex min-w-0 flex-1 items-start gap-3">
-                      <span className="mt-0.5 shrink-0" style={{ color: 'var(--text-primary)' }}>
-                        <Icon size={20} strokeWidth={1.75} />
-                      </span>
-                      <div className="min-w-0">
-                        <div className="text-[15.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
-                          {item.title}
-                        </div>
-                        <div className="mt-1 text-[13.5px] leading-snug" style={{ color: 'var(--text-muted)' }}>
-                          {item.desc}
+                    <option>English</option>
+                    <option>Urdu</option>
+                    <option>Roman Urdu</option>
+                  </select>
+                </label>
+                <label className="flex items-center justify-between gap-3 px-4 py-3.5" style={{ borderColor: mobileBorder }}>
+                  <span className="text-[15px]" style={{ color: 'var(--text-muted)' }}>Startup screen</span>
+                  <select
+                    aria-label="Startup screen"
+                    value={draft.general.startupScreen}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        general: {
+                          ...draft.general,
+                          startupScreen: e.target.value as AppSettings['general']['startupScreen'],
+                        },
+                      })
+                    }
+                    className="border-0 bg-transparent text-right text-[15px] font-medium outline-none"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    <option value="home">Chats</option>
+                    <option value="projects">Projects</option>
+                    <option value="live-voice">Live Voice</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="space-y-3">
+                {[
+                  {
+                    id: 'notif',
+                    icon: Bell,
+                    title: 'Notifications',
+                    desc: 'Show unobtrusive reminders inside the workspace.',
+                    checked: draft.general.notifications,
+                    onChange: (v: boolean) =>
+                      setDraft({ ...draft, general: { ...draft.general, notifications: v } }),
+                  },
+                  {
+                    id: 'briefing',
+                    icon: Sparkles,
+                    title: 'Daily briefing',
+                    desc: 'Prepare a concise start-of-day summary with your tasks.',
+                    checked: draft.general.dailyBriefing,
+                    onChange: (v: boolean) =>
+                      setDraft({ ...draft, general: { ...draft.general, dailyBriefing: v } }),
+                  },
+                  {
+                    id: 'sounds',
+                    icon: Volume2,
+                    title: 'App sound effects',
+                    desc: 'Play custom sounds for created tasks, due reminders, and alerts.',
+                    checked: draft.general.soundEffectsEnabled !== false,
+                    onChange: (v: boolean) =>
+                      setDraft({ ...draft, general: { ...draft.general, soundEffectsEnabled: v } }),
+                  },
+                ].map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex items-start justify-between gap-3.5 rounded-[20px] border px-4 py-4"
+                      style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+                    >
+                      <div className="flex min-w-0 flex-1 items-start gap-3">
+                        <span className="mt-0.5 shrink-0"><Icon size={19} strokeWidth={1.75} /></span>
+                        <div className="min-w-0">
+                          <div className="text-[15px] font-medium">{item.title}</div>
+                          <div className="mt-0.5 text-[13px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+                            {item.desc}
+                          </div>
                         </div>
                       </div>
+                      <MobilePillSwitch checked={item.checked} label={item.title} onChange={item.onChange} />
                     </div>
-                    <MobilePillSwitch
-                      checked={item.checked}
-                      label={item.title}
-                      onChange={item.onChange}
-                    />
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
 
               <div
-                className="flex items-center justify-between gap-3 rounded-[20px] border px-4 py-3.5"
+                className="space-y-3 rounded-[20px] border p-4"
                 style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
               >
-                <div className="min-w-0">
-                  <div className="text-[14.5px] font-medium">Background web push</div>
-                  <div className="text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
-                    {pushFeedback || (pushStatus?.subscribed ? 'Active on this device' : 'Enable lock-screen alerts')}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  disabled={pushBusy || notifPerm === 'unsupported'}
-                  onClick={async () => {
-                    setPushBusy(true);
-                    try {
-                      const res = await subscribeToBackgroundPush();
-                      setPushFeedback(res.message);
-                      const next = await getBackgroundPushStatus();
-                      setPushStatus(next);
-                      setNotifPerm(next.permission);
-                    } finally {
-                      setPushBusy(false);
-                    }
-                  }}
-                  className="jv-focus h-9 shrink-0 rounded-full border-0 px-3.5 text-[12.5px] font-semibold"
-                  style={{
-                    backgroundColor: 'var(--bg-subtle)',
-                    color: pushStatus?.subscribed ? '#2E8B57' : 'var(--text-primary)',
-                  }}
-                >
-                  {pushBusy ? 'Working…' : pushStatus?.subscribed ? 'Subscribed' : 'Enable'}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {mobileSubpage === 'voice' && (
-            <div className="space-y-4">
-              <div>
-                <div className="mb-3 px-1 text-[14.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
-                  Voice mode
-                </div>
-                <div className="no-scrollbar -mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-8 py-1">
-                  {CLAUDE_VOICE_MODES.map((mode, idx) => {
-                    const selected = selectedVoiceModeIndex === idx;
-                    return (
-                      <button
-                        key={mode.id}
-                        ref={(el) => {
-                          voiceCardRefs.current[idx] = el;
-                        }}
-                        type="button"
-                        onClick={() => handleSelectVoiceMode(idx)}
-                        className="relative flex h-[160px] w-[158px] shrink-0 snap-center flex-col items-center justify-center overflow-hidden rounded-[26px] border transition-transform active:scale-[0.98]"
-                        style={{
-                          backgroundColor: mobileCardBg,
-                          borderColor: selected ? 'rgba(217, 107, 67, 0.35)' : mobileBorder,
-                          boxShadow: selected ? '0 10px 26px rgba(194, 81, 31, 0.12)' : 'none',
-                        }}
-                      >
-                        <span
-                          className="relative z-10 text-[16px] font-medium"
-                          style={{ color: 'var(--text-primary)' }}
-                        >
-                          {mode.label}
-                        </span>
-                        {selected && (
-                          <div
-                            aria-hidden="true"
-                            className="pointer-events-none absolute inset-x-0 bottom-0 h-20"
-                            style={{
-                              background:
-                                'radial-gradient(ellipse at 50% 105%, rgba(222, 118, 82, 0.72) 0%, rgba(222, 118, 82, 0.25) 48%, rgba(222, 118, 82, 0) 80%)',
-                            }}
-                          />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="mt-3 flex items-center justify-center gap-1.5">
-                  {CLAUDE_VOICE_MODES.map((mode, idx) => (
-                    <button
-                      key={mode.id}
-                      type="button"
-                      aria-label={`Select ${mode.label} voice mode`}
-                      onClick={() => handleSelectVoiceMode(idx)}
-                      className="h-1.5 w-1.5 rounded-full border-0 p-0 transition-all"
-                      style={{
-                        backgroundColor:
-                          selectedVoiceModeIndex === idx ? 'var(--text-primary)' : 'var(--border-input)',
-                        transform: selectedVoiceModeIndex === idx ? 'scale(1.25)' : 'scale(1)',
-                      }}
-                    />
-                  ))}
-                </div>
-              </div>
-
-              <label
-                className="flex items-center justify-between gap-3 rounded-[20px] border px-4 py-3.5"
-                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
-              >
-                <div className="flex items-center gap-2.5">
-                  <span className="text-[15.5px] font-medium">Language</span>
-                  <span
-                    className="rounded-full px-2 py-0.5 text-[11.5px] font-medium"
-                    style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-muted)' }}
-                  >
-                    Beta
+                <div className="flex items-center justify-between text-[14.5px] font-medium">
+                  <span>Alert volume</span>
+                  <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                    {Math.round((draft.general.soundVolume ?? 0.85) * 100)}%
                   </span>
                 </div>
-                <select
-                  aria-label="Listening language"
-                  value={draft.voice.listeningLanguage}
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  aria-label="Alert volume"
+                  value={draft.general.soundVolume ?? 0.85}
                   onChange={(e) =>
                     setDraft({
                       ...draft,
-                      voice: { ...draft.voice, listeningLanguage: e.target.value },
+                      general: { ...draft.general, soundVolume: Number(e.target.value) },
                     })
                   }
-                  className="border-0 bg-transparent text-right text-[15px] font-medium outline-none"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  <option>Auto-detect</option>
-                  <option>English</option>
-                  <option>Urdu</option>
-                  <option>Roman Urdu</option>
-                </select>
-              </label>
-
-              <label
-                className="flex items-center justify-between gap-3 rounded-[20px] border px-4 py-3.5"
-                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
-              >
-                <span className="text-[15.5px] font-medium">Speed</span>
-                <select
-                  aria-label="Voice speed"
-                  value={String(draft.voice.speechSpeed)}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      voice: { ...draft.voice, speechSpeed: Number(e.target.value) },
-                    })
-                  }
-                  className="border-0 bg-transparent text-right text-[15px] font-medium outline-none"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  <option value="0.85">Slow (0.85×)</option>
-                  <option value="0.9">Mellow (0.9×)</option>
-                  <option value="0.95">Gentle (0.95×)</option>
-                  <option value="1">Normal</option>
-                  <option value="1.1">Crisp (1.1×)</option>
-                  <option value="1.25">Fast (1.25×)</option>
-                  <option value="1.45">Rapid (1.45×)</option>
-                </select>
-              </label>
-
-              <div
-                className="flex items-start justify-between gap-4 rounded-[20px] border px-4 py-4"
-                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="text-[15.5px] font-medium">Approve by voice</div>
-                  <p className="mt-1 mb-0 text-[13.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                    Say yes out loud to approve actions without tapping. You can also preview or mute auto-read anytime in Voice settings.
-                  </p>
-                </div>
-                <MobilePillSwitch
-                  checked={Boolean(draft.voice.approveByVoice)}
-                  label="Approve by voice"
-                  onChange={(v) =>
-                    setDraft({ ...draft, voice: { ...draft.voice, approveByVoice: v } })
-                  }
+                  className="w-full accent-[#C2511F]"
                 />
               </div>
 
               <div
-                className="flex items-start justify-between gap-4 rounded-[20px] border px-4 py-4"
+                className="space-y-2.5 rounded-[20px] border p-4"
                 style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
               >
-                <div className="min-w-0 flex-1">
-                  <div className="text-[15.5px] font-medium">Allow while this phone is locked</div>
-                  <p className="mt-1 mb-0 text-[13.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                    Keep live voice continuity active across your workspace sessions while multitasking.
-                  </p>
+                <div className="text-[15px] font-medium">Background web push</div>
+                <div className="text-[12.5px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+                  {pushFeedback
+                    ? pushFeedback
+                    : pushStatus?.subscribed
+                      ? 'Subscribed for lock-screen and closed-tab Web Push reminders.'
+                      : notifPerm === 'granted'
+                        ? pushStatus?.serverConfigured
+                          ? 'Browser alerts allowed. Enable push subscription for closed tabs.'
+                          : 'Service worker alerts active for open tabs & backgrounded windows.'
+                        : notifPerm === 'denied'
+                          ? 'Blocked in browser settings. In-app reminder banners still work.'
+                          : notifPerm === 'unsupported'
+                            ? 'This browser uses in-app reminder banners only.'
+                            : 'Allow background notifications with Done & +5m quick actions.'}
                 </div>
-                <MobilePillSwitch
-                  checked={Boolean(draft.voice.allowWhileLocked)}
-                  label="Allow while this phone is locked"
-                  onChange={(v) =>
-                    setDraft({ ...draft, voice: { ...draft.voice, allowWhileLocked: v } })
-                  }
-                />
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={pushBusy || notifPerm === 'unsupported'}
+                    onClick={async () => {
+                      setPushBusy(true);
+                      setPushFeedback(null);
+                      try {
+                        if (notifPerm === 'granted' && pushStatus?.subscribed) {
+                          const res = await sendTestBackgroundNotification();
+                          setPushFeedback(res.message);
+                        } else {
+                          const res = await subscribeToBackgroundPush();
+                          setPushFeedback(res.message);
+                          const next = await getBackgroundPushStatus();
+                          setPushStatus(next);
+                          setNotifPerm(next.permission);
+                        }
+                      } finally {
+                        setPushBusy(false);
+                      }
+                    }}
+                    className="jv-focus h-9 rounded-full border-0 px-4 text-[13px] font-semibold disabled:opacity-60"
+                    style={{
+                      backgroundColor: 'var(--bg-subtle)',
+                      color: pushStatus?.subscribed || notifPerm === 'granted' ? '#2E8B57' : 'var(--text-primary)',
+                    }}
+                  >
+                    {pushBusy
+                      ? 'Working…'
+                      : pushStatus?.subscribed
+                        ? 'Test push'
+                        : notifPerm === 'granted'
+                          ? pushStatus?.serverConfigured
+                            ? 'Enable push'
+                            : 'Alerts active'
+                          : notifPerm === 'denied'
+                            ? 'Blocked'
+                            : notifPerm === 'unsupported'
+                              ? 'In-app only'
+                              : 'Enable push'}
+                  </button>
+                  {notifPerm === 'granted' && !pushStatus?.subscribed && (
+                    <button
+                      type="button"
+                      disabled={pushBusy}
+                      onClick={async () => {
+                        setPushBusy(true);
+                        try {
+                          const res = await sendTestBackgroundNotification();
+                          setPushFeedback(res.message);
+                        } finally {
+                          setPushBusy(false);
+                        }
+                      }}
+                      className="jv-focus h-9 rounded-full border px-4 text-[13px] font-semibold disabled:opacity-60"
+                      style={{
+                        borderColor: mobileBorder,
+                        backgroundColor: 'transparent',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      Test alert
+                    </button>
+                  )}
+                </div>
               </div>
 
-              <div
-                className="flex items-start justify-between gap-4 rounded-[20px] border px-4 py-4"
-                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="text-[15.5px] font-medium">Auto-read replies</div>
-                  <p className="mt-1 mb-0 text-[13.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                    Automatically speak new chat responses aloud.
-                  </p>
+              <div className="space-y-2">
+                <div className="px-1 text-[13px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                  Custom notification sounds
                 </div>
-                <MobilePillSwitch
-                  checked={draft.voice.voiceOutputEnabled}
-                  label="Auto-read replies"
-                  onChange={(v) =>
-                    setDraft({ ...draft, voice: { ...draft.voice, voiceOutputEnabled: v } })
-                  }
-                />
+                {renderSoundRows()}
               </div>
             </div>
           )}
@@ -1023,6 +1254,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         onClick={() =>
                           setDraft({ ...draft, appearance: { ...draft.appearance, theme: opt.id } })
                         }
+                        aria-pressed={on}
                         className="jv-focus flex flex-col items-start rounded-xl border p-2 text-left"
                         style={{
                           borderColor: on ? 'var(--accent)' : mobileBorder,
@@ -1039,6 +1271,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   })}
                 </div>
               </div>
+
+              <label
+                className="flex items-center justify-between gap-3 rounded-[20px] border px-4 py-3.5"
+                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+              >
+                <span className="text-[15px] font-medium">Layout density</span>
+                <select
+                  aria-label="Density"
+                  value={draft.appearance.density}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      appearance: {
+                        ...draft.appearance,
+                        density: e.target.value as DensityMode,
+                      },
+                    })
+                  }
+                  className="border-0 bg-transparent text-right text-[15px] font-medium outline-none"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  <option value="compact">Compact</option>
+                  <option value="comfortable">Comfortable</option>
+                </select>
+              </label>
 
               <div
                 className="flex items-center justify-between gap-4 rounded-[20px] border px-4 py-4"
@@ -1066,7 +1323,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="min-w-0">
                   <div className="text-[15.5px] font-medium">Reduce motion</div>
                   <div className="mt-0.5 text-[13px]" style={{ color: 'var(--text-muted)' }}>
-                    Calm animations and minimal motion transitions.
+                    Calm orb animations, ripples, and page transitions.
                   </div>
                 </div>
                 <MobilePillSwitch
@@ -1091,15 +1348,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   {(
                     [
                       { id: 'both', label: 'Both' },
-                      { id: 'jarvis-only', label: jarvisLabel },
-                      { id: 'hania-only', label: haniaLabel },
+                      { id: 'jarvis-only', label: `Only ${jarvisLabel}` },
+                      { id: 'hania-only', label: `Only ${haniaLabel}` },
                     ] as Array<{ id: AssistantAccessMode; label: string }>
                   ).map((opt) => {
                     const on = draft.ai.assistantAccess === opt.id;
+                    const activeColor = opt.id === 'hania-only' ? 'var(--hania-accent)' : 'var(--accent)';
                     return (
                       <button
                         key={opt.id}
                         type="button"
+                        aria-pressed={on}
                         onClick={() =>
                           setDraft({
                             ...draft,
@@ -1115,9 +1374,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             },
                           })
                         }
-                        className="h-9 rounded-lg border-0 text-[13px] font-semibold"
+                        className="h-9 truncate rounded-lg border-0 px-2 text-[12.5px] font-semibold"
                         style={{
-                          backgroundColor: on ? 'var(--accent)' : 'transparent',
+                          backgroundColor: on ? activeColor : 'transparent',
                           color: on ? '#FFFFFF' : 'var(--text-secondary)',
                         }}
                       >
@@ -1129,12 +1388,85 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
 
               <div
-                className="divide-y rounded-[20px] border"
+                className="divide-y overflow-hidden rounded-[20px] border"
                 style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
               >
+                {isAssistantEnabled('jarvis', accessMode) && (
+                  <label className="flex items-center justify-between gap-3 px-4 py-3.5" style={{ borderColor: mobileBorder }}>
+                    <span className="shrink-0 text-[15px]" style={{ color: 'var(--text-muted)' }}>Primary name</span>
+                    <input
+                      aria-label="Primary assistant name"
+                      maxLength={24}
+                      placeholder="JARVIS"
+                      value={draft.ai.jarvisName}
+                      onChange={(e) =>
+                        setDraft({ ...draft, ai: { ...draft.ai, jarvisName: e.target.value } })
+                      }
+                      onBlur={(e) => {
+                        if (!e.target.value.trim()) {
+                          setDraft({ ...draft, ai: { ...draft.ai, jarvisName: 'JARVIS' } });
+                        }
+                      }}
+                      className="min-w-0 flex-1 border-0 bg-transparent text-right text-[15px] font-medium outline-none"
+                      style={{ color: 'var(--text-primary)' }}
+                    />
+                  </label>
+                )}
+                {isAssistantEnabled('hania', accessMode) && (
+                  <label className="flex items-center justify-between gap-3 px-4 py-3.5" style={{ borderColor: mobileBorder }}>
+                    <span className="shrink-0 text-[15px]" style={{ color: 'var(--text-muted)' }}>
+                      {bothAssistantsActive ? 'Secondary name' : 'Assistant name'}
+                    </span>
+                    <input
+                      aria-label="Secondary assistant name"
+                      maxLength={24}
+                      placeholder="HANIA"
+                      value={draft.ai.haniaName}
+                      onChange={(e) =>
+                        setDraft({ ...draft, ai: { ...draft.ai, haniaName: e.target.value } })
+                      }
+                      onBlur={(e) => {
+                        if (!e.target.value.trim()) {
+                          setDraft({ ...draft, ai: { ...draft.ai, haniaName: 'HANIA' } });
+                        }
+                      }}
+                      className="min-w-0 flex-1 border-0 bg-transparent text-right text-[15px] font-medium outline-none"
+                      style={{ color: 'var(--text-primary)' }}
+                    />
+                  </label>
+                )}
+                {bothAssistantsActive && (
+                  <div className="flex items-center justify-between gap-3 px-4 py-3" style={{ borderColor: mobileBorder }}>
+                    <span className="text-[15px]" style={{ color: 'var(--text-muted)' }}>Default assistant</span>
+                    <div className="inline-flex rounded-lg p-0.5" style={{ backgroundColor: 'var(--bg-subtle)' }}>
+                      {(['jarvis', 'hania'] as AssistantId[]).map((id) => {
+                        const on = draft.ai.defaultAssistant === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => setDraft({ ...draft, ai: { ...draft.ai, defaultAssistant: id } })}
+                            className="h-8 rounded-md border-0 px-3 text-[12.5px] font-semibold"
+                            style={{
+                              backgroundColor: on
+                                ? id === 'hania'
+                                  ? 'var(--hania-accent)'
+                                  : 'var(--accent)'
+                                : 'transparent',
+                              color: on ? '#FFFFFF' : 'var(--text-secondary)',
+                            }}
+                          >
+                            {id === 'jarvis' ? jarvisLabel : haniaLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 <label className="flex items-center justify-between gap-3 px-4 py-3.5" style={{ borderColor: mobileBorder }}>
                   <span className="text-[15px]" style={{ color: 'var(--text-muted)' }}>Response style</span>
                   <select
+                    aria-label="Response style"
                     value={draft.ai.responseStyle}
                     onChange={(e) =>
                       setDraft({
@@ -1145,7 +1477,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     className="border-0 bg-transparent text-right text-[15px] font-medium outline-none"
                     style={{ color: 'var(--text-primary)' }}
                   >
-                    <option value="direct">Direct</option>
+                    <option value="direct">Direct and practical</option>
                     <option value="detailed">Detailed</option>
                     <option value="friendly">Friendly</option>
                   </select>
@@ -1153,6 +1485,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <label className="flex items-center justify-between gap-3 px-4 py-3.5" style={{ borderColor: mobileBorder }}>
                   <span className="text-[15px]" style={{ color: 'var(--text-muted)' }}>Reply language</span>
                   <select
+                    aria-label="Reply language"
                     value={draft.ai.replyLanguage}
                     onChange={(e) =>
                       setDraft({
@@ -1170,81 +1503,464 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </select>
                 </label>
               </div>
-            </div>
-          )}
 
-          {mobileSubpage === 'capabilities' && (
-            <div className="space-y-3">
-              {[
-                {
-                  id: 'web',
-                  icon: Globe,
-                  title: 'Live web search',
-                  desc: 'Ground answers with real-time web search inside chats.',
-                  checked: draft.ai.webSearchEnabled,
-                  onChange: (v: boolean) => setDraft({ ...draft, ai: { ...draft.ai, webSearchEnabled: v } }),
-                },
-                {
-                  id: 'code',
-                  icon: Briefcase,
-                  title: 'Code formatting & IDE steps',
-                  desc: 'Display agent notes and structured syntax-highlighted code.',
-                  checked: draft.ai.codeRunnerEnabled,
-                  onChange: (v: boolean) =>
-                    setDraft({
-                      ...draft,
-                      ai: { ...draft.ai, codeRunnerEnabled: v, showAgentActivity: v },
-                    }),
-                },
-                {
-                  id: 'confirm',
-                  icon: Shield,
-                  title: 'Confirm destructive actions',
-                  desc: 'Prompt before deleting chats, memories, or projects.',
-                  checked: draft.ai.askBeforeRiskyActions,
-                  onChange: (v: boolean) =>
-                    setDraft({ ...draft, ai: { ...draft.ai, askBeforeRiskyActions: v } }),
-                },
-              ].map((cap) => {
-                const Icon = cap.icon;
-                return (
-                  <div
-                    key={cap.id}
-                    className="flex items-start justify-between gap-3.5 rounded-[20px] border px-4 py-4"
-                    style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
-                  >
-                    <div className="flex min-w-0 flex-1 items-start gap-3">
-                      <span className="mt-0.5 shrink-0"><Icon size={19} /></span>
-                      <div>
-                        <div className="text-[15.5px] font-medium">{cap.title}</div>
-                        <div className="mt-1 text-[13px]" style={{ color: 'var(--text-muted)' }}>{cap.desc}</div>
-                      </div>
-                    </div>
-                    <MobilePillSwitch checked={cap.checked} label={cap.title} onChange={cap.onChange} />
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {mobileSubpage === 'privacy' && (
-            <div className="space-y-4">
               <div
-                className="flex items-center justify-between gap-4 rounded-[20px] border px-4 py-4"
+                className="divide-y overflow-hidden rounded-[20px] border"
                 style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
               >
-                <div className="min-w-0">
-                  <div className="text-[15.5px] font-medium">Remember across chats</div>
-                  <div className="mt-0.5 text-[13px]" style={{ color: 'var(--text-muted)' }}>
-                    {memories.length} saved memories
+                {[
+                  {
+                    id: 'web',
+                    title: 'Live web search',
+                    desc: 'Ground answers with real-time web results.',
+                    checked: draft.ai.webSearchEnabled,
+                    onChange: (v: boolean) =>
+                      setDraft({ ...draft, ai: { ...draft.ai, webSearchEnabled: v } }),
+                  },
+                  {
+                    id: 'code',
+                    title: 'Code formatting',
+                    desc: 'Structured syntax-highlighted code blocks in replies.',
+                    checked: draft.ai.codeRunnerEnabled,
+                    onChange: (v: boolean) =>
+                      setDraft({ ...draft, ai: { ...draft.ai, codeRunnerEnabled: v } }),
+                  },
+                  {
+                    id: 'steps',
+                    title: 'Show IDE agent steps',
+                    desc: 'Display step-by-step context notes during coding requests.',
+                    checked: draft.ai.showAgentActivity,
+                    onChange: (v: boolean) =>
+                      setDraft({ ...draft, ai: { ...draft.ai, showAgentActivity: v } }),
+                  },
+                  {
+                    id: 'confirm',
+                    title: 'Confirm destructive actions',
+                    desc: 'Ask before clearing chats, memory, or deleting projects.',
+                    checked: draft.ai.askBeforeRiskyActions,
+                    onChange: (v: boolean) =>
+                      setDraft({ ...draft, ai: { ...draft.ai, askBeforeRiskyActions: v } }),
+                  },
+                ].map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-start justify-between gap-3.5 px-4 py-3.5"
+                    style={{ borderColor: mobileBorder }}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[15px] font-medium">{item.title}</div>
+                      <div className="mt-0.5 text-[12.5px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+                        {item.desc}
+                      </div>
+                    </div>
+                    <MobilePillSwitch checked={item.checked} label={item.title} onChange={item.onChange} />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {mobileSubpage === 'voice' && (
+            <div className="space-y-4">
+              {isAssistantEnabled('jarvis', accessMode) && (
+                <div
+                  className="space-y-2.5 rounded-[20px] border p-4"
+                  style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+                >
+                  <div>
+                    <div className="text-[15px] font-semibold">{jarvisLabel} voice</div>
+                    <div className="text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
+                      Voice profile for {jarvisLabel} replies and live calls.
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <select
+                      aria-label={`${jarvisLabel} voice`}
+                      value={draft.voice.jarvisVoice}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          voice: { ...draft.voice, jarvisVoice: e.target.value },
+                        })
+                      }
+                      className="jv-focus h-10 min-w-0 flex-1 rounded-xl border px-3 text-[14px] font-medium outline-none"
+                      style={inputStyle}
+                    >
+                      {MALE_VOICES.map((v) => (
+                        <option key={v} value={v}>{v}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={testingVoice !== null}
+                      onClick={() => void testVoiceSample('jarvis')}
+                      className="jv-focus flex h-10 shrink-0 items-center gap-1.5 rounded-xl border px-3.5 text-[13px] font-semibold disabled:opacity-60"
+                      style={inputStyle}
+                    >
+                      <Volume2 size={15} /> {testingVoice === 'jarvis' ? 'Playing' : 'Preview'}
+                    </button>
                   </div>
                 </div>
-                <MobilePillSwitch
-                  checked={draft.ai.memoryEnabled}
-                  label="Remember across chats"
-                  onChange={(v) => setDraft({ ...draft, ai: { ...draft.ai, memoryEnabled: v } })}
-                />
+              )}
+
+              {isAssistantEnabled('hania', accessMode) && (
+                <div
+                  className="space-y-2.5 rounded-[20px] border p-4"
+                  style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+                >
+                  <div>
+                    <div className="text-[15px] font-semibold">{haniaLabel} voice</div>
+                    <div className="text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
+                      Warm voice profile for {haniaLabel}.
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <select
+                      aria-label={`${haniaLabel} voice`}
+                      value={draft.voice.haniaVoice}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          voice: { ...draft.voice, haniaVoice: e.target.value },
+                        })
+                      }
+                      className="jv-focus h-10 min-w-0 flex-1 rounded-xl border px-3 text-[14px] font-medium outline-none"
+                      style={inputStyle}
+                    >
+                      {FEMALE_VOICES.map((v) => (
+                        <option key={v} value={v}>{v}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={testingVoice !== null}
+                      onClick={() => void testVoiceSample('hania')}
+                      className="jv-focus flex h-10 shrink-0 items-center gap-1.5 rounded-xl border px-3.5 text-[13px] font-semibold disabled:opacity-60"
+                      style={inputStyle}
+                    >
+                      <Volume2 size={15} /> {testingVoice === 'hania' ? 'Playing' : 'Preview'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div
+                className="space-y-4 rounded-[20px] border p-4"
+                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[14.5px] font-medium">
+                    <span>Speech speed</span>
+                    <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                      {draft.voice.speechSpeed.toFixed(2)}×
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.75}
+                    max={1.5}
+                    step={0.05}
+                    aria-label="Speech speed"
+                    value={draft.voice.speechSpeed}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        voice: { ...draft.voice, speechSpeed: Number(e.target.value) },
+                      })
+                    }
+                    className="w-full accent-[#C2511F]"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[14.5px] font-medium">
+                    <span>Voice volume</span>
+                    <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                      {Math.round(draft.voice.volume * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    aria-label="Voice volume"
+                    value={draft.voice.volume}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        voice: { ...draft.voice, volume: Number(e.target.value) },
+                      })
+                    }
+                    className="w-full accent-[#C2511F]"
+                  />
+                </div>
               </div>
+
+              <div
+                className="divide-y overflow-hidden rounded-[20px] border"
+                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+              >
+                <div
+                  className="flex items-start justify-between gap-4 px-4 py-4"
+                  style={{ borderColor: mobileBorder }}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[15.5px] font-medium">Auto-read replies</div>
+                    <p className="mt-0.5 mb-0 text-[13px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+                      Automatically speak new chat replies aloud.
+                    </p>
+                  </div>
+                  <MobilePillSwitch
+                    checked={draft.voice.voiceOutputEnabled}
+                    label="Auto-read replies"
+                    onChange={(v) =>
+                      setDraft({ ...draft, voice: { ...draft.voice, voiceOutputEnabled: v } })
+                    }
+                  />
+                </div>
+                <label className="flex items-center justify-between gap-3 px-4 py-3.5" style={{ borderColor: mobileBorder }}>
+                  <span className="text-[15px] font-medium">Listening language</span>
+                  <select
+                    aria-label="Listening language"
+                    value={draft.voice.listeningLanguage}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        voice: { ...draft.voice, listeningLanguage: e.target.value },
+                      })
+                    }
+                    className="border-0 bg-transparent text-right text-[15px] font-medium outline-none"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    <option>Auto-detect</option>
+                    <option>English</option>
+                    <option>Urdu</option>
+                    <option>Roman Urdu</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+          )}
+
+          {mobileSubpage === 'memory' && (
+            <div className="space-y-4">
+              <div
+                className="divide-y overflow-hidden rounded-[20px] border"
+                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+              >
+                <div className="flex items-center justify-between gap-3 px-4 py-3.5" style={{ borderColor: mobileBorder }}>
+                  <div className="min-w-0">
+                    <div className="text-[15px] font-medium">Remember across chats</div>
+                    <div className="text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
+                      {memories.length} saved memories
+                    </div>
+                  </div>
+                  <MobilePillSwitch
+                    checked={draft.ai.memoryEnabled}
+                    label="Remember across chats"
+                    onChange={(v) => setDraft({ ...draft, ai: { ...draft.ai, memoryEnabled: v } })}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-3 px-4 py-3.5" style={{ borderColor: mobileBorder }}>
+                  <div className="min-w-0">
+                    <div className="text-[15px] font-medium">Use memory in replies</div>
+                    <div className="text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
+                      Include scoped memory in every conversation.
+                    </div>
+                  </div>
+                  <MobilePillSwitch
+                    checked={draft.ai.useMemoryInReplies}
+                    label="Use memory in replies"
+                    onChange={(v) =>
+                      setDraft({ ...draft, ai: { ...draft.ai, useMemoryInReplies: v } })
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between px-1">
+                <span className="text-[13.5px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                  Saved facts &amp; notes
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowAddMemForm((v) => !v)}
+                  className="jv-focus inline-flex h-8 items-center gap-1 rounded-full border px-3 text-[12.5px] font-semibold"
+                  style={{
+                    backgroundColor: mobileCardBg,
+                    borderColor: mobileBorder,
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  {showAddMemForm ? <X size={13} /> : <Plus size={13} />}
+                  <span>{showAddMemForm ? 'Close' : 'Add'}</span>
+                </button>
+              </div>
+
+              {showAddMemForm && (
+                <form
+                  className="space-y-2.5 rounded-[20px] border p-4"
+                  style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const clean = newMemText.trim();
+                    if (!clean) return;
+                    if (!isSafeDurableMemory(clean)) {
+                      setMemCommandStatus({
+                        ok: false,
+                        message: 'Sensitive data (passwords, CNIC, cards, bank details) cannot be saved.',
+                      });
+                      return;
+                    }
+                    onAddMemory(clean, newMemCat, {
+                      title: newMemTitle.trim() || undefined,
+                      scope: newMemScope,
+                      ownerPersona: newMemScope === 'personal' ? newMemPersona : undefined,
+                      section: newMemSection,
+                    });
+                    setNewMemTitle('');
+                    setNewMemText('');
+                    setShowAddMemForm(false);
+                    setMemCommandStatus({ ok: true, message: 'Memory saved.' });
+                  }}
+                >
+                  <input
+                    aria-label="Memory title"
+                    maxLength={60}
+                    value={newMemTitle}
+                    onChange={(e) => setNewMemTitle(e.target.value)}
+                    placeholder="Title (e.g. Profile, React App)"
+                    className="jv-focus h-10 w-full rounded-xl border px-3 text-[13.5px] outline-none"
+                    style={inputStyle}
+                  />
+                  <select
+                    aria-label="Memory scope"
+                    value={newMemScope === 'personal' ? `personal:${newMemPersona}` : 'shared'}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (v === 'shared') setNewMemScope('shared');
+                      else if (v === 'personal:jarvis') {
+                        setNewMemScope('personal');
+                        setNewMemPersona('jarvis');
+                      } else {
+                        setNewMemScope('personal');
+                        setNewMemPersona('hania');
+                      }
+                    }}
+                    className="jv-focus h-10 w-full rounded-xl border px-3 text-[13.5px] outline-none"
+                    style={inputStyle}
+                  >
+                    <option value="shared">Shared ({jarvisLabel} &amp; {haniaLabel})</option>
+                    <option value="personal:jarvis">{jarvisLabel} personal</option>
+                    <option value="personal:hania">{haniaLabel} personal</option>
+                  </select>
+                  <input
+                    aria-label="New memory"
+                    maxLength={320}
+                    value={newMemText}
+                    onChange={(e) => setNewMemText(e.target.value)}
+                    placeholder="What should be remembered across chats?"
+                    className="jv-focus h-10 w-full rounded-xl border px-3 text-[13.5px] outline-none"
+                    style={inputStyle}
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      aria-label="Memory section"
+                      value={newMemSection}
+                      onChange={(e) => setNewMemSection(e.target.value as MemorySection)}
+                      className="jv-focus h-9 rounded-xl border px-2.5 text-[13px] outline-none"
+                      style={inputStyle}
+                    >
+                      <option value="you">You</option>
+                      <option value="area">Areas</option>
+                    </select>
+                    <select
+                      aria-label="Memory category"
+                      value={newMemCat}
+                      onChange={(e) => setNewMemCat(e.target.value as MemoryItem['category'])}
+                      className="jv-focus h-9 rounded-xl border px-2.5 text-[13px] outline-none"
+                      style={inputStyle}
+                    >
+                      <option value="fact">Fact</option>
+                      <option value="preference">Preference</option>
+                      <option value="project">Project</option>
+                      <option value="workflow">Workflow</option>
+                    </select>
+                  </div>
+                  <button
+                    type="submit"
+                    className="jv-focus h-10 w-full rounded-xl border-0 text-[13.5px] font-semibold text-white"
+                    style={{ backgroundColor: 'var(--accent)' }}
+                  >
+                    Save memory
+                  </button>
+                </form>
+              )}
+
+              {onRunMemoryCommand && (
+                <div className="space-y-1.5">
+                  {memCommandStatus && (
+                    <div
+                      className="px-2 text-[12.5px] font-medium"
+                      style={{
+                        color: memCommandStatus.ok ? 'var(--status-ok-text)' : 'var(--status-danger)',
+                      }}
+                    >
+                      {memCommandStatus.message}
+                    </div>
+                  )}
+                  <form
+                    onSubmit={handleSubmitMemoryCommand}
+                    className="flex h-12 items-center gap-2 rounded-full border pr-1.5 pl-4"
+                    style={{
+                      backgroundColor: mobileCardBg,
+                      borderColor: mobileBorder,
+                    }}
+                  >
+                    <input
+                      aria-label="Tell assistant what to change in memory"
+                      value={memCommand}
+                      onChange={(e) => setMemCommand(e.target.value)}
+                      disabled={memCommandBusy}
+                      placeholder={`Tell ${bothAssistantsActive ? jarvisLabel : activeOnlyLabel} what to change`}
+                      className="min-w-0 flex-1 border-0 bg-transparent text-[13.5px] outline-none"
+                      style={{ color: 'var(--text-primary)' }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={!memCommand.trim() || memCommandBusy}
+                      aria-label="Apply memory change"
+                      className="jv-focus flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-0 disabled:opacity-45"
+                      style={{
+                        backgroundColor: memCommand.trim() ? 'var(--text-primary)' : 'var(--bg-active)',
+                        color: memCommand.trim() ? 'var(--bg-editor)' : 'var(--text-muted)',
+                      }}
+                    >
+                      {memCommandBusy ? (
+                        <Loader2 size={14} className="animate-spin" />
+                      ) : (
+                        <ArrowUp size={15} strokeWidth={2.2} />
+                      )}
+                    </button>
+                  </form>
+                </div>
+              )}
+
+              {sharedYouMemories.length > 0 && renderMobileMemorySection('You', sharedYouMemories)}
+              {sharedAreaMemories.length > 0 && renderMobileMemorySection('Areas', sharedAreaMemories)}
+              {jarvisPersonalMemories.length > 0 &&
+                renderMobileMemorySection(`${jarvisLabel} personal`, jarvisPersonalMemories)}
+              {haniaPersonalMemories.length > 0 &&
+                renderMobileMemorySection(`${haniaLabel} personal`, haniaPersonalMemories)}
+
+              {normalizedMemories.length === 0 && (
+                <div
+                  className="rounded-[20px] border px-4 py-8 text-center text-[13.5px]"
+                  style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder, color: 'var(--text-faint)' }}
+                >
+                  Nothing saved yet. Add a note above or mention facts in chat.
+                </div>
+              )}
 
               <div
                 className="divide-y overflow-hidden rounded-[20px] border"
@@ -1252,21 +1968,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               >
                 <button
                   type="button"
-                  onClick={onExportAllData}
-                  className="jv-hover flex w-full items-center justify-between border-0 bg-transparent px-4 py-3.5 text-left text-[15px] font-medium"
-                  style={{ borderColor: mobileBorder, color: 'var(--text-primary)' }}
-                >
-                  <span>Export workspace backup (JSON)</span>
-                  <Download size={17} />
-                </button>
-                <button
-                  type="button"
                   onClick={() => setConfirmKind('history')}
                   className="jv-hover flex w-full items-center justify-between border-0 bg-transparent px-4 py-3.5 text-left text-[15px] font-medium"
                   style={{ borderColor: mobileBorder, color: 'var(--text-primary)' }}
                 >
                   <span>Clear all conversation history</span>
-                  <Trash2 size={17} />
+                  <Trash2 size={16} />
                 </button>
                 <button
                   type="button"
@@ -1275,21 +1982,93 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   style={{ color: 'var(--status-danger)' }}
                 >
                   <span>Clear all saved memories</span>
-                  <Trash2 size={17} />
+                  <Trash2 size={16} />
                 </button>
               </div>
             </div>
           )}
 
-          {(mobileSubpage === 'billing' || mobileSubpage === 'about') && (
+          {mobileSubpage === 'shortcuts' && (
+            <div className="space-y-4">
+              <div>
+                <div className="mb-2 px-1 text-[13px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                  Mobile gestures
+                </div>
+                <div
+                  className="divide-y overflow-hidden rounded-[20px] border"
+                  style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+                >
+                  {[
+                    ['Open sidebar drawer', 'Swipe from left edge'],
+                    ['Open right tasks/panel', 'Swipe from right edge'],
+                    ['Start a new chat', 'Pull up at bottom of chat'],
+                    ['Chat options sheet', 'Long-press any chat row'],
+                    ['Skills & actions menu', 'Type / in message box'],
+                  ].map(([label, hint]) => (
+                    <div
+                      key={label}
+                      className="flex items-center justify-between gap-3 px-4 py-3.5"
+                      style={{ borderColor: mobileBorder }}
+                    >
+                      <span className="text-[14px] font-medium">{label}</span>
+                      <span className="text-right text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
+                        {hint}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-2 px-1 text-[13px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                  Keyboard shortcuts
+                </div>
+                <div
+                  className="divide-y overflow-hidden rounded-[20px] border"
+                  style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+                >
+                  {[
+                    ['Toggle sidebar', 'Ctrl + B'],
+                    ['Toggle right panel', 'Ctrl + Alt + B'],
+                    ['Command search', 'Ctrl + K'],
+                    ['New conversation', 'Ctrl + N'],
+                    ['Save active file in IDE', 'Ctrl + S'],
+                    ['Send message', 'Enter'],
+                    ['New line in composer', 'Shift + Enter'],
+                    ['Close Settings', 'Esc'],
+                  ].map(([label, keys]) => (
+                    <div
+                      key={label}
+                      className="flex items-center justify-between gap-3 px-4 py-3"
+                      style={{ borderColor: mobileBorder }}
+                    >
+                      <span className="text-[14px] font-medium">{label}</span>
+                      <kbd
+                        className="rounded-md border px-2 py-0.5 font-mono text-[11.5px] font-semibold"
+                        style={{
+                          backgroundColor: 'var(--bg-subtle)',
+                          borderColor: mobileBorder,
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        {keys}
+                      </kbd>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {mobileSubpage === 'about' && (
             <div className="space-y-4">
               <div
                 className="rounded-[20px] border p-5"
                 style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
               >
-                <div className="text-[17px] font-semibold">Workspace Studio</div>
+                <div className="text-[17px] font-semibold">{assistantSummaryNames}</div>
                 <p className="mt-1 mb-4 text-[13.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                  Dual-AI continuity across {jarvisLabel} &amp; {haniaLabel}, cloud memory sync, Live Voice, and Projects IDE.
+                  Dual-AI continuity across chats, shared and personal memory, Live Voice, and Projects IDE — synced with Firebase Firestore.
                 </p>
                 <button
                   type="button"
@@ -1303,6 +2082,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <Sparkles size={15} /> Open brand kit
                 </button>
               </div>
+
+              <div
+                className="divide-y overflow-hidden rounded-[20px] border"
+                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+              >
+                <button
+                  type="button"
+                  onClick={onExportAllData}
+                  className="jv-hover flex w-full items-center justify-between border-0 bg-transparent px-4 py-3.5 text-left text-[15px] font-medium"
+                  style={{ borderColor: mobileBorder, color: 'var(--text-primary)' }}
+                >
+                  <span>Export backup (JSON)</span>
+                  <Download size={17} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="jv-hover flex w-full items-center justify-between border-0 bg-transparent px-4 py-3.5 text-left text-[15px] font-medium"
+                  style={{ borderColor: mobileBorder, color: 'var(--text-primary)' }}
+                >
+                  <span>Restore backup (Import JSON)</span>
+                  <Upload size={17} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmKind('reset')}
+                  className="jv-hover flex w-full items-center justify-between border-0 bg-transparent px-4 py-3.5 text-left text-[15px] font-medium"
+                  style={{ color: 'var(--status-danger)' }}
+                >
+                  <span>Reset all workspace data</span>
+                  <Trash2 size={17} />
+                </button>
+              </div>
+
+              {importStatus && (
+                <div className="px-2 text-[13px] font-semibold" style={{ color: 'var(--accent-strong)' }}>
+                  {importStatus}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1310,163 +2128,220 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     );
   };
 
-  const renderMobileMainMenu = () => (
-    <div
-      className="flex h-full w-full flex-col overflow-hidden md:hidden"
-      style={{ backgroundColor: mobileSurfaceBg, color: 'var(--text-primary)' }}
-    >
-      {/* Mobile Root Header */}
-      <div className="flex shrink-0 items-center justify-between px-4 pt-[calc(12px+env(safe-area-inset-top))] pb-2">
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close settings"
-          className="jv-press jv-focus flex h-10 w-10 items-center justify-center rounded-full border-0"
-          style={{
-            backgroundColor: mobileCardBg,
-            color: 'var(--text-primary)',
-            boxShadow: '0 1px 4px rgba(0,0,0,0.06)',
-          }}
-        >
-          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <line x1="4.5" y1="7.5" x2="15.5" y2="7.5" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" />
-            <line x1="4.5" y1="12.5" x2="11" y2="12.5" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" />
-          </svg>
-        </button>
+  const renderMobileMainMenu = () => {
+    const mobileRows: Array<{
+      id: MobileSettingsSubpage;
+      label: string;
+      icon: React.ComponentType<{ size?: number; strokeWidth?: number }>;
+    }> = filteredCategories.map((cat) => ({
+      id: cat.id,
+      label:
+        cat.id === 'general'
+          ? 'General & Sounds'
+          : cat.label,
+      icon:
+        cat.id === 'appearance'
+          ? Palette
+          : cat.id === 'general'
+            ? Bell
+            : TAB_ICONS[cat.id],
+    }));
 
-        <button
-          type="button"
-          onClick={() => setMobileSubpage('about')}
-          aria-label="About and brand kit"
-          className="jv-press jv-focus flex h-10 w-10 items-center justify-center rounded-full border-0"
-          style={{
-            backgroundColor: mobileCardBg,
-            color: 'var(--text-primary)',
-            boxShadow: '0 1px 4px rgba(0,0,0,0.06)',
-          }}
-        >
-          <Info size={18} strokeWidth={1.85} />
-        </button>
-      </div>
-
-      {/* Scrollable Claude-Style Grouped Cards */}
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pt-1 pb-[calc(28px+env(safe-area-inset-bottom))]">
-        <h1 className="m-0 px-1 text-[30px] font-bold tracking-[-0.025em]">Settings</h1>
-
-        {/* Profile Summary Card */}
-        <button
-          type="button"
-          onClick={() => setMobileSubpage('account')}
-          className="jv-hover jv-focus flex w-full items-center gap-3.5 rounded-[20px] border px-4 py-3.5 text-left"
-          style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
-        >
-          <SageEmblemIcon size={44} />
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-[16px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-              {mobileDisplayName}
-            </div>
-            <div className="mt-0.5 truncate text-[13.5px]" style={{ color: 'var(--text-muted)' }}>
-              {userAccount?.email || 'Local profile'} · {userAccount?.providerLabel || 'Synced'}
-            </div>
-          </div>
-          <ChevronRight size={17} style={{ color: 'var(--text-faint)' }} />
-        </button>
-
-        {/* Workspace Feature Card */}
-        <div
-          className="rounded-[20px] border p-4"
-          style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
-        >
-          <div className="text-[16px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-            Personalize {assistantSummaryNames}?
-          </div>
-          <p className="mt-1 mb-3.5 text-[14px] leading-snug" style={{ color: 'var(--text-muted)' }}>
-            Tune voice modes, winter snowfall, and shared memory across chats.
-          </p>
+    return (
+      <div
+        className="flex h-full w-full flex-col overflow-hidden md:hidden"
+        style={{ backgroundColor: mobileSurfaceBg, color: 'var(--text-primary)' }}
+      >
+        {/* Mobile Root Header */}
+        <div className="flex shrink-0 items-center justify-between px-4 pt-[calc(12px+env(safe-area-inset-top))] pb-2">
           <button
             type="button"
-            onClick={() => setMobileSubpage('assistant')}
-            className="jv-press jv-focus inline-flex h-10 items-center rounded-full border-0 px-5 text-[14px] font-semibold"
-            style={{ backgroundColor: 'var(--text-primary)', color: 'var(--bg-editor)' }}
-          >
-            Configure AI
-          </button>
-        </div>
-
-        {/* Group 1: Account & Billing */}
-        <div
-          className="divide-y overflow-hidden rounded-[20px] border"
-          style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
-        >
-          {[
-            { id: 'account' as MobileSettingsSubpage, label: 'Account', icon: User },
-            { id: 'billing' as MobileSettingsSubpage, label: 'Workspace Plan', icon: CreditCard },
-          ].map((row) => {
-            const Icon = row.icon;
-            return (
-              <button
-                key={row.id}
-                type="button"
-                onClick={() => setMobileSubpage(row.id)}
-                className="jv-hover jv-focus flex w-full items-center gap-3.5 border-0 bg-transparent px-4 py-3.5 text-left text-[15.5px] font-medium"
-                style={{ borderColor: mobileBorder, color: 'var(--text-primary)' }}
-              >
-                <Icon size={19} strokeWidth={1.75} />
-                <span className="flex-1">{row.label}</span>
-                <ChevronRight size={16} style={{ color: 'var(--text-faint)' }} />
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Group 2: Appearance, AI, Capabilities, Notifications, Privacy, Voice */}
-        <div
-          className="divide-y overflow-hidden rounded-[20px] border"
-          style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
-        >
-          {[
-            { id: 'appearance' as MobileSettingsSubpage, label: 'Appearance', icon: Palette },
-            { id: 'assistant' as MobileSettingsSubpage, label: `Your ${jarvisLabel} & ${haniaLabel}`, icon: Sparkles },
-            { id: 'capabilities' as MobileSettingsSubpage, label: 'Capabilities', icon: Briefcase },
-            { id: 'notifications' as MobileSettingsSubpage, label: 'Notifications', icon: Bell },
-            { id: 'privacy' as MobileSettingsSubpage, label: 'Privacy & Memory', icon: Shield },
-            { id: 'voice' as MobileSettingsSubpage, label: 'Voice and dictation', icon: Mic },
-          ].map((row) => {
-            const Icon = row.icon;
-            return (
-              <button
-                key={row.id}
-                type="button"
-                onClick={() => setMobileSubpage(row.id)}
-                className="jv-hover jv-focus flex w-full items-center gap-3.5 border-0 bg-transparent px-4 py-3.5 text-left text-[15.5px] font-medium"
-                style={{ borderColor: mobileBorder, color: 'var(--text-primary)' }}
-              >
-                <Icon size={19} strokeWidth={1.75} />
-                <span className="flex-1">{row.label}</span>
-                <ChevronRight size={16} style={{ color: 'var(--text-faint)' }} />
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Sign Out Card */}
-        {onSignOut && (
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              void onSignOut();
+            onClick={onClose}
+            aria-label="Close settings"
+            className="jv-press jv-focus flex h-10 w-10 items-center justify-center rounded-full border-0"
+            style={{
+              backgroundColor: mobileCardBg,
+              color: 'var(--text-primary)',
+              boxShadow: '0 1px 4px rgba(0,0,0,0.06)',
             }}
-            className="jv-hover jv-focus flex w-full items-center gap-3.5 rounded-[20px] border px-4 py-3.5 text-left text-[15.5px] font-medium"
-            style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder, color: 'var(--text-primary)' }}
           >
-            <LogOut size={19} strokeWidth={1.75} />
-            <span>Sign out</span>
+            <X size={19} strokeWidth={1.9} />
           </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileSubpage('about')}
+            aria-label="Data and brand kit"
+            className="jv-press jv-focus flex h-10 w-10 items-center justify-center rounded-full border-0"
+            style={{
+              backgroundColor: mobileCardBg,
+              color: 'var(--text-primary)',
+              boxShadow: '0 1px 4px rgba(0,0,0,0.06)',
+            }}
+          >
+            <Info size={18} strokeWidth={1.85} />
+          </button>
+        </div>
+
+        {/* Scrollable Real Mobile Settings Menu */}
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pt-1 pb-[calc(28px+env(safe-area-inset-bottom))]">
+          <h1 className="m-0 px-1 text-[30px] font-bold tracking-[-0.025em]">Settings</h1>
+
+          {/* Mobile Search Bar */}
+          <label
+            className="flex h-10 items-center gap-2 rounded-2xl border px-3.5"
+            style={{
+              backgroundColor: mobileCardBg,
+              borderColor: mobileBorder,
+              color: 'var(--text-faint)',
+            }}
+          >
+            <Search size={15} />
+            <input
+              aria-label="Search settings"
+              placeholder="Search settings"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              className="min-w-0 flex-1 border-0 bg-transparent text-[14.5px] outline-none"
+              style={{ color: 'var(--text-primary)' }}
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="Clear search"
+                className="border-0 bg-transparent p-0"
+                style={{ color: 'var(--text-faint)' }}
+              >
+                <X size={14} />
+              </button>
+            )}
+          </label>
+
+          {/* Profile Summary Card */}
+          <button
+            type="button"
+            onClick={() => setMobileSubpage('account')}
+            className="jv-hover jv-focus flex w-full items-center gap-3.5 rounded-[20px] border px-4 py-3.5 text-left"
+            style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+          >
+            <UserAvatar photoURL={userAccount?.photoURL} name={mobileDisplayName} size={46} />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[16px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                {mobileDisplayName}
+              </div>
+              <div className="mt-0.5 truncate text-[13px]" style={{ color: 'var(--text-muted)' }}>
+                {userAccount?.email || 'Cloud workspace'} · {userAccount?.providerLabel || 'Synced'}
+              </div>
+            </div>
+            <ChevronRight size={17} style={{ color: 'var(--text-faint)' }} />
+          </button>
+
+          {/* Account Row */}
+          {!query.trim() && (
+            <div
+              className="overflow-hidden rounded-[20px] border"
+              style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+            >
+              <button
+                type="button"
+                onClick={() => setMobileSubpage('account')}
+                className="jv-hover jv-focus flex w-full items-center gap-3.5 border-0 bg-transparent px-4 py-3.5 text-left text-[15.5px] font-medium"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                <User size={19} strokeWidth={1.75} />
+                <span className="flex-1">Account &amp; Photo</span>
+                <ChevronRight size={16} style={{ color: 'var(--text-faint)' }} />
+              </button>
+            </div>
+          )}
+
+          {/* All Real Workspace Categories (100% Desktop Parity) */}
+          <div
+            className="divide-y overflow-hidden rounded-[20px] border"
+            style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+          >
+            {mobileRows.map((row) => {
+              const Icon = row.icon;
+              return (
+                <button
+                  key={row.id}
+                  type="button"
+                  onClick={() => setMobileSubpage(row.id)}
+                  className="jv-hover jv-focus flex w-full items-center gap-3.5 border-0 bg-transparent px-4 py-3.5 text-left text-[15.5px] font-medium"
+                  style={{ borderColor: mobileBorder, color: 'var(--text-primary)' }}
+                >
+                  <Icon size={19} strokeWidth={1.75} />
+                  <span className="flex-1">{row.label}</span>
+                  <ChevronRight size={16} style={{ color: 'var(--text-faint)' }} />
+                </button>
+              );
+            })}
+            {mobileRows.length === 0 && (
+              <div className="px-4 py-6 text-center text-[13.5px]" style={{ color: 'var(--text-muted)' }}>
+                No matching settings found.
+              </div>
+            )}
+          </div>
+
+          {/* Sign Out Card */}
+          {onSignOut && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                void onSignOut();
+              }}
+              className="jv-hover jv-focus flex w-full items-center gap-3.5 rounded-[20px] border px-4 py-3.5 text-left text-[15.5px] font-medium"
+              style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder, color: 'var(--text-primary)' }}
+            >
+              <LogOut size={19} strokeWidth={1.75} />
+              <span>Sign out</span>
+            </button>
+          )}
+        </div>
+
+        {/* Sticky Unsaved Changes Bar on Mobile Root */}
+        {(dirtyCount > 0 || savedNotice) && (
+          <div
+            className="flex shrink-0 items-center justify-between gap-3 border-t px-4 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
+            style={{ backgroundColor: 'var(--bg-sidebar)', borderColor: 'var(--border-main)' }}
+          >
+            {dirtyCount > 0 ? (
+              <>
+                <span className="text-[13px] font-semibold tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                  {dirtyCount === 1 ? '1 unsaved change' : `${dirtyCount} unsaved changes`}
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={handleDiscard}
+                    className="jv-focus h-9 rounded-full border px-3.5 text-[13px] font-semibold"
+                    style={inputStyle}
+                  >
+                    Discard
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSave}
+                    className="jv-focus h-9 rounded-full border-0 px-4 text-[13px] font-semibold text-white"
+                    style={{ backgroundColor: 'var(--accent)' }}
+                  >
+                    Save
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="flex items-center gap-2 text-[13px] font-semibold" style={{ color: 'var(--status-ok-text)' }}>
+                <Check size={15} strokeWidth={2.5} />
+                <span>Changes saved</span>
+              </div>
+            )}
+          </div>
         )}
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <div
@@ -1487,7 +2362,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           color: 'var(--text-primary)',
         }}
       >
-        {/* Claude-style Mobile Settings Root & Drill-Down UI (< 768px) */}
+        {/* Shared Hidden File Inputs for Avatar Photo & JSON Backup Restore */}
+        <input
+          ref={avatarInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          className="hidden"
+          onChange={(e) => void handleAvatarFileChange(e)}
+        />
+        {renderBackupFileInput()}
+
+        {/* Mobile Settings Root & Drill-Down UI (< 768px) */}
         {mobileSubpage ? renderMobileSubpage() : renderMobileMainMenu()}
 
         {/* Desktop Left Category Rail (>= 768px) */}
@@ -1613,46 +2498,94 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                   {userAccount && (
                     <div
-                      className="mb-5 flex flex-col gap-3 rounded-xl border p-4 sm:flex-row sm:items-center sm:justify-between"
+                      className="mb-5 rounded-xl border p-4"
                       style={{
                         backgroundColor: 'var(--bg-subtle)',
                         borderColor: 'var(--border-main)',
                       }}
                     >
-                      <div className="min-w-0">
-                        <div className="truncate text-[14.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                          {userAccount.displayName || draft.general.addressMeAs || userAccount.email}
-                        </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
-                          <span className="truncate">{userAccount.email}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>{userAccount.providerLabel}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>Cloud synced</span>
-                        </div>
-                        {userAccount.interests.length > 0 && (
-                          <div className="mt-1.5 text-[12px]" style={{ color: 'var(--text-faint)' }}>
-                            Interests: {userAccount.interests.join(', ')}
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="flex min-w-0 items-center gap-3.5">
+                          <UserAvatar
+                            photoURL={userAccount.photoURL}
+                            name={userAccount.displayName || draft.general.addressMeAs || userAccount.email}
+                            size={54}
+                          />
+                          <div className="min-w-0">
+                            <div className="truncate text-[14.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                              {userAccount.displayName || draft.general.addressMeAs || userAccount.email}
+                            </div>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
+                              <span className="truncate">{userAccount.email}</span>
+                              <span aria-hidden="true">·</span>
+                              <span>{userAccount.providerLabel}</span>
+                              <span aria-hidden="true">·</span>
+                              <span>Cloud synced</span>
+                            </div>
+                            {userAccount.interests.length > 0 && (
+                              <div className="mt-1 text-[12px]" style={{ color: 'var(--text-faint)' }}>
+                                Interests: {userAccount.interests.join(', ')}
+                              </div>
+                            )}
                           </div>
-                        )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {onUpdateProfilePhoto && (
+                            <button
+                              type="button"
+                              disabled={avatarBusy}
+                              onClick={() => avatarInputRef.current?.click()}
+                              className="jv-hover jv-focus flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-semibold whitespace-nowrap disabled:opacity-60"
+                              style={{
+                                backgroundColor: 'var(--bg-card-solid)',
+                                borderColor: 'var(--border-input)',
+                                color: 'var(--text-primary)',
+                              }}
+                            >
+                              {avatarBusy ? <Loader2 size={14} className="animate-spin" /> : <Camera size={14} />}
+                              <span>{userAccount.photoURL ? 'Change photo' : 'Upload photo'}</span>
+                            </button>
+                          )}
+                          {onUpdateProfilePhoto && userAccount.photoURL && (
+                            <button
+                              type="button"
+                              disabled={avatarBusy}
+                              onClick={() => void handleRemoveAvatar()}
+                              className="jv-hover jv-focus flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-[12.5px] font-semibold whitespace-nowrap disabled:opacity-60"
+                              style={{
+                                backgroundColor: 'transparent',
+                                borderColor: 'var(--status-danger-border)',
+                                color: 'var(--status-danger)',
+                              }}
+                            >
+                              <Trash2 size={13} />
+                              <span>Remove</span>
+                            </button>
+                          )}
+                          {onSignOut && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onClose();
+                                void onSignOut();
+                              }}
+                              className="jv-hover jv-focus flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-semibold whitespace-nowrap"
+                              style={{
+                                backgroundColor: 'var(--bg-card-solid)',
+                                borderColor: 'var(--border-input)',
+                                color: 'var(--text-primary)',
+                              }}
+                            >
+                              <LogOut size={14} />
+                              <span>Sign out</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      {onSignOut && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClose();
-                            void onSignOut();
-                          }}
-                          className="jv-hover jv-focus flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-semibold whitespace-nowrap"
-                          style={{
-                            backgroundColor: 'var(--bg-card-solid)',
-                            borderColor: 'var(--border-input)',
-                            color: 'var(--text-primary)',
-                          }}
-                        >
-                          <LogOut size={14} />
-                          <span>Sign out</span>
-                        </button>
+                      {avatarError && (
+                        <div className="mt-2 text-[12px] font-medium" style={{ color: 'var(--status-danger)' }}>
+                          {avatarError}
+                        </div>
                       )}
                     </div>
                   )}
@@ -2953,27 +3886,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     desc="Import a previously exported workspace JSON file."
                   >
                     <div>
-                      <input
-                        ref={fileInputRef}
-                        type="file"
-                        accept="application/json"
-                        className="hidden"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (!file) return;
-                          const reader = new FileReader();
-                          reader.onload = () => {
-                            if (typeof reader.result === 'string') {
-                              const ok = onImportAllData(reader.result);
-                              setImportStatus(
-                                ok ? 'Workspace restored from backup.' : 'Invalid backup file.',
-                              );
-                            }
-                          };
-                          reader.readAsText(file);
-                          e.target.value = '';
-                        }}
-                      />
                       <button
                         type="button"
                         onClick={() => fileInputRef.current?.click()}

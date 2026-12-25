@@ -83,6 +83,7 @@ export interface PrimarySidebarProps {
   assistantNames?: { jarvisName?: string; haniaName?: string };
   effectiveTheme: 'light' | 'dark';
   userName: string;
+  userPhotoUrl?: string | null;
   conversations: Conversation[];
   projects: Project[];
   activeConversationId: string;
@@ -118,6 +119,7 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
   assistantNames,
   effectiveTheme,
   userName,
+  userPhotoUrl,
   conversations,
   projects,
   activeConversationId,
@@ -142,6 +144,11 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
   const [pinnedExpanded, setPinnedExpanded] = useState(true);
   const [recentSortMode, setRecentSortMode] = useState<'recent' | 'active-only'>('recent');
   const [openMenuConvId, setOpenMenuConvId] = useState<string | null>(null);
+  const [menuPosition, setMenuPosition] = useState<{
+    top: number;
+    left: number;
+    flipUp: boolean;
+  } | null>(null);
   const [sheetConvId, setSheetConvId] = useState<string | null>(null);
   const [sheetDragY, setSheetDragY] = useState(0);
   const [pressedConvId, setPressedConvId] = useState<string | null>(null);
@@ -157,9 +164,17 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
   const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
   const suppressClickConvRef = useRef<string | null>(null);
   const sheetTouchStartYRef = useRef<number | null>(null);
+  const menuPortalRef = useRef<HTMLDivElement>(null);
+  const menuTriggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const sidebarListScrollRef = useRef<HTMLDivElement>(null);
 
   const isVoiceDark = screen === 'live-voice' && effectiveTheme === 'dark';
   const isDarkUi = effectiveTheme === 'dark';
+
+  const openMenuConv = useMemo(
+    () => (openMenuConvId ? conversations.find((c) => c.id === openMenuConvId) || null : null),
+    [openMenuConvId, conversations],
+  );
 
   const sheetConv = useMemo(
     () => (sheetConvId ? conversations.find((c) => c.id === sheetConvId) || null : null),
@@ -201,11 +216,57 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
     [grouped.today, grouped.earlier],
   );
 
+  const closeDesktopMenu = () => {
+    setOpenMenuConvId(null);
+    setMenuPosition(null);
+  };
+
+  const computeDesktopMenuPosition = (triggerEl: HTMLElement) => {
+    const rect = triggerEl.getBoundingClientRect();
+    const menuWidth = 200;
+    const estimatedMenuHeight = 328;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const spaceBelow = vh - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    const flipUp = spaceBelow < estimatedMenuHeight && spaceAbove > spaceBelow;
+    const preferredLeft = rect.right - menuWidth;
+    const left = Math.max(8, Math.min(vw - menuWidth - 8, preferredLeft));
+    const top = flipUp
+      ? Math.max(8, rect.top - 6)
+      : Math.min(vh - estimatedMenuHeight - 8, rect.bottom + 6);
+    return { top, left, flipUp };
+  };
+
   useEffect(() => {
     if (!openMenuConvId) return;
-    const close = () => setOpenMenuConvId(null);
-    window.addEventListener('click', close);
-    return () => window.removeEventListener('click', close);
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (menuPortalRef.current?.contains(target)) return;
+      const trigger = menuTriggerRefs.current.get(openMenuConvId);
+      if (trigger?.contains(target)) return;
+      closeDesktopMenu();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        const trigger = menuTriggerRefs.current.get(openMenuConvId);
+        closeDesktopMenu();
+        trigger?.focus();
+      }
+    };
+    const onViewportChange = () => closeDesktopMenu();
+    const scroller = sidebarListScrollRef.current;
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onViewportChange);
+    scroller?.addEventListener('scroll', onViewportChange, { passive: true });
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onViewportChange);
+      scroller?.removeEventListener('scroll', onViewportChange);
+    };
   }, [openMenuConvId]);
 
   useEffect(() => {
@@ -443,7 +504,9 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
               )}
               {formatChatRelativeTime(conv.updatedAt) && (
                 <span
-                  className="shrink-0 text-[11px] font-medium tabular-nums opacity-60 group-hover:hidden lg:inline"
+                  className={`shrink-0 text-[11px] font-medium tabular-nums transition-opacity ${
+                    isMenuOpen ? 'opacity-0' : 'opacity-60 group-hover:opacity-0 group-focus-within:opacity-0'
+                  }`}
                   style={{ color: textFaint }}
                 >
                   {formatChatRelativeTime(conv.updatedAt)}
@@ -451,9 +514,14 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
               )}
             </button>
             <button
+              ref={(el) => {
+                if (el) menuTriggerRefs.current.set(conv.id, el);
+                else menuTriggerRefs.current.delete(conv.id);
+              }}
               type="button"
               tabIndex={open ? 0 : -1}
               aria-label={`Actions for ${conv.title}`}
+              aria-haspopup="menu"
               aria-expanded={isMenuOpen}
               onClick={(e) => {
                 e.stopPropagation();
@@ -462,138 +530,28 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
                   setSheetConvId(conv.id);
                   return;
                 }
-                setOpenMenuConvId(isMenuOpen ? null : conv.id);
+                if (isMenuOpen) {
+                  closeDesktopMenu();
+                } else {
+                  setMenuPosition(computeDesktopMenuPosition(e.currentTarget));
+                  setOpenMenuConvId(conv.id);
+                }
               }}
-              className={`jv-focus h-7 w-7 shrink-0 items-center justify-center rounded-lg border-0 transition-opacity ${
+              className={`jv-focus flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border-0 transition-opacity ${
                 isActive || isMenuOpen
-                  ? 'flex opacity-85'
-                  : 'flex opacity-45 lg:hidden lg:opacity-0 lg:group-hover:flex lg:group-hover:opacity-90 lg:group-focus-within:flex lg:group-focus-within:opacity-100'
+                  ? 'opacity-90'
+                  : 'opacity-50 lg:opacity-35 lg:group-hover:opacity-95 lg:group-focus-within:opacity-100 hover:!opacity-100'
               }`}
               style={{
                 backgroundColor: isMenuOpen
                   ? isVoiceDark
-                    ? 'rgba(255,255,255,0.12)'
+                    ? 'rgba(255,255,255,0.14)'
                     : 'var(--bg-card)'
                   : 'transparent',
                 color: textMuted,
               }}
             >
-              <MoreHorizontal size={15} />
-            </button>
-          </div>
-        )}
-
-        {isMenuOpen && (
-          <div
-            role="menu"
-            aria-label={`Actions for ${conv.title}`}
-            onClick={(e) => e.stopPropagation()}
-            className="jv-menu-pop absolute top-11 right-3 z-50 w-48 rounded-2xl border p-1.5"
-            style={{
-              backgroundColor: 'var(--bg-card-solid)',
-              borderColor: 'var(--border-card)',
-              boxShadow: 'var(--shadow-menu)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                onTogglePinConversation(conv.id);
-                setOpenMenuConvId(null);
-              }}
-              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-semibold"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              {conv.pinned ? <PinOff size={14} /> : <Pin size={14} />}
-              {conv.pinned ? 'Unpin' : 'Pin'}
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setRenamingConvId(conv.id);
-                setRenameDraft(conv.title);
-                setOpenMenuConvId(null);
-              }}
-              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-semibold"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              <Pencil size={14} /> Rename
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                onDuplicateConversation(conv.id);
-                setOpenMenuConvId(null);
-              }}
-              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-semibold"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              <Copy size={14} /> Duplicate
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                void handleCopyTitle(conv);
-                setOpenMenuConvId(null);
-              }}
-              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-semibold"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              <Link2 size={14} /> Copy title
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                void handleShareConversation(conv);
-                setOpenMenuConvId(null);
-              }}
-              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-semibold"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              <Share2 size={14} /> Share
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                onExportConversation(conv.id);
-                setOpenMenuConvId(null);
-              }}
-              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-semibold"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              <Download size={14} /> Export
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setConfirmState({ kind: 'clear', convId: conv.id });
-                setOpenMenuConvId(null);
-              }}
-              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-semibold"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              <RefreshCw size={14} /> Clear messages
-            </button>
-            <div className="my-1 h-px" style={{ backgroundColor: 'var(--border-soft)' }} />
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setConfirmState({ kind: 'delete', convId: conv.id, title: conv.title });
-                setOpenMenuConvId(null);
-              }}
-              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-bold"
-              style={{ color: 'var(--status-danger)' }}
-            >
-              <Trash2 size={14} /> Delete
+              <MoreHorizontal size={16} />
             </button>
           </div>
         )}
@@ -906,7 +864,7 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
           </nav>
 
           {/* Scrollable Pinned & Recents List */}
-          <div className="min-h-0 flex-1 overflow-y-auto pt-1 pb-2">
+          <div ref={sidebarListScrollRef} className="min-h-0 flex-1 overflow-y-auto pt-1 pb-2">
             {/* Pinned Collapsible Group */}
             <button
               type="button"
@@ -982,36 +940,45 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
             </div>
           </div>
 
-          {/* Claude-Style Bottom Footer: Profile / Theme / Settings on left + Circular Compose FAB on right */}
+          {/* Claude-Style Bottom Footer: Desktop shows balanced Profile + Theme/Settings (New Chat is at top); Mobile adds circular Compose FAB */}
           <div
             className="flex shrink-0 items-center justify-between gap-2 border-t px-3 pt-2.5 pb-[calc(12px+env(safe-area-inset-bottom))]"
             style={{ borderColor: sidebarBorder }}
           >
-            <div className="flex min-w-0 flex-1 items-center gap-1">
-              <button
-                type="button"
-                tabIndex={open ? 0 : -1}
-                onClick={() => {
-                  onOpenSettings();
-                  closeOnMobile();
+            <button
+              type="button"
+              tabIndex={open ? 0 : -1}
+              onClick={() => {
+                onOpenSettings();
+                closeOnMobile();
+              }}
+              className="jv-hover jv-focus flex min-w-0 flex-1 items-center gap-2.5 rounded-xl border-0 bg-transparent px-2 py-1.5 text-left transition-colors"
+              style={{ color: textMain }}
+            >
+              <span
+                className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full text-[12px] font-bold"
+                style={{
+                  backgroundColor: isDarkUi ? 'rgba(255,210,165,0.16)' : '#C5D9CD',
+                  color: isDarkUi ? '#FFD2A5' : '#171717',
                 }}
-                className="jv-hover jv-focus flex min-w-0 flex-1 items-center gap-2.5 rounded-xl border-0 bg-transparent px-2 py-1.5 text-left transition-colors"
-                style={{ color: textMain }}
               >
-                <span
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[12px] font-bold"
-                  style={{
-                    backgroundColor: isDarkUi ? 'rgba(255,210,165,0.16)' : '#C5D9CD',
-                    color: isDarkUi ? '#FFD2A5' : '#171717',
-                  }}
-                >
-                  {userInitial}
-                </span>
-                <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">
-                  {userName?.trim() || 'Settings'}
-                </span>
-              </button>
+                {userPhotoUrl ? (
+                  <img
+                    src={userPhotoUrl}
+                    alt={userName?.trim() || 'Profile'}
+                    className="h-full w-full object-cover"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  userInitial
+                )}
+              </span>
+              <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">
+                {userName?.trim() || 'Settings'}
+              </span>
+            </button>
 
+            <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
                 tabIndex={open ? 0 : -1}
@@ -1038,32 +1005,161 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
               >
                 <Settings size={16} strokeWidth={1.9} />
               </button>
-            </div>
 
-            <button
-              type="button"
-              tabIndex={open ? 0 : -1}
-              onClick={() => {
-                onNewConversation();
-                onSelectScreen('home');
-                closeOnMobile();
-              }}
-              aria-label="Compose new chat"
-              title="New chat (Ctrl+N)"
-              className="jv-press jv-focus flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-0 transition-transform lg:h-9 lg:w-9"
-              style={{
-                backgroundColor: primaryCtaBg,
-                color: primaryCtaFg,
-                boxShadow: isDarkUi
-                  ? '0 4px 14px rgba(0,0,0,0.45)'
-                  : '0 4px 12px rgba(30,27,24,0.22)',
-              }}
-            >
-              <Pencil size={16} strokeWidth={2.1} />
-            </button>
+              <button
+                type="button"
+                tabIndex={open ? 0 : -1}
+                onClick={() => {
+                  onNewConversation();
+                  onSelectScreen('home');
+                  closeOnMobile();
+                }}
+                aria-label="Compose new chat"
+                title="New chat (Ctrl+N)"
+                className="jv-press jv-focus flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-0 transition-transform lg:hidden"
+                style={{
+                  backgroundColor: primaryCtaBg,
+                  color: primaryCtaFg,
+                  boxShadow: isDarkUi
+                    ? '0 4px 14px rgba(0,0,0,0.45)'
+                    : '0 4px 12px rgba(30,27,24,0.22)',
+                }}
+              >
+                <Pencil size={16} strokeWidth={2.1} />
+              </button>
+            </div>
           </div>
         </div>
       </aside>
+
+      {/* Desktop Conversation Actions Portal Menu (never clipped by sidebar scroll containers) */}
+      {openMenuConv &&
+        menuPosition &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={menuPortalRef}
+            role="menu"
+            aria-label={`Actions for ${openMenuConv.title}`}
+            onClick={(e) => e.stopPropagation()}
+            className="jv-menu-pop fixed z-[140] w-[200px] max-h-[calc(100vh-16px)] overflow-y-auto rounded-2xl border p-1.5"
+            style={{
+              top: `${menuPosition.top}px`,
+              left: `${menuPosition.left}px`,
+              transform: menuPosition.flipUp ? 'translateY(-100%)' : undefined,
+              transformOrigin: menuPosition.flipUp ? 'bottom right' : 'top right',
+              backgroundColor: 'var(--bg-card-solid)',
+              borderColor: 'var(--border-card)',
+              boxShadow: 'var(--shadow-menu)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onTogglePinConversation(openMenuConv.id);
+                closeDesktopMenu();
+              }}
+              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-semibold"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              {openMenuConv.pinned ? <PinOff size={14} /> : <Pin size={14} />}
+              {openMenuConv.pinned ? 'Unpin' : 'Pin'}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setRenamingConvId(openMenuConv.id);
+                setRenameDraft(openMenuConv.title);
+                closeDesktopMenu();
+              }}
+              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-semibold"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              <Pencil size={14} /> Rename
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onDuplicateConversation(openMenuConv.id);
+                closeDesktopMenu();
+              }}
+              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-semibold"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              <Copy size={14} /> Duplicate
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                void handleCopyTitle(openMenuConv);
+                closeDesktopMenu();
+              }}
+              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-semibold"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              <Link2 size={14} /> Copy title
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                void handleShareConversation(openMenuConv);
+                closeDesktopMenu();
+              }}
+              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-semibold"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              <Share2 size={14} /> Share
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onExportConversation(openMenuConv.id);
+                closeDesktopMenu();
+              }}
+              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-semibold"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              <Download size={14} /> Export
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setConfirmState({ kind: 'clear', convId: openMenuConv.id });
+                closeDesktopMenu();
+              }}
+              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-semibold"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              <RefreshCw size={14} /> Clear messages
+            </button>
+            <div className="my-1 h-px" style={{ backgroundColor: 'var(--border-soft)' }} />
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setConfirmState({
+                  kind: 'delete',
+                  convId: openMenuConv.id,
+                  title: openMenuConv.title,
+                });
+                closeDesktopMenu();
+              }}
+              className="jv-hover jv-focus flex h-9 w-full items-center gap-2.5 rounded-xl border-0 bg-transparent px-2.5 text-left text-[13px] font-bold"
+              style={{ color: 'var(--status-danger)' }}
+            >
+              <Trash2 size={14} /> Delete
+            </button>
+          </div>,
+          document.body,
+        )}
 
       {/* Mobile Touch-Hold iOS Liquid Glass Action Sheet */}
       {sheetConv &&
