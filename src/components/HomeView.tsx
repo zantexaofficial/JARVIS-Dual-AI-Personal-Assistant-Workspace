@@ -26,12 +26,14 @@ import {
   Plus,
   RefreshCw,
   Repeat,
+  Snowflake,
   Sparkles,
   Square,
   Trash2,
   Volume2,
   Wand2,
   WifiOff,
+  Wind,
   X,
 } from 'lucide-react';
 import type {
@@ -98,6 +100,14 @@ import {
 } from './FileAttachmentCard.tsx';
 import { MarkdownRenderer } from './MarkdownRenderer.tsx';
 import { ConfirmModal } from './ConfirmModal.tsx';
+import { resolveEffectiveTheme } from '../utils/settings.ts';
+import {
+  filterSlashSkills,
+  parseSlashTrigger,
+  resolveSnowGreeting,
+  type SlashSkill,
+} from '../utils/winterSnow.ts';
+import { WinterSnowOverlay, type WinterSnowHandle } from './WinterSnowOverlay.tsx';
 
 interface HomeViewProps {
   conversations: Conversation[];
@@ -460,6 +470,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const rightTouchRef = useRef<{ x: number; y: number } | null>(null);
+  const stageMainRef = useRef<HTMLElement>(null);
+  const snowHandleRef = useRef<WinterSnowHandle>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const pullTouchStartYRef = useRef<number | null>(null);
   const pullWheelRawRef = useRef(0);
@@ -467,6 +479,22 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const pullArmedHapticRef = useRef(false);
   const [rawPullPx, setRawPullPx] = useState(0);
   const [isPullDragging, setIsPullDragging] = useState(false);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)')?.matches === true,
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (ev: MediaQueryListEvent) => setSystemPrefersDark(ev.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  const effectiveDark = resolveEffectiveTheme(settings.appearance.theme, systemPrefersDark) === 'dark';
+  const winterEnabled = settings.appearance.winterTheme !== false;
 
   const activeConv = activeConversationId
     ? conversations.find((c) => c.id === activeConversationId)
@@ -485,6 +513,43 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const hasDraft = draft.trim().length > 0;
   const hasReady = hasDraft || attachedImages.length > 0 || attachedFiles.length > 0;
   const inputActive = composerFocused || hasDraft || dictating || plusMenuOpen;
+
+  const slashQuery = parseSlashTrigger(draft);
+  const matchedSlashSkills = useMemo(
+    () => (slashQuery !== null ? filterSlashSkills(slashQuery) : []),
+    [slashQuery],
+  );
+  const slashMenuOpen = slashQuery !== null && !slashDismissed && matchedSlashSkills.length > 0;
+
+  useEffect(() => {
+    setSlashDismissed(false);
+    setSlashIndex(0);
+  }, [slashQuery]);
+
+  const applySlashSkill = (skill: SlashSkill) => {
+    if (skill.action === 'blizzard') {
+      setDraft('');
+      setSlashDismissed(true);
+      snowHandleRef.current?.triggerBlizzard();
+      return;
+    }
+    if (skill.action === 'melt') {
+      setDraft('');
+      setSlashDismissed(true);
+      snowHandleRef.current?.triggerSmash();
+      return;
+    }
+    if (skill.action === 'toggle-web') {
+      onUpdateAiSetting('webSearchEnabled', true);
+    } else if (skill.action === 'toggle-code') {
+      onUpdateAiSetting('codeRunnerEnabled', true);
+    }
+    setDraft(skill.promptTemplate ?? '');
+    setSlashDismissed(true);
+    window.requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
+  };
 
   const pullState = computePullNewChatState(rawPullPx);
 
@@ -1044,7 +1109,20 @@ export const HomeView: React.FC<HomeViewProps> = ({
       />
 
       {/* MAIN AURA STAGE */}
-      <main className="relative flex min-w-0 flex-1 flex-col items-center overflow-hidden bg-transparent">
+      <main
+        ref={stageMainRef}
+        className="relative flex min-w-0 flex-1 flex-col items-center overflow-hidden bg-transparent"
+      >
+        {/* Interactive Desktop Winter Snowfall + Composer Snowdrift + Rolling Snowballs */}
+        <WinterSnowOverlay
+          enabled={winterEnabled}
+          isDark={effectiveDark}
+          reduceMotion={settings.appearance.reduceMotion}
+          composerRef={composerRef}
+          stageRef={stageMainRef}
+          snowHandleRef={snowHandleRef}
+        />
+
         <div
           ref={chatScrollRef}
           onTouchStart={handleChatTouchStart}
@@ -1052,10 +1130,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
           onTouchEnd={handleChatTouchEnd}
           onTouchCancel={resetPullGesture}
           onWheel={handleChatWheel}
-          className="relative flex min-h-0 w-full flex-1 flex-col items-center overflow-y-auto overscroll-y-contain px-4 sm:px-6"
+          className={`relative z-[12] flex min-h-0 w-full flex-col items-center overscroll-y-contain px-4 sm:px-6 ${
+            !hasMessages
+              ? 'flex-1 overflow-y-auto md:mt-auto md:flex-none md:overflow-visible'
+              : 'flex-1 overflow-y-auto'
+          }`}
         >
           <div
-            className="flex w-full max-w-[720px] flex-1 flex-col pt-4 pb-6"
+            className={`flex w-full max-w-[720px] flex-1 flex-col pt-4 ${
+              !hasMessages ? (winterEnabled ? 'pb-6 md:pb-24' : 'pb-6 md:pb-14') : 'pb-6'
+            }`}
             style={{
               transform: pullState.visualOffset > 0 ? `translate3d(0, ${-pullState.visualOffset * 0.55}px, 0)` : undefined,
               transition: isPullDragging ? 'none' : 'transform 320ms cubic-bezier(0.22, 1.15, 0.36, 1)',
@@ -1063,23 +1147,62 @@ export const HomeView: React.FC<HomeViewProps> = ({
           >
             {!hasMessages ? (
               /* Clean Editorial Welcome Stage */
-              <div className="flex flex-1 flex-col items-center justify-center py-6">
+              <div className="flex flex-1 flex-col items-center justify-center py-4 md:flex-none md:py-0">
                 <AuraOrb
                   assistant={activeAssistant}
                   state={dictating ? 'listening' : isStreaming ? 'thinking' : 'idle'}
-                  size="lg"
+                  size={winterEnabled ? 'md' : 'lg'}
                 />
-                <h1 className="font-serif-display mt-3 text-center text-[31px] leading-[1.14] font-medium tracking-[-0.02em] sm:text-[38px]">
-                  {getGreetingByHour(new Date().getHours(), settings.general.addressMeAs)}
-                </h1>
+
+                {/* Desktop Winter Seasonal Greeting (Claude-style starburst + serif headline) */}
+                {winterEnabled ? (
+                  <>
+                    <h1
+                      data-testid="desktop-winter-greeting"
+                      className="font-serif-display mt-3 hidden items-center justify-center gap-2.5 text-center text-[34px] leading-[1.12] font-medium tracking-[-0.02em] md:inline-flex lg:text-[40px]"
+                    >
+                      <svg
+                        width="28"
+                        height="28"
+                        viewBox="0 0 28 28"
+                        fill="none"
+                        aria-hidden="true"
+                        className="shrink-0"
+                      >
+                        {Array.from({ length: 12 }).map((_, rayIdx) => (
+                          <rect
+                            key={rayIdx}
+                            x="13"
+                            y="2"
+                            width="2"
+                            height="8.5"
+                            rx="1"
+                            fill={profile.accentHex}
+                            transform={`rotate(${rayIdx * 30} 14 14)`}
+                          />
+                        ))}
+                      </svg>
+                      <span>{resolveSnowGreeting(settings.general.addressMeAs)}</span>
+                    </h1>
+                    <h1 className="font-serif-display mt-3 text-center text-[31px] leading-[1.14] font-medium tracking-[-0.02em] md:hidden">
+                      {getGreetingByHour(new Date().getHours(), settings.general.addressMeAs)}
+                    </h1>
+                  </>
+                ) : (
+                  <h1 className="font-serif-display mt-3 text-center text-[31px] leading-[1.14] font-medium tracking-[-0.02em] sm:text-[38px]">
+                    {getGreetingByHour(new Date().getHours(), settings.general.addressMeAs)}
+                  </h1>
+                )}
+
                 <p
-                  className="mt-2 max-w-[420px] text-center text-[15px] leading-relaxed font-normal"
+                  className="mt-2 max-w-[440px] text-center text-[14.5px] leading-relaxed font-normal"
                   style={{ color: 'var(--text-muted)' }}
                 >
                   {greetingHint}
                 </p>
 
-                <div className="mt-7 grid w-full max-w-[640px] grid-cols-2 gap-2.5 sm:grid-cols-4">
+                {/* Mobile quick starter cards stay cleanly above composer */}
+                <div className="mt-6 grid w-full max-w-[640px] grid-cols-2 gap-2.5 md:hidden">
                   {PROMPT_ITEMS.map(({ label, prompt, icon: Icon }, idx) => (
                     <button
                       key={label}
@@ -1104,7 +1227,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       >
                         <Icon size={14} />
                       </span>
-                      <span className="text-[12.5px] leading-snug font-semibold sm:whitespace-nowrap">
+                      <span className="text-[12.5px] leading-snug font-semibold">
                         {label}
                       </span>
                     </button>
@@ -1476,7 +1599,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
         {/* Claude-Style Floating Chat Composer (seamless matching bottom canvas, zero divider line) */}
         <div
-          className={`w-full max-w-[720px] shrink-0 px-3 sm:px-6 ${
+          className={`relative z-[30] w-full max-w-[720px] shrink-0 px-3 sm:px-6 ${
             inputActive
               ? 'pb-[calc(10px+env(safe-area-inset-bottom))] md:pb-4'
               : 'pb-[calc(62px+env(safe-area-inset-bottom))] md:pb-4'
@@ -1750,14 +1873,147 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </div>
             )}
 
+            {/* Claude-style "/" Slash Skills Menu */}
+            {slashMenuOpen && (
+              <div
+                role="listbox"
+                aria-label="Slash skills"
+                data-testid="slash-skills-menu"
+                className={`jv-menu-pop absolute left-0 z-50 w-[340px] max-w-[calc(100vw-2rem)] rounded-2xl border p-1.5 ${
+                  !hasMessages
+                    ? 'top-[calc(100%+10px)] origin-top-left'
+                    : 'bottom-[calc(100%+14px)] origin-bottom-left'
+                }`}
+                style={{
+                  backgroundColor: 'var(--bg-card-solid)',
+                  borderColor: 'var(--border-card)',
+                  boxShadow: 'var(--shadow-menu)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <div
+                  className="flex items-center justify-between px-2.5 py-1 text-[11px] font-semibold tracking-wide uppercase"
+                  style={{ color: 'var(--text-faint)' }}
+                >
+                  <span>Skills &amp; Actions</span>
+                  <span>Enter to use</span>
+                </div>
+                <div className="max-h-[260px] overflow-y-auto">
+                  {matchedSlashSkills.map((skill, idx) => {
+                    const active = idx === slashIndex;
+                    const SkillIcon =
+                      skill.command === 'research'
+                        ? Globe
+                        : skill.command === 'code'
+                          ? Code2
+                          : skill.command === 'plan'
+                            ? Calendar
+                            : skill.command === 'summarize'
+                              ? BookOpen
+                              : skill.command === 'brainstorm'
+                                ? Lightbulb
+                                : skill.command === 'blizzard'
+                                  ? Wind
+                                  : Snowflake;
+                    return (
+                      <button
+                        key={skill.id}
+                        type="button"
+                        role="option"
+                        aria-selected={active}
+                        onMouseEnter={() => setSlashIndex(idx)}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          applySlashSkill(skill);
+                        }}
+                        className="jv-focus flex w-full items-center gap-2.5 rounded-xl border-0 px-2.5 py-2 text-left transition-colors"
+                        style={{
+                          backgroundColor: active ? 'var(--bg-active-soft)' : 'transparent',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <span
+                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+                          style={{
+                            backgroundColor: active ? 'var(--bg-card-solid)' : 'var(--bg-subtle)',
+                            color: active ? profile.accentStrongHex : 'var(--text-icon)',
+                          }}
+                        >
+                          <SkillIcon size={14} />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-2">
+                            <span className="font-mono text-[12px] font-semibold" style={{ color: profile.accentStrongHex }}>
+                              /{skill.command}
+                            </span>
+                            <span className="truncate text-[12.5px] font-semibold">
+                              {skill.label}
+                            </span>
+                            {skill.badge && (
+                              <span
+                                className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                                style={{
+                                  backgroundColor: 'var(--bg-subtle)',
+                                  color: 'var(--text-muted)',
+                                }}
+                              >
+                                {skill.badge}
+                              </span>
+                            )}
+                          </span>
+                          <span
+                            className="block truncate text-[11.5px]"
+                            style={{ color: 'var(--text-faint)' }}
+                          >
+                            {skill.description}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <label className="block">
               <span className="sr-only">Message {activeDisplayLabel}</span>
               <textarea
                 ref={textareaRef}
                 value={draft}
-                onChange={(e) => setDraft(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (winterEnabled && val.length > draft.length) {
+                    snowHandleRef.current?.triggerTypingTremor();
+                  }
+                  setDraft(val);
+                }}
                 enterKeyHint={isMobileTouch ? 'enter' : 'send'}
                 onKeyDown={(e) => {
+                  if (slashMenuOpen) {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setSlashIndex((i) => (i + 1) % matchedSlashSkills.length);
+                      return;
+                    }
+                    if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setSlashIndex((i) => (i - 1 + matchedSlashSkills.length) % matchedSlashSkills.length);
+                      return;
+                    }
+                    if (e.key === 'Enter' || e.key === 'Tab') {
+                      const picked = matchedSlashSkills[slashIndex] ?? matchedSlashSkills[0];
+                      if (picked) {
+                        e.preventDefault();
+                        applySlashSkill(picked);
+                        return;
+                      }
+                    }
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setSlashDismissed(true);
+                      return;
+                    }
+                  }
                   const submit = shouldSubmitOnEnterKey({
                     key: e.key,
                     shiftKey: e.shiftKey,
@@ -1775,7 +2031,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     e.currentTarget.blur();
                   }
                 }}
-                placeholder={`Reply to ${activeDisplayLabel}…`}
+                placeholder={
+                  !hasMessages
+                    ? `Type / for skills, or reply to ${activeDisplayLabel}…`
+                    : `Reply to ${activeDisplayLabel}…`
+                }
                 rows={1}
                 className="max-h-[180px] min-h-[26px] w-full resize-none overflow-y-auto border-0 bg-transparent text-[15px] leading-[1.5] outline-none placeholder:opacity-65"
                 style={{ color: 'var(--text-primary)' }}
@@ -1893,6 +2153,43 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Desktop New-Chat Quick Starter Prompts & Vertical Centering Spacer */}
+        {!hasMessages && (
+          <div className="relative z-[12] hidden w-full max-w-[720px] shrink-0 flex-col items-center px-6 pt-3 pb-6 md:mb-auto md:flex">
+            <div className="grid w-full max-w-[640px] grid-cols-4 gap-2.5">
+              {PROMPT_ITEMS.map(({ label, prompt, icon: Icon }, idx) => (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={() => handleSubmit(prompt)}
+                  className="jv-card-lift fade-up jv-focus flex flex-col items-start gap-2.5 rounded-2xl border px-3.5 py-3 text-left"
+                  style={{
+                    animationDelay: `${idx * 55}ms`,
+                    backgroundColor: 'var(--bg-card)',
+                    borderColor: 'var(--border-main)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <span
+                    className="flex h-7 w-7 items-center justify-center rounded-lg"
+                    style={{
+                      backgroundColor: 'var(--bg-subtle)',
+                      color: profile.accentStrongHex,
+                      boxShadow:
+                        'inset 0 1px 0 rgba(255,255,255,0.45), 0 1px 2px rgba(95,48,16,0.08)',
+                    }}
+                  >
+                    <Icon size={14} />
+                  </span>
+                  <span className="text-[12.5px] leading-snug font-semibold whitespace-nowrap">
+                    {label}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </main>
 
       {/* ANIMATED CLAUDE-STYLE RIGHT WORKSPACE SIDEBAR */}

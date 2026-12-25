@@ -18,6 +18,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     theme: 'light',
     density: 'compact',
     reduceMotion: false,
+    winterTheme: true,
   },
   ai: {
     defaultAssistant: 'jarvis',
@@ -85,6 +86,7 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
       ...DEFAULT_SETTINGS.appearance,
       ...(raw.appearance ?? {}),
       theme,
+      winterTheme: raw.appearance?.winterTheme !== false,
     },
     ai: {
       ...DEFAULT_SETTINGS.ai,

@@ -1496,7 +1496,147 @@ test('cleanErrorMessage and isTransientNetworkError gracefully handle Firestore 
   assert.equal(isTransientNetworkError(new Error('Missing or insufficient permissions')), false);
 });
 
+test('winter snow heightmap supports creation, accumulation, carving, smashing, breeze wake, and coverage calculation', async () => {
+  const {
+    accumulateSnowAt,
+    applyPointerBreeze,
+    carveSnowAt,
+    computeSnowCoverageRatio,
+    createSnowPileHeightmap,
+    smashSnowPile,
+    SNOW_PILE_BINS,
+  } = await import('../winterSnow.ts');
 
+  const initial = createSnowPileHeightmap(SNOW_PILE_BINS);
+  assert.equal(initial.length, SNOW_PILE_BINS);
+  assert.ok(initial[Math.floor(SNOW_PILE_BINS / 2)] > 10);
+  // Edges taper gracefully around rounded composer corners
+  assert.ok(initial[0] < initial[Math.floor(SNOW_PILE_BINS / 2)]);
+  assert.ok(computeSnowCoverageRatio(initial) > 0.7);
 
+  const carved = carveSnowAt(initial, 0.5, 0.08, 18);
+  assert.ok(carved.result.removedAmount > 10);
+  const mid = Math.floor(SNOW_PILE_BINS / 2);
+  assert.ok(carved.heights[mid] < initial[mid]);
+
+  const refilled = accumulateSnowAt(carved.heights, 0.5, 8, 5);
+  assert.ok(refilled[mid] > carved.heights[mid]);
+
+  const smashed = smashSnowPile(initial);
+  assert.ok(smashed.displacedMass > 500);
+  assert.equal(computeSnowCoverageRatio(smashed.heights), 0);
+
+  const breeze = applyPointerBreeze({ x: 120, y: 100, vx: 0.2, vy: 0.8 }, 100, 100, 18, -4, 90);
+  assert.ok(breeze.vx > 0.5);
+});
+
+test('slash skills parser and seasonal greeting format work cleanly across prompts and settings', async () => {
+  const { filterSlashSkills, parseSlashTrigger, resolveSnowGreeting, SLASH_SKILLS } = await import(
+    '../winterSnow.ts'
+  );
+
+  assert.equal(resolveSnowGreeting('Boss'), 'Warm wishes, Boss');
+  assert.equal(resolveSnowGreeting('   '), 'Warm wishes');
+
+  assert.equal(parseSlashTrigger('/'), '');
+  assert.equal(parseSlashTrigger('/bliz'), 'bliz');
+  assert.equal(parseSlashTrigger('hello /code'), null);
+  assert.equal(parseSlashTrigger('/research topic'), null);
+
+  assert.equal(filterSlashSkills('').length, SLASH_SKILLS.length);
+  const blizzardMatches = filterSlashSkills('bliz');
+  assert.equal(blizzardMatches.length, 1);
+  assert.equal(blizzardMatches[0].action, 'blizzard');
+
+  const normalizedDefault = normalizeSettings({});
+  assert.equal(normalizedDefault.appearance.winterTheme, true);
+  const normalizedOff = normalizeSettings({ appearance: { theme: 'dark', density: 'compact', reduceMotion: false, winterTheme: false } });
+  assert.equal(normalizedOff.appearance.winterTheme, false);
+});
+
+test('snowball physics supports rolling growth on snowdrift, stacking snowmen, and fast splatter cleanup', async () => {
+  const {
+    createSnowball,
+    createSnowPileHeightmap,
+    rollSnowballOnDrift,
+    stepSnowballs,
+    SNOW_PILE_BINS,
+  } = await import('../winterSnow.ts');
+
+  let heights = createSnowPileHeightmap(SNOW_PILE_BINS);
+  let ball = createSnowball(120, -24, 12, 42);
+  const compWidth = 680;
+
+  // Roll snowball smoothly across snowdrift from left toward right -> grows larger and spins!
+  for (let x = 140; x <= 320; x += 20) {
+    const rolled = rollSnowballOnDrift(ball, x, heights, compWidth);
+    ball = rolled.ball;
+    heights = rolled.heights;
+  }
+  assert.ok(ball.radius > 14, `Expected rolled snowball to grow beyond 14px, got ${ball.radius}`);
+  assert.ok(ball.rot > 4, 'Expected rolling snowball to accumulate rotation radians');
+
+  // Settle base ball onto snowbank, then drop a smaller second ball cleanly above it -> snowman stack!
+  const settledBase = { ...ball, x: 480, y: -26, resting: true, vx: 0, vy: 0, grabbed: false };
+  const topBall = { ...createSnowball(484, -74, 15, 99), vy: 1.5, grabbed: false };
+  let stackState = [settledBase, topBall];
+  for (let step = 0; step < 30; step++) {
+    stackState = stepSnowballs(stackState, heights, compWidth, 1).balls;
+  }
+  assert.equal(stackState.length, 2);
+  assert.ok(stackState[1].y < stackState[0].y - 18, 'Expected second snowball to rest stacked above base snowball');
+
+  // Fast downward slam shatters snowball into splat particles
+  const fastBall = { ...createSnowball(200, -10, 16, 12), vy: 14, grabbed: false };
+  const impact = stepSnowballs([fastBall], heights, compWidth, 1);
+  assert.equal(impact.balls.length, 0);
+  assert.equal(impact.splats.length, 1);
+});
+
+test('time-based organic snowbank expansion, smoothing, and interpolation grow smoothly toward asymmetric dune cap', async () => {
+  const {
+    createSnowPileHeightmap,
+    expandSnowOverTime,
+    getDriftEnvelopeAt,
+    lerpHeightmap,
+    sampleSnowHeightAt,
+    smoothSnowHeightmap,
+    SNOW_MAX_HEIGHT_PX,
+    SNOW_PILE_BINS,
+  } = await import('../winterSnow.ts');
+
+  // Asymmetric organic drift profile (tall right shoulder > gentle center saddle, tapered corners)
+  assert.ok(getDriftEnvelopeAt(0.81) > getDriftEnvelopeAt(0.48));
+  assert.ok(getDriftEnvelopeAt(0.81) > getDriftEnvelopeAt(0.17));
+  assert.ok(getDriftEnvelopeAt(0.01) < getDriftEnvelopeAt(0.5));
+
+  const start = createSnowPileHeightmap(SNOW_PILE_BINS);
+  let grown = start.slice();
+  for (let s = 0; s < 60; s++) {
+    grown = expandSnowOverTime(grown, 1, 0.85);
+  }
+
+  const startRight = sampleSnowHeightAt(start, 0.81);
+  const grownRight = sampleSnowHeightAt(grown, 0.81);
+  const grownCenter = sampleSnowHeightAt(grown, 0.5);
+
+  assert.ok(grownRight > startRight + 18, `Expected right snowbank crest to expand significantly over time (${startRight} -> ${grownRight})`);
+  assert.ok(grownRight > grownCenter, 'Expected asymmetric tall right shoulder after time expansion');
+  for (const h of grown) {
+    assert.ok(h <= SNOW_MAX_HEIGHT_PX + 0.01, `Expected expanded height ${h} <= ${SNOW_MAX_HEIGHT_PX}`);
+  }
+
+  // Gaussian smoothing flattens spikes without creating NaN/negative values
+  const spiky = start.slice();
+  spiky[Math.floor(SNOW_PILE_BINS / 2)] += 20;
+  const smoothed = smoothSnowHeightmap(spiky, 3);
+  assert.ok(smoothed[Math.floor(SNOW_PILE_BINS / 2)] < spiky[Math.floor(SNOW_PILE_BINS / 2)]);
+  assert.ok(smoothed[Math.floor(SNOW_PILE_BINS / 2) + 1] > start[Math.floor(SNOW_PILE_BINS / 2) + 1]);
+
+  // Frame-by-frame interpolation blends halfway at factor=0.5
+  const blended = lerpHeightmap(start, grown, 0.5);
+  const blendedRight = sampleSnowHeightAt(blended, 0.81);
+  assert.ok(Math.abs(blendedRight - (startRight + grownRight) / 2) < 0.25);
+});
 
 

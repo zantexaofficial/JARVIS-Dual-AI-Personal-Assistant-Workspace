@@ -947,6 +947,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       })
                     }
                   />
+
+                  <ToggleRow
+                    label="Winter snowfall"
+                    desc="Gentle desktop snowfall, interactive snowdrift on chat input, and seasonal greeting."
+                    checked={draft.appearance.winterTheme !== false}
+                    onChange={(v) =>
+                      setDraft({
+                        ...draft,
+                        appearance: { ...draft.appearance, winterTheme: v },
+                      })
+                    }
+                  />
                 </div>
               )}
 

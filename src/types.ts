@@ -148,6 +148,7 @@ export interface AppearanceSettings {
   theme: ThemeMode;
   density: DensityMode;
   reduceMotion: boolean;
+  winterTheme?: boolean;
 }
 
 export type AssistantAccessMode = 'both' | 'jarvis-only' | 'hania-only';
