@@ -190,8 +190,35 @@ export function dedupeSources(raw: MessageSource[]): MessageSource[] {
     const url = item.url.trim();
     if (!url || !isSafeHttpUrl(url) || seen.has(url)) continue;
     seen.add(url);
-    const title = typeof item.title === 'string' && item.title.trim() ? item.title.trim().slice(0, 140) : undefined;
-    out.push(title ? { url, title } : { url });
+    const title =
+      typeof item.title === 'string' && item.title.trim()
+        ? item.title.trim().slice(0, 180)
+        : undefined;
+    const domain =
+      typeof item.domain === 'string' && item.domain.trim()
+        ? item.domain.trim().toLowerCase().replace(/^www\./, '').slice(0, 120)
+        : getSourceDomainLabel(url);
+    const faviconUrl =
+      typeof item.faviconUrl === 'string' && item.faviconUrl.trim() && isSafeHttpUrl(item.faviconUrl.trim())
+        ? item.faviconUrl.trim()
+        : undefined;
+    const publishedDate =
+      typeof item.publishedDate === 'string' && item.publishedDate.trim()
+        ? item.publishedDate.trim().slice(0, 64)
+        : undefined;
+    const snippet =
+      typeof item.snippet === 'string' && item.snippet.trim()
+        ? item.snippet.trim().slice(0, 280)
+        : undefined;
+
+    out.push({
+      url,
+      ...(title ? { title } : {}),
+      ...(domain ? { domain } : {}),
+      ...(faviconUrl ? { faviconUrl } : {}),
+      ...(publishedDate ? { publishedDate } : {}),
+      ...(snippet ? { snippet } : {}),
+    });
     if (out.length >= 12) break;
   }
   return out;
@@ -263,8 +290,147 @@ export function extractPlanChecklistItems(markdown: string): string[] {
 
 export function getSourceDomainLabel(url: string): string {
   try {
-    return new URL(url).hostname.replace(/^www\./, '');
+    return new URL(url).hostname.replace(/^www\./, '').toLowerCase();
   } catch {
-    return url;
+    return '';
   }
+}
+
+const PUBLISHER_NAMES: Record<string, string> = {
+  'reuters.com': 'Reuters',
+  'apnews.com': 'AP News',
+  'bbc.com': 'BBC News',
+  'bbc.co.uk': 'BBC News',
+  'cnn.com': 'CNN',
+  'dawn.com': 'Dawn',
+  'geo.tv': 'Geo News',
+  'tribune.com.pk': 'Express Tribune',
+  'aljazeera.com': 'Al Jazeera',
+  'nytimes.com': 'New York Times',
+  'washingtonpost.com': 'Washington Post',
+  'theguardian.com': 'The Guardian',
+  'wsj.com': 'Wall Street Journal',
+  'ft.com': 'Financial Times',
+  'bloomberg.com': 'Bloomberg',
+  'cnbc.com': 'CNBC',
+  'economist.com': 'The Economist',
+  'npr.org': 'NPR',
+  'dw.com': 'DW News',
+  'france24.com': 'France 24',
+  'techcrunch.com': 'TechCrunch',
+  'theverge.com': 'The Verge',
+  'arstechnica.com': 'Ars Technica',
+  'wired.com': 'Wired',
+  'github.com': 'GitHub',
+  'react.dev': 'React',
+  'nodejs.org': 'Node.js',
+  'typescriptlang.org': 'TypeScript',
+  'developer.mozilla.org': 'MDN Web Docs',
+  'docs.python.org': 'Python Docs',
+  'openai.com': 'OpenAI',
+  'blog.google': 'Google Blog',
+  'ai.google.dev': 'Google AI',
+  'deepmind.google': 'Google DeepMind',
+  'microsoft.com': 'Microsoft',
+  'devblogs.microsoft.com': 'Microsoft DevBlogs',
+  'apple.com': 'Apple',
+  'weather.com': 'Weather.com',
+  'espncricinfo.com': 'ESPNcricinfo',
+  'espn.com': 'ESPN',
+  'nature.com': 'Nature',
+  'who.int': 'WHO',
+  'un.org': 'United Nations',
+  'imf.org': 'IMF',
+  'worldbank.org': 'World Bank',
+  'nasa.gov': 'NASA',
+  'wikipedia.org': 'Wikipedia',
+  'en.wikipedia.org': 'Wikipedia',
+  'finance.yahoo.com': 'Yahoo Finance',
+  'yahoo.com': 'Yahoo',
+  'marketwatch.com': 'MarketWatch',
+  'tavily.com': 'Tavily',
+};
+
+export function formatSourcePublisherName(url: string, explicitDomain?: string): string {
+  const host = (explicitDomain || getSourceDomainLabel(url)).trim().toLowerCase().replace(/^www\./, '');
+  if (!host) return 'Web source';
+  if (PUBLISHER_NAMES[host]) return PUBLISHER_NAMES[host];
+  for (const [domain, label] of Object.entries(PUBLISHER_NAMES)) {
+    if (host.endsWith(`.${domain}`)) return label;
+  }
+  return host;
+}
+
+export function getSourceFaviconUrl(url: string, explicitFavicon?: string): string | null {
+  if (explicitFavicon && isSafeHttpUrl(explicitFavicon.trim())) {
+    return explicitFavicon.trim();
+  }
+  const host = getSourceDomainLabel(url);
+  if (!host || !host.includes('.')) return null;
+  return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=64`;
+}
+
+export function formatSourceDate(raw?: string): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const year = parsed.getUTCFullYear();
+  if (year < 1995 || year > 2100) return null;
+  return parsed.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+export type TextCitationSegment =
+  | { type: 'text'; value: string }
+  | { type: 'citation'; index: number; label: string };
+
+/**
+ * Splits a plain text segment into regular text and clickable inline citation badges (`[1]`, `[2]`, `[1, 2]`).
+ * Only converts references whose numeric index falls within `1..sourceCount`.
+ */
+export function parseTextWithCitations(
+  text: string,
+  sourceCount: number,
+): TextCitationSegment[] {
+  if (!text || sourceCount <= 0) {
+    return text ? [{ type: 'text', value: text }] : [];
+  }
+  const re = /\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]/g;
+  const out: TextCitationSegment[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = re.exec(text)) !== null) {
+    const start = match.index;
+    const nums = match[1]
+      .split(',')
+      .map((part) => Number(part.trim()))
+      .filter((n) => Number.isInteger(n) && n >= 1 && n <= sourceCount);
+
+    if (nums.length === 0) {
+      continue;
+    }
+
+    if (start > lastIndex) {
+      out.push({ type: 'text', value: text.slice(lastIndex, start) });
+    }
+
+    nums.forEach((n) => {
+      out.push({ type: 'citation', index: n, label: `[${n}]` });
+    });
+
+    lastIndex = start + match[0].length;
+  }
+
+  if (lastIndex < text.length) {
+    out.push({ type: 'text', value: text.slice(lastIndex) });
+  }
+
+  return out;
 }

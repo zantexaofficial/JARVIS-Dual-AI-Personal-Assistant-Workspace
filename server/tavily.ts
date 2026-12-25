@@ -1,5 +1,5 @@
 import type { MessageSource } from '../src/types.ts';
-import { dedupeSources } from '../src/utils/skills.ts';
+import { dedupeSources, getSourceFaviconUrl } from '../src/utils/skills.ts';
 
 const TAVILY_API_ENDPOINT = 'https://api.tavily.com/search';
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -27,6 +27,7 @@ export interface TavilyResultItem {
   url: string;
   content: string;
   publishedDate?: string;
+  faviconUrl?: string;
   domain: string;
   isReputable: boolean;
   score?: number;
@@ -282,7 +283,8 @@ export function buildWebSearchSystemPolicy(currentDateLabel: string): string {
     '',
     'ANSWER FORMAT:',
     '- Start with the direct answer or headline summary in 1 to 2 sentences.',
-    '- For multiple items (such as headlines), use a short bullet list where each bullet has a **bold title**, 1–2 sentences of summary, and the source name with its real URL.',
+    '- Place inline numeric citations like [1] or [2] immediately after factual claims matching the numbered search results below.',
+    '- For multiple items (such as headlines), use a short bullet list where each bullet has a **bold title**, 1–2 sentences of summary, and its inline citation [n].',
     '- End with a concise **Sources** list containing ONLY the titles and URLs actually used (include published dates where available).',
     '- Keep answers concise and offer to go deeper on a specific item.',
     '- If reliable current information is missing or results are thin/failed, say so plainly and suggest how to narrow the query. Do not fill gaps from memory.',
@@ -389,6 +391,8 @@ export function normalizeTavilyResults(
     const content =
       typeof entry.content === 'string' ? entry.content.trim().slice(0, MAX_SNIPPET_LENGTH) : '';
     const publishedDate = normalizePublishedDate(entry.published_date ?? entry.publishedDate);
+    const rawFavicon = typeof entry.favicon === 'string' && entry.favicon.trim() ? entry.favicon.trim() : undefined;
+    const faviconUrl = getSourceFaviconUrl(url, rawFavicon) ?? undefined;
     const score = typeof entry.score === 'number' && Number.isFinite(entry.score) ? entry.score : undefined;
 
     results.push({
@@ -396,6 +400,7 @@ export function normalizeTavilyResults(
       url,
       content,
       ...(publishedDate ? { publishedDate } : {}),
+      ...(faviconUrl ? { faviconUrl } : {}),
       domain,
       isReputable: isReputableDomain(domain),
       ...(score !== undefined ? { score } : {}),
@@ -410,13 +415,26 @@ export function normalizeTavilyResults(
   });
   const topResults = results.slice(0, 10);
 
-  const sources = dedupeSources(topResults.map((r) => ({ url: r.url, title: r.title })));
+  const sources = mapResultsToSources(topResults);
   return {
     query: typeof obj.query === 'string' && obj.query.trim() ? obj.query.trim() : fallbackQuery,
     ...(rawAnswer ? { answer: rawAnswer } : {}),
     results: topResults,
     sources,
   };
+}
+
+function mapResultsToSources(items: TavilyResultItem[]): MessageSource[] {
+  return dedupeSources(
+    items.map((r) => ({
+      url: r.url,
+      title: r.title,
+      domain: r.domain,
+      faviconUrl: r.faviconUrl,
+      publishedDate: r.publishedDate,
+      snippet: r.content ? r.content.slice(0, 220) : undefined,
+    })),
+  );
 }
 
 export function formatTavilyContextForPrompt(response: TavilySearchResponse): string {
@@ -590,7 +608,7 @@ export async function searchTavilySmart(
       query: focusedQuery,
       answer: widened.answer || first.answer,
       results: mergedResults,
-      sources: dedupeSources(mergedResults.map((r) => ({ url: r.url, title: r.title }))),
+      sources: mapResultsToSources(mergedResults),
       topic,
       searchWindowDays: 7,
       widenedWindow: true,
@@ -615,7 +633,7 @@ export async function searchTavilySmart(
       query: focusedQuery,
       answer: retry.answer || first.answer,
       results: mergedResults,
-      sources: dedupeSources(mergedResults.map((r) => ({ url: r.url, title: r.title }))),
+      sources: mapResultsToSources(mergedResults),
       topic,
       usedQueries,
     };

@@ -100,6 +100,7 @@ import {
   type PreviewModalTarget,
 } from './FileAttachmentCard.tsx';
 import { MarkdownRenderer } from './MarkdownRenderer.tsx';
+import { SourcesSection } from './SourcesSection.tsx';
 import { ConfirmModal } from './ConfirmModal.tsx';
 import { FloatingMenu, type FloatingMenuItem } from './FloatingMenu.tsx';
 import { resolveEffectiveTheme } from '../utils/settings.ts';
@@ -108,7 +109,6 @@ import {
   extractPlanChecklistItems,
   filterSkillDefinitions,
   getSkillDefinition,
-  getSourceDomainLabel,
   type SkillDefinition,
   type SkillId,
 } from '../utils/skills.ts';
@@ -462,6 +462,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [confirmClearConvId, setConfirmClearConvId] = useState<string | null>(null);
   const [activeSkillId, setActiveSkillId] = useState<SkillId | null>(null);
   const [savedChecklistMsgIds, setSavedChecklistMsgIds] = useState<Record<string, boolean>>({});
+  const [highlightedCitation, setHighlightedCitation] = useState<{
+    msgId: string;
+    index: number;
+  } | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
 
   const photoInputId = useId();
   const cameraInputId = useId();
@@ -721,6 +726,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
       if (menuCloseTimerRef.current !== null) window.clearTimeout(menuCloseTimerRef.current);
       if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
       recognitionRef.current?.stop();
       audioRef.current?.pause();
       onInputActiveChange?.(false);
@@ -1398,48 +1404,40 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             </span>
                           </div>
                         ) : (
-                          <MarkdownRenderer content={msg.content} />
+                          <MarkdownRenderer
+                            content={msg.content}
+                            sources={msg.sources}
+                            onCitationClick={(sourceNumber) => {
+                              setHighlightedCitation({ msgId: msg.id, index: sourceNumber });
+                              if (highlightTimerRef.current !== null) {
+                                window.clearTimeout(highlightTimerRef.current);
+                              }
+                              highlightTimerRef.current = window.setTimeout(() => {
+                                setHighlightedCitation((curr) =>
+                                  curr?.msgId === msg.id && curr?.index === sourceNumber
+                                    ? null
+                                    : curr,
+                                );
+                              }, 3200);
+                            }}
+                          />
                         )}
 
-                        {/* Grounded Google Search Source Links */}
-                        {msg.sources && msg.sources.length > 0 && msg.status !== 'streaming' && (
-                          <div
-                            className="mt-3 rounded-2xl border p-2.5"
-                            style={{
-                              backgroundColor: 'var(--bg-subtle)',
-                              borderColor: 'var(--border-soft)',
-                            }}
-                          >
-                            <div
-                              className="mb-1.5 flex items-center gap-1.5 px-1 text-[11px] font-semibold tracking-wide uppercase"
-                              style={{ color: 'var(--text-muted)' }}
-                            >
-                              <Globe size={12} />
-                              <span>Sources ({msg.sources.length})</span>
-                            </div>
-                            <div className="flex flex-wrap gap-1.5">
-                              {msg.sources.map((src, sIdx) => (
-                                <a
-                                  key={`${src.url}_${sIdx}`}
-                                  href={src.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="jv-hover jv-focus inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] font-medium no-underline transition-colors"
-                                  style={{
-                                    backgroundColor: 'var(--bg-card-solid)',
-                                    borderColor: 'var(--border-card)',
-                                    color: 'var(--text-primary)',
-                                  }}
-                                >
-                                  <Link2 size={11} className="shrink-0 opacity-60" />
-                                  <span className="truncate">
-                                    {src.title || getSourceDomainLabel(src.url)}
-                                  </span>
-                                </a>
-                              ))}
-                            </div>
-                          </div>
-                        )}
+                        {/* Premium Web Search Sources & References Cards */}
+                        <SourcesSection
+                          messageId={msg.id}
+                          sources={msg.sources}
+                          loading={
+                            msg.status === 'streaming' &&
+                            (msg.activeSkillId === 'research' || settings.ai.webSearchEnabled) &&
+                            (!msg.sources || msg.sources.length === 0)
+                          }
+                          highlightedIndex={
+                            highlightedCitation?.msgId === msg.id
+                              ? highlightedCitation.index
+                              : null
+                          }
+                        />
 
                         {/* Saveable Checklist Card for /plan or checkbox-bearing responses */}
                         {msg.status !== 'streaming' &&

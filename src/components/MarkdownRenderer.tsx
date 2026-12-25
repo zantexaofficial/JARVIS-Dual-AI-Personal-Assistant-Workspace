@@ -2,6 +2,12 @@ import React, { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { parseInlineMarkdown, parseMarkdownBlocks } from '../utils/markdown.ts';
 import { detectLanguage, tokenizeLine, type SyntaxToken } from '../utils/syntax.ts';
+import {
+  formatSourceDate,
+  formatSourcePublisherName,
+  parseTextWithCitations,
+} from '../utils/skills.ts';
+import type { MessageSource } from '../types.ts';
 
 function tokenColorVar(kind: SyntaxToken['kind']): string {
   switch (kind) {
@@ -93,19 +99,71 @@ const CodeBlock: React.FC<{ language: string; code: string }> = ({ language, cod
   );
 };
 
-function renderInline(text: string): React.ReactNode {
+function renderTextWithCitations(
+  text: string,
+  keyPrefix: string,
+  sources?: MessageSource[],
+  onCitationClick?: (sourceNumber: number, source: MessageSource) => void,
+): React.ReactNode {
+  if (!sources || sources.length === 0) return text;
+  const segments = parseTextWithCitations(text, sources.length);
+  if (segments.length === 1 && segments[0].type === 'text') return text;
+
+  return segments.map((seg, segIdx) => {
+    if (seg.type === 'text') {
+      return <React.Fragment key={`${keyPrefix}-t-${segIdx}`}>{seg.value}</React.Fragment>;
+    }
+    const source = sources[seg.index - 1];
+    if (!source) return <React.Fragment key={`${keyPrefix}-c-${segIdx}`}>{seg.label}</React.Fragment>;
+
+    const publisher = formatSourcePublisherName(source.url, source.domain);
+    const pubDate = formatSourceDate(source.publishedDate);
+    const titleText = source.title?.trim() || publisher;
+    const tooltip = `${publisher}${pubDate ? ` · ${pubDate}` : ''} — ${titleText}`;
+
+    return (
+      <button
+        key={`${keyPrefix}-c-${segIdx}`}
+        type="button"
+        title={tooltip}
+        aria-label={`View source ${seg.index}: ${publisher} — ${titleText}`}
+        onClick={() => {
+          if (onCitationClick) {
+            onCitationClick(seg.index, source);
+          } else {
+            window.open(source.url, '_blank', 'noopener,noreferrer');
+          }
+        }}
+        className="jv-press jv-focus mx-0.5 inline-flex h-[18px] min-w-[20px] -translate-y-[1px] items-center justify-center rounded-md border px-1 align-middle font-mono text-[10.5px] leading-none font-semibold transition-colors"
+        style={{
+          backgroundColor: 'var(--bg-active-soft)',
+          borderColor: 'var(--border-composer)',
+          color: 'var(--accent-strong)',
+        }}
+      >
+        {seg.index}
+      </button>
+    );
+  });
+}
+
+function renderInline(
+  text: string,
+  sources?: MessageSource[],
+  onCitationClick?: (sourceNumber: number, source: MessageSource) => void,
+): React.ReactNode {
   return parseInlineMarkdown(text).map((span, idx) => {
     switch (span.type) {
       case 'bold':
         return (
           <strong key={idx} className="font-bold">
-            {span.text}
+            {renderTextWithCitations(span.text, `b-${idx}`, sources, onCitationClick)}
           </strong>
         );
       case 'italic':
         return (
           <em key={idx} className="italic">
-            {span.text}
+            {renderTextWithCitations(span.text, `i-${idx}`, sources, onCitationClick)}
           </em>
         );
       case 'code':
@@ -135,15 +193,21 @@ function renderInline(text: string): React.ReactNode {
           </a>
         );
       default:
-        return <React.Fragment key={idx}>{span.text}</React.Fragment>;
+        return (
+          <React.Fragment key={idx}>
+            {renderTextWithCitations(span.text, `p-${idx}`, sources, onCitationClick)}
+          </React.Fragment>
+        );
     }
   });
 }
 
-export const MarkdownRenderer: React.FC<{ content: string; className?: string }> = ({
-  content,
-  className = '',
-}) => {
+export const MarkdownRenderer: React.FC<{
+  content: string;
+  className?: string;
+  sources?: MessageSource[];
+  onCitationClick?: (sourceNumber: number, source: MessageSource) => void;
+}> = ({ content, className = '', sources, onCitationClick }) => {
   const blocks = parseMarkdownBlocks(content);
 
   return (
@@ -159,7 +223,7 @@ export const MarkdownRenderer: React.FC<{ content: string; className?: string }>
                   : 'text-[15px] font-bold pt-1';
             return (
               <div key={idx} className={cls}>
-                {renderInline(block.text)}
+                {renderInline(block.text, sources, onCitationClick)}
               </div>
             );
           }
@@ -170,7 +234,7 @@ export const MarkdownRenderer: React.FC<{ content: string; className?: string }>
               <ul key={idx} className="list-disc space-y-1.5 pl-5">
                 {block.items.map((item, j) => (
                   <li key={j} className="pl-0.5">
-                    {renderInline(item)}
+                    {renderInline(item, sources, onCitationClick)}
                   </li>
                 ))}
               </ul>
@@ -180,7 +244,7 @@ export const MarkdownRenderer: React.FC<{ content: string; className?: string }>
               <ol key={idx} className="list-decimal space-y-1.5 pl-5">
                 {block.items.map((item, j) => (
                   <li key={j} className="pl-0.5">
-                    {renderInline(item)}
+                    {renderInline(item, sources, onCitationClick)}
                   </li>
                 ))}
               </ol>
@@ -195,7 +259,7 @@ export const MarkdownRenderer: React.FC<{ content: string; className?: string }>
                   color: 'var(--text-secondary)',
                 }}
               >
-                {renderInline(block.text)}
+                {renderInline(block.text, sources, onCitationClick)}
               </blockquote>
             );
           case 'hr':
@@ -209,7 +273,7 @@ export const MarkdownRenderer: React.FC<{ content: string; className?: string }>
           default:
             return (
               <p key={idx} className="whitespace-pre-wrap">
-                {renderInline(block.text)}
+                {renderInline(block.text, sources, onCitationClick)}
               </p>
             );
         }

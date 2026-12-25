@@ -39,6 +39,7 @@ import type {
   MemoryOperation,
   MemoryScope,
   MemorySection,
+  MessageSource,
   ResponseStyle,
   TaskRepeat,
 } from '../src/types.ts';
@@ -779,8 +780,9 @@ app.post('/api/chat', async (req, res) => {
   });
 
   let sentAnyText = false;
-  const collectedSources: Array<{ url: string; title?: string }> = [];
+  const collectedSources: MessageSource[] = [];
   let usedTavilyGrounding = false;
+  let emittedSourceCount = 0;
 
   if (needsLiveSearch && message && getTavilyApiKey()) {
     try {
@@ -794,6 +796,11 @@ app.post('/api/chat', async (req, res) => {
         usedTavilyGrounding = true;
         for (const src of tavilyRes.sources) {
           collectedSources.push(src);
+        }
+        const earlySources = dedupeSources(collectedSources);
+        if (earlySources.length > 0 && !clientClosed) {
+          emittedSourceCount = earlySources.length;
+          res.write(`data: ${JSON.stringify({ type: 'sources', sources: earlySources })}\n\n`);
         }
       } else {
         systemInstruction = `${systemInstruction}\n\nSEARCH STATUS: Live Tavily search ran for "${tavilyRes.query}" but returned no usable results. Tell the user honestly and suggest narrowing the query — do not fill gaps from memory.`;
@@ -879,7 +886,7 @@ app.post('/api/chat', async (req, res) => {
         );
       } else {
         const finalSources = dedupeSources(collectedSources);
-        if (finalSources.length > 0) {
+        if (finalSources.length > 0 && finalSources.length !== emittedSourceCount) {
           res.write(`data: ${JSON.stringify({ type: 'sources', sources: finalSources })}\n\n`);
         }
         res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);

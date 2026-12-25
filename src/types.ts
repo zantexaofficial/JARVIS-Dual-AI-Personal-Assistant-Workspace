@@ -27,6 +27,10 @@ export interface ChatAttachment {
 export interface MessageSource {
   url: string;
   title?: string;
+  domain?: string;
+  faviconUrl?: string;
+  publishedDate?: string;
+  snippet?: string;
 }
 
 export interface ChatMessage {

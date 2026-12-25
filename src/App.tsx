@@ -1321,7 +1321,14 @@ export default function App() {
       setErrorBanner(null);
       lastFailedRequestRef.current = null;
       let accumulated = '';
-      let groundedSources: Array<{ url: string; title?: string }> = [];
+      let groundedSources: Array<{
+        url: string;
+        title?: string;
+        domain?: string;
+        faviconUrl?: string;
+        publishedDate?: string;
+        snippet?: string;
+      }> = [];
 
       try {
         const nowLocal = new Date();
@@ -1380,7 +1387,14 @@ export default function App() {
             type: string;
             text?: string;
             error?: string;
-            sources?: Array<{ url: string; title?: string }>;
+            sources?: Array<{
+              url: string;
+              title?: string;
+              domain?: string;
+              faviconUrl?: string;
+              publishedDate?: string;
+              snippet?: string;
+            }>;
           };
           try {
             payload = JSON.parse(jsonStr);
@@ -1405,9 +1419,31 @@ export default function App() {
             }));
           } else if (payload.type === 'sources' && Array.isArray(payload.sources)) {
             groundedSources = payload.sources.filter(
-              (s): s is { url: string; title?: string } =>
-                Boolean(s) && typeof s.url === 'string' && s.url.trim().length > 0,
+              (s): s is {
+                url: string;
+                title?: string;
+                domain?: string;
+                faviconUrl?: string;
+                publishedDate?: string;
+                snippet?: string;
+              } => Boolean(s) && typeof s.url === 'string' && s.url.trim().length > 0,
             );
+            const sourcesSnap = groundedSources;
+            if (sourcesSnap.length > 0) {
+              setStore((prev) => ({
+                ...prev,
+                conversations: prev.conversations.map((c) =>
+                  c.id === convId
+                    ? {
+                        ...c,
+                        messages: c.messages.map((m) =>
+                          m.id === assistantMsgId ? { ...m, sources: sourcesSnap } : m,
+                        ),
+                      }
+                    : c,
+                ),
+              }));
+            }
           } else if (payload.type === 'error') {
             throw new Error(payload.error || 'AI service returned an error.');
           }

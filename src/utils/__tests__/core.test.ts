@@ -1764,8 +1764,8 @@ test('skills helpers define real behaviors, filter commands, extract url_citatio
     ],
   });
   assert.deepEqual(extracted, [
-    { url: 'https://www.react.dev/learn', title: 'React Docs' },
-    { url: 'https://floating-ui.com/docs/react', title: 'Floating UI' },
+    { url: 'https://www.react.dev/learn', title: 'React Docs', domain: 'react.dev' },
+    { url: 'https://floating-ui.com/docs/react', title: 'Floating UI', domain: 'floating-ui.com' },
   ]);
   assert.equal(getSourceDomainLabel('https://www.react.dev/learn'), 'react.dev');
 
@@ -1785,5 +1785,68 @@ test('skills helpers define real behaviors, filter commands, extract url_citatio
     'Set up database schema',
     'Add FloatingMenu component',
     'Verify tests pass',
+  ]);
+});
+
+test('source citation helpers format publishers, derive safe favicons, parse dates, and linkify inline [n] citations', async () => {
+  const {
+    dedupeSources,
+    formatSourceDate,
+    formatSourcePublisherName,
+    getSourceFaviconUrl,
+    parseTextWithCitations,
+  } = await import('../skills.ts');
+
+  assert.equal(formatSourcePublisherName('https://www.reuters.com/world/a'), 'Reuters');
+  assert.equal(formatSourcePublisherName('https://www.bbc.co.uk/news/1'), 'BBC News');
+  assert.equal(formatSourcePublisherName('https://www.dawn.com/news/2'), 'Dawn');
+  assert.equal(formatSourcePublisherName('https://edition.cnn.com/2026/a'), 'CNN');
+  assert.equal(formatSourcePublisherName('https://custom.example.org/post'), 'custom.example.org');
+
+  assert.equal(
+    getSourceFaviconUrl('https://www.reuters.com/world/a'),
+    'https://www.google.com/s2/favicons?domain=reuters.com&sz=64',
+  );
+  assert.equal(
+    getSourceFaviconUrl('https://www.bbc.com/news', 'https://www.bbc.com/favicon.ico'),
+    'https://www.bbc.com/favicon.ico',
+  );
+  assert.equal(
+    getSourceFaviconUrl('https://www.bbc.com/news', 'javascript:alert(1)'),
+    'https://www.google.com/s2/favicons?domain=bbc.com&sz=64',
+  );
+  assert.equal(getSourceFaviconUrl('not-a-url'), null);
+
+  assert.equal(formatSourceDate('2026-12-24T10:00:00Z'), 'Dec 24, 2026');
+  assert.equal(formatSourceDate('invalid-date'), null);
+  assert.equal(formatSourceDate(undefined), null);
+
+  const deduped = dedupeSources([
+    {
+      url: 'https://www.dawn.com/news/1',
+      title: 'Economic Update',
+      faviconUrl: 'javascript:bad()',
+      publishedDate: '2026-12-24',
+      snippet: 'Summary text.',
+    },
+    {
+      url: 'https://www.dawn.com/news/1',
+      title: 'Duplicate',
+    },
+  ]);
+  assert.equal(deduped.length, 1);
+  assert.equal(deduped[0].domain, 'dawn.com');
+  assert.equal(deduped[0].faviconUrl, undefined);
+  assert.equal(deduped[0].publishedDate, '2026-12-24');
+  assert.equal(deduped[0].snippet, 'Summary text.');
+
+  const segments = parseTextWithCitations('Growth rose [1]. Officials confirmed [1, 2] and ignored [9].', 2);
+  assert.deepEqual(segments, [
+    { type: 'text', value: 'Growth rose ' },
+    { type: 'citation', index: 1, label: '[1]' },
+    { type: 'text', value: '. Officials confirmed ' },
+    { type: 'citation', index: 1, label: '[1]' },
+    { type: 'citation', index: 2, label: '[2]' },
+    { type: 'text', value: ' and ignored [9].' },
   ]);
 });
