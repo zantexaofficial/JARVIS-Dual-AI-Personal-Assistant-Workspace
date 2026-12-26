@@ -9,6 +9,7 @@ import {
   getDocs,
   getDocsFromCache,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -21,6 +22,7 @@ import {
   type Query,
   type QueryDocumentSnapshot,
   type QuerySnapshot,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase.ts';
 import type {
@@ -877,6 +879,222 @@ export async function upsertProjectDoc(
   } catch (error) {
     handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
   }
+}
+
+export interface RealtimeConversationEvent {
+  conversations: Conversation[];
+  removedIds: string[];
+  confirmedRemoteIds: Set<string>;
+  fromCache: boolean;
+  hasPendingWrites: boolean;
+}
+
+export interface RealtimeMemoryEvent {
+  memories: MemoryItem[];
+  removedIds: string[];
+  confirmedRemoteIds: Set<string>;
+  fromCache: boolean;
+}
+
+export interface RealtimeProjectEvent {
+  projects: Project[];
+  removedIds: string[];
+  confirmedRemoteIds: Set<string>;
+  fromCache: boolean;
+}
+
+function docToConversation(d: QueryDocumentSnapshot<DocumentData>): Conversation {
+  const data = d.data() as Record<string, unknown>;
+  return {
+    id: d.id,
+    title: typeof data.title === 'string' ? data.title : 'New conversation',
+    pinned: data.pinned === true,
+    archived: data.archived === true,
+    projectId: typeof data.projectId === 'string' && data.projectId ? data.projectId : undefined,
+    messages: Array.isArray(data.messages) ? (data.messages as ChatMessage[]) : [],
+    tasks: Array.isArray(data.tasks) ? (data.tasks as Conversation['tasks']) : [],
+    createdAt: toIsoString(data.createdAt),
+    updatedAt: toIsoString(data.updatedAt),
+  };
+}
+
+function docToMemory(d: QueryDocumentSnapshot<DocumentData>): MemoryItem {
+  const data = d.data() as Record<string, unknown>;
+  const category: MemoryItem['category'] =
+    data.category === 'preference' ||
+    data.category === 'project' ||
+    data.category === 'workflow' ||
+    data.category === 'fact'
+      ? data.category
+      : 'fact';
+  const sourceAssistant: AssistantId = data.sourceAssistant === 'hania' ? 'hania' : 'jarvis';
+  const rawItem: MemoryItem = {
+    id: d.id,
+    title: typeof data.title === 'string' && data.title.trim() ? data.title.trim() : undefined,
+    content: typeof data.content === 'string' ? data.content : '',
+    category,
+    sourceAssistant,
+    scope: data.scope === 'personal' ? 'personal' : 'shared',
+    ownerPersona:
+      data.ownerPersona === 'hania' || data.ownerPersona === 'jarvis'
+        ? data.ownerPersona
+        : sourceAssistant,
+    section:
+      data.section === 'you' || data.section === 'area'
+        ? data.section
+        : inferMemorySection(category),
+    createdAt: toIsoString(data.createdAt),
+    updatedAt: toIsoString(data.updatedAt),
+  };
+  return normalizeMemoryItem(rawItem);
+}
+
+function docToProject(d: QueryDocumentSnapshot<DocumentData>): Project {
+  const data = d.data() as Record<string, unknown>;
+  const kind: Project['kind'] =
+    data.kind === 'client' || data.kind === 'personal' || data.kind === 'product'
+      ? data.kind
+      : 'product';
+  const status: Project['status'] =
+    data.status === 'review' || data.status === 'completed' || data.status === 'active'
+      ? data.status
+      : 'active';
+  return {
+    id: d.id,
+    name: typeof data.name === 'string' ? data.name : 'Project',
+    description: typeof data.description === 'string' ? data.description : '',
+    kind,
+    status,
+    stack: Array.isArray(data.stack)
+      ? data.stack.filter((s): s is string => typeof s === 'string')
+      : [],
+    tileGradient:
+      typeof data.tileGradient === 'string'
+        ? data.tileGradient
+        : 'linear-gradient(160deg,#F58A4B,#C2511F)',
+    lastFile: typeof data.lastFile === 'string' && data.lastFile ? data.lastFile : undefined,
+    files: Array.isArray(data.files) ? (data.files as Project['files']) : [],
+    createdAt: toIsoString(data.createdAt),
+    updatedAt: toIsoString(data.updatedAt),
+  };
+}
+
+export function subscribeToUserConversations(
+  uid: string,
+  onEvent: (event: RealtimeConversationEvent) => void,
+  onError?: (error: unknown) => void,
+): Unsubscribe {
+  const convPath = `users/${uid}/conversations`;
+  const qConv = query(collection(db, convPath), where('ownerId', '==', uid));
+  return onSnapshot(
+    qConv,
+    { includeMetadataChanges: false },
+    (snap) => {
+      const removedIds: string[] = [];
+      for (const change of snap.docChanges()) {
+        if (change.type === 'removed') {
+          removedIds.push(change.doc.id);
+        }
+      }
+      const confirmedRemoteIds = new Set<string>();
+      const conversations = snap.docs.map((d) => {
+        if (!d.metadata.hasPendingWrites) {
+          confirmedRemoteIds.add(d.id);
+        }
+        return docToConversation(d);
+      });
+      conversations.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+      onEvent({
+        conversations,
+        removedIds,
+        confirmedRemoteIds,
+        fromCache: snap.metadata.fromCache,
+        hasPendingWrites: snap.metadata.hasPendingWrites,
+      });
+    },
+    (err) => {
+      console.warn('Realtime conversations listener error:', err);
+      onError?.(err);
+    },
+  );
+}
+
+export function subscribeToUserMemories(
+  uid: string,
+  onEvent: (event: RealtimeMemoryEvent) => void,
+  onError?: (error: unknown) => void,
+): Unsubscribe {
+  const memPath = `users/${uid}/memories`;
+  const qMem = query(collection(db, memPath), where('ownerId', '==', uid), limit(150));
+  return onSnapshot(
+    qMem,
+    { includeMetadataChanges: false },
+    (snap) => {
+      const removedIds: string[] = [];
+      for (const change of snap.docChanges()) {
+        if (change.type === 'removed') {
+          removedIds.push(change.doc.id);
+        }
+      }
+      const confirmedRemoteIds = new Set<string>();
+      const memories = snap.docs.map((d) => {
+        if (!d.metadata.hasPendingWrites) {
+          confirmedRemoteIds.add(d.id);
+        }
+        return docToMemory(d);
+      });
+      memories.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+      onEvent({
+        memories,
+        removedIds,
+        confirmedRemoteIds,
+        fromCache: snap.metadata.fromCache,
+      });
+    },
+    (err) => {
+      console.warn('Realtime memories listener error:', err);
+      onError?.(err);
+    },
+  );
+}
+
+export function subscribeToUserProjects(
+  uid: string,
+  onEvent: (event: RealtimeProjectEvent) => void,
+  onError?: (error: unknown) => void,
+): Unsubscribe {
+  const projPath = `users/${uid}/projects`;
+  const qProj = query(collection(db, projPath), where('ownerId', '==', uid), limit(100));
+  return onSnapshot(
+    qProj,
+    { includeMetadataChanges: false },
+    (snap) => {
+      const removedIds: string[] = [];
+      for (const change of snap.docChanges()) {
+        if (change.type === 'removed') {
+          removedIds.push(change.doc.id);
+        }
+      }
+      const confirmedRemoteIds = new Set<string>();
+      const projects = snap.docs.map((d) => {
+        if (!d.metadata.hasPendingWrites) {
+          confirmedRemoteIds.add(d.id);
+        }
+        return docToProject(d);
+      });
+      projects.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+      onEvent({
+        projects,
+        removedIds,
+        confirmedRemoteIds,
+        fromCache: snap.metadata.fromCache,
+      });
+    },
+    (err) => {
+      console.warn('Realtime projects listener error:', err);
+      onError?.(err);
+    },
+  );
 }
 
 export async function deleteProjectDoc(uid: string, projectId: string): Promise<void> {

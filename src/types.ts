@@ -50,6 +50,8 @@ export interface ChatMessage {
   skillsUsed?: string[];
   activeSkillId?: string;
   sources?: MessageSource[];
+  searching?: boolean;
+  searchNotice?: string;
 }
 
 export type TaskRepeat = 'none' | 'daily' | 'weekdays' | 'weekly';

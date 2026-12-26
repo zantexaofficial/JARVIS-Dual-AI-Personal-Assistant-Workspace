@@ -36,11 +36,17 @@
             window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
           var isDark = pref === 'dark' || ((pref === 'system' || !pref) && sysDark);
           document.documentElement.classList.toggle('dark', isDark);
+          document.documentElement.style.backgroundColor = isDark ? '#130D09' : '#F3EFEA';
         } catch (e) {}
       })();
     </script>
   </head>
   <body>
+    <noscript>
+      <div style="font-family:system-ui,sans-serif;padding:24px;text-align:center;color:#2A1F17;background:#F3EFEA;min-height:100vh;display:flex;align-items:center;justify-content:center;">
+        Please enable JavaScript to use JARVIS AI Assistant.
+      </div>
+    </noscript>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

@@ -1996,5 +1996,65 @@ test('workspaceSync clamps oversized messages within byte budget and reconciles 
   assert.equal(withoutDeleted.conversations[0].id, 'conv_local_new');
 });
 
+test('decideWebSearch intelligently triggers only for live/external/explicit queries and skips coding, math, writing, personal, and casual turns', async () => {
+  const { decideWebSearch } = await import('../searchIntent.ts');
+
+  // SHOULD SEARCH
+  assert.equal(decideWebSearch({ message: "What are today's top news headlines?" }).shouldSearch, true);
+  assert.equal(decideWebSearch({ message: 'aaj ki taza khabar batao' }).shouldSearch, true);
+  assert.equal(decideWebSearch({ message: 'Bitcoin price right now' }).shouldSearch, true);
+  assert.equal(decideWebSearch({ message: 'USD to PKR dollar rate' }).shouldSearch, true);
+  assert.equal(decideWebSearch({ message: 'Weather in Lahore today' }).shouldSearch, true);
+  assert.equal(decideWebSearch({ message: 'Who is the current CEO of OpenAI?' }).shouldSearch, true);
+  assert.equal(decideWebSearch({ message: 'Search the web for best TypeScript ORMs' }).shouldSearch, true);
+  assert.equal(decideWebSearch({ message: 'Google it and find online sources for React 19' }).shouldSearch, true);
+  assert.equal(decideWebSearch({ message: 'latest Node.js version release' }).shouldSearch, true);
+  assert.equal(decideWebSearch({ message: 'explain quantum computing', skillId: 'research' }).shouldSearch, true);
+
+  // Follow-up AFTER grounded search turn -> SHOULD SEARCH
+  const searchFollowup = decideWebSearch({
+    message: 'and in Karachi?',
+    history: [
+      { role: 'user', content: 'Weather in Lahore today' },
+      { role: 'assistant', content: 'Lahore is 22C according to [1].', hasSources: true },
+    ],
+  });
+  assert.equal(searchFollowup.shouldSearch, true);
+  assert.equal(searchFollowup.reason, 'followup_search');
+
+  // SHOULD NOT SEARCH
+  assert.equal(decideWebSearch({ message: 'Hi there!' }).shouldSearch, false);
+  assert.equal(decideWebSearch({ message: 'Thanks a lot!' }).shouldSearch, false);
+  assert.equal(decideWebSearch({ message: '24 * 18 + 90' }).shouldSearch, false);
+  assert.equal(decideWebSearch({ message: 'Calculate 15% of 4800' }).shouldSearch, false);
+  assert.equal(decideWebSearch({ message: 'How do I update React state in useEffect?' }).shouldSearch, false);
+  assert.equal(decideWebSearch({ message: 'Explain closures in JavaScript' }).shouldSearch, false);
+  assert.equal(decideWebSearch({ message: 'Write a function to calculate exchange rate from given numbers' }).shouldSearch, false);
+  assert.equal(decideWebSearch({ message: 'Give me a quick update on my portfolio project' }).shouldSearch, false);
+  assert.equal(decideWebSearch({ message: 'What is the status of my tasks?' }).shouldSearch, false);
+  assert.equal(decideWebSearch({ message: 'Rewrite this email to sound more polite' }).shouldSearch, false);
+  assert.equal(decideWebSearch({ message: 'Summarize this paragraph into 3 bullets' }).shouldSearch, false);
+  assert.equal(decideWebSearch({ message: 'Translate hello how are you into Urdu' }).shouldSearch, false);
+  assert.equal(decideWebSearch({ message: 'Who invented the telephone?' }).shouldSearch, false);
+
+  // Explicit opt-out overrides manual toggle
+  const optOut = decideWebSearch({
+    message: "Don't search the web, just explain from your knowledge what REST API is",
+    manualWebSearchEnabled: true,
+  });
+  assert.equal(optOut.shouldSearch, false);
+  assert.equal(optOut.reason, 'explicit_opt_out');
+
+  // Follow-up AFTER coding turn -> SHOULD NOT SEARCH
+  const codingFollowup = decideWebSearch({
+    message: 'tell me more about that',
+    history: [
+      { role: 'user', content: 'Explain React hooks' },
+      { role: 'assistant', content: 'Hooks let you use state in function components.', hasSources: false },
+    ],
+  });
+  assert.equal(codingFollowup.shouldSearch, false);
+});
+
 
 

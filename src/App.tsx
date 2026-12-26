@@ -17,6 +17,9 @@ import {
   deleteProjectDocsBatch,
   ensureUserProfileDoc,
   loadUserWorkspace,
+  subscribeToUserConversations,
+  subscribeToUserMemories,
+  subscribeToUserProjects,
   syncUserPreferences,
   updateUserProfilePhoto,
   upsertConversationDoc,
@@ -340,6 +343,7 @@ export default function App() {
     firebaseUserRef.current = firebaseUser;
   }, [firebaseUser]);
   const isStreamingRef = useRef(false);
+  const streamingConvIdRef = useRef<string>('');
   useEffect(() => {
     isStreamingRef.current = isStreaming;
   }, [isStreaming]);
@@ -980,13 +984,202 @@ export default function App() {
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') handleFlush();
     };
+    const onOnline = () => {
+      void flushCloudSync();
+    };
     window.addEventListener('pagehide', handleFlush);
+    window.addEventListener('online', onOnline);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('pagehide', handleFlush);
+      window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [flushCloudSync]);
+
+  // Real-time cross-device Firestore synchronization (conversations, memories, projects)
+  const activeSyncUid =
+    firebaseUser?.emailVerified && userProfile?.onboardingCompleted ? firebaseUser.uid : '';
+  useEffect(() => {
+    if (!activeSyncUid) return;
+
+    const getTimeMs = (iso?: string) => {
+      if (!iso) return 0;
+      const ts = new Date(iso).getTime();
+      return Number.isNaN(ts) ? 0 : ts;
+    };
+
+    const unsubConvs = subscribeToUserConversations(activeSyncUid, (event) => {
+      if (!syncEnabledRef.current) return;
+      const removedSet = new Set(event.removedIds);
+
+      for (const remId of removedSet) {
+        remoteConvIdsRef.current.delete(remId);
+        lastSyncedConvSigRef.current.delete(remId);
+      }
+
+      const incomingMap = new Map(event.conversations.map((c) => [c.id, c]));
+      for (const confirmedId of event.confirmedRemoteIds) {
+        remoteConvIdsRef.current.add(confirmedId);
+        const remoteConv = incomingMap.get(confirmedId);
+        if (remoteConv && !pendingDeletedConvIdsRef.current.has(confirmedId)) {
+          lastSyncedConvSigRef.current.set(confirmedId, computeEntitySyncSignature(remoteConv));
+        }
+      }
+
+      setStore((prev) => {
+        let changed = false;
+        const nextMap = new Map<string, Conversation>();
+        for (const local of prev.conversations) {
+          if (removedSet.has(local.id) && !event.hasPendingWrites) {
+            changed = true;
+            continue;
+          }
+          if (pendingDeletedConvIdsRef.current.has(local.id)) {
+            changed = true;
+            continue;
+          }
+          nextMap.set(local.id, local);
+        }
+
+        for (const remote of event.conversations) {
+          if (pendingDeletedConvIdsRef.current.has(remote.id)) continue;
+          // Never overwrite the exact conversation currently streaming on this device
+          if (isStreamingRef.current && streamingConvIdRef.current === remote.id) continue;
+
+          const local = nextMap.get(remote.id);
+          if (!local) {
+            nextMap.set(remote.id, remote);
+            changed = true;
+            continue;
+          }
+          const remoteTs = getTimeMs(remote.updatedAt);
+          const localTs = getTimeMs(local.updatedAt);
+          const remoteWins =
+            remoteTs > localTs ||
+            (remoteTs === localTs && remote.messages.length > local.messages.length);
+          if (remoteWins) {
+            const localSig = computeEntitySyncSignature(local);
+            const remoteSig = computeEntitySyncSignature(remote);
+            if (localSig !== remoteSig) {
+              nextMap.set(remote.id, remote);
+              changed = true;
+            }
+          }
+        }
+
+        if (!changed) return prev;
+        const sorted = Array.from(nextMap.values()).sort(
+          (a, b) => getTimeMs(b.updatedAt) - getTimeMs(a.updatedAt),
+        );
+        return { ...prev, conversations: sorted };
+      });
+
+      if (removedSet.size > 0 && !event.hasPendingWrites) {
+        setActiveConversationIdRaw((curr) => {
+          if (curr && removedSet.has(curr)) {
+            if (typeof window !== 'undefined') {
+              try {
+                window.sessionStorage.removeItem(SESSION_CONV_STORAGE_KEY);
+              } catch {}
+            }
+            return '';
+          }
+          return curr;
+        });
+      }
+    });
+
+    const unsubMemories = subscribeToUserMemories(activeSyncUid, (event) => {
+      if (!syncEnabledRef.current) return;
+      const removedSet = new Set(event.removedIds);
+      for (const remId of removedSet) {
+        remoteMemoryIdsRef.current.delete(remId);
+        lastSyncedMemSigRef.current.delete(remId);
+      }
+      const incomingMap = new Map(event.memories.map((m) => [m.id, m]));
+      for (const confirmedId of event.confirmedRemoteIds) {
+        remoteMemoryIdsRef.current.add(confirmedId);
+        const rm = incomingMap.get(confirmedId);
+        if (rm) {
+          lastSyncedMemSigRef.current.set(confirmedId, computeEntitySyncSignature(rm));
+        }
+      }
+      setStore((prev) => {
+        let changed = false;
+        const nextMap = new Map<string, MemoryItem>();
+        for (const lm of prev.memories) {
+          if (removedSet.has(lm.id)) {
+            changed = true;
+            continue;
+          }
+          nextMap.set(lm.id, lm);
+        }
+        for (const rm of event.memories) {
+          const lm = nextMap.get(rm.id);
+          if (!lm || getTimeMs(rm.updatedAt) > getTimeMs(lm.updatedAt)) {
+            if (!lm || computeEntitySyncSignature(lm) !== computeEntitySyncSignature(rm)) {
+              nextMap.set(rm.id, rm);
+              changed = true;
+            }
+          }
+        }
+        if (!changed) return prev;
+        const sorted = Array.from(nextMap.values()).sort(
+          (a, b) => getTimeMs(b.updatedAt) - getTimeMs(a.updatedAt),
+        );
+        return { ...prev, memories: sorted };
+      });
+    });
+
+    const unsubProjects = subscribeToUserProjects(activeSyncUid, (event) => {
+      if (!syncEnabledRef.current) return;
+      const removedSet = new Set(event.removedIds);
+      for (const remId of removedSet) {
+        remoteProjectIdsRef.current.delete(remId);
+        lastSyncedProjSigRef.current.delete(remId);
+      }
+      const incomingMap = new Map(event.projects.map((p) => [p.id, p]));
+      for (const confirmedId of event.confirmedRemoteIds) {
+        remoteProjectIdsRef.current.add(confirmedId);
+        const rp = incomingMap.get(confirmedId);
+        if (rp) {
+          lastSyncedProjSigRef.current.set(confirmedId, computeEntitySyncSignature(rp));
+        }
+      }
+      setStore((prev) => {
+        let changed = false;
+        const nextMap = new Map<string, Project>();
+        for (const lp of prev.projects) {
+          if (removedSet.has(lp.id)) {
+            changed = true;
+            continue;
+          }
+          nextMap.set(lp.id, lp);
+        }
+        for (const rp of event.projects) {
+          const lp = nextMap.get(rp.id);
+          if (!lp || getTimeMs(rp.updatedAt) > getTimeMs(lp.updatedAt)) {
+            if (!lp || computeEntitySyncSignature(lp) !== computeEntitySyncSignature(rp)) {
+              nextMap.set(rp.id, rp);
+              changed = true;
+            }
+          }
+        }
+        if (!changed) return prev;
+        const sorted = Array.from(nextMap.values()).sort(
+          (a, b) => getTimeMs(b.updatedAt) - getTimeMs(a.updatedAt),
+        );
+        return { ...prev, projects: sorted };
+      });
+    });
+
+    return () => {
+      unsubConvs();
+      unsubMemories();
+      unsubProjects();
+    };
+  }, [activeSyncUid]);
 
   // Listen to OS color-scheme preference
   useEffect(() => {
@@ -1433,6 +1626,7 @@ export default function App() {
         role: m.role as 'user' | 'assistant',
         assistantId: m.assistantId,
         content: buildCompactHistoryContent(m.content, m.attachments),
+        hasSources: Array.isArray(m.sources) && m.sources.length > 0,
       }));
 
       const images = (attachments ?? [])
@@ -1473,6 +1667,7 @@ export default function App() {
         ),
       }));
 
+      streamingConvIdRef.current = convId;
       setIsStreaming(true);
       setErrorBanner(null);
       lastFailedRequestRef.current = null;
@@ -1543,6 +1738,7 @@ export default function App() {
             type: string;
             text?: string;
             error?: string;
+            active?: boolean;
             sources?: Array<{
               url: string;
               title?: string;
@@ -1557,7 +1753,29 @@ export default function App() {
           } catch {
             return;
           }
-          if (payload.type === 'delta' && payload.text) {
+          if (payload.type === 'search_status') {
+            const isActive = payload.active === true;
+            const searchNotice = !isActive && payload.error ? payload.error : undefined;
+            setStore((prev) => ({
+              ...prev,
+              conversations: prev.conversations.map((c) =>
+                c.id === convId
+                  ? {
+                      ...c,
+                      messages: c.messages.map((m) =>
+                        m.id === assistantMsgId
+                          ? {
+                              ...m,
+                              searching: isActive,
+                              ...(searchNotice ? { searchNotice } : {}),
+                            }
+                          : m,
+                      ),
+                    }
+                  : c,
+              ),
+            }));
+          } else if (payload.type === 'delta' && payload.text) {
             accumulated += payload.text;
             const snap = accumulated;
             setStore((prev) => ({
@@ -1567,7 +1785,7 @@ export default function App() {
                   ? {
                       ...c,
                       messages: c.messages.map((m) =>
-                        m.id === assistantMsgId ? { ...m, content: snap } : m,
+                        m.id === assistantMsgId ? { ...m, content: snap, searching: false } : m,
                       ),
                     }
                   : c,
@@ -1645,6 +1863,7 @@ export default function App() {
                           ...m,
                           content: accumulated,
                           status: 'done',
+                          searching: false,
                           skillsUsed: turnSkills,
                           ...(options?.skillId ? { activeSkillId: options.skillId } : {}),
                           ...(groundedSources.length > 0 ? { sources: groundedSources } : {}),
@@ -1740,6 +1959,7 @@ export default function App() {
           }));
         }
       } finally {
+        streamingConvIdRef.current = '';
         setIsStreaming(false);
         abortRef.current = null;
       }

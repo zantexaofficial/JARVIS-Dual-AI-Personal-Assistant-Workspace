@@ -1178,7 +1178,12 @@ export const IdeView: React.FC<IdeViewProps> = ({
               )}
 
               {aiEntries.map((entry) => (
-                <div key={entry.id} className="space-y-2">
+                <div
+                  key={entry.id}
+                  className={`space-y-2 ${
+                    entry.role === 'user' ? 'jv-msg-enter-user' : 'jv-msg-enter-assistant'
+                  }`}
+                >
                   {entry.role === 'user' ? (
                     <div
                       className="ml-auto max-w-[88%] rounded-[16px_16px_4px_16px] px-3.5 py-2.5 text-[13px] leading-snug font-semibold"

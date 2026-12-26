@@ -29,8 +29,8 @@ import {
   sanitizeTavilySearchParams,
   searchTavily,
   searchTavilySmart,
-  shouldAutoSearchWeb,
 } from './tavily.ts';
+import { decideWebSearch } from '../src/utils/searchIntent.ts';
 import {
   deleteFromStorage,
   getStorageAuthenticationParameters,
@@ -175,7 +175,6 @@ async function runInteractionAttempt(params: {
       ...(params.apiVersion ? { apiVersion: params.apiVersion } : {}),
       httpOptions: {
         timeout: params.timeoutMs,
-        headers: { 'User-Agent': 'aistudio-build' },
       },
     });
     const callPromise = (client.interactions.create as any)(params.requestPayload, {
@@ -236,7 +235,7 @@ export async function createInteractionWithFallback(params: {
   const candidates: Array<{ key: string; keyIdx: number; model: string; useTools: boolean }> = [];
 
   if (hasTools) {
-    for (const model of modelCandidates.slice(0, 1)) {
+    for (const model of modelCandidates.slice(0, 2)) {
       for (let i = 0; i < Math.min(keys.length, 2); i++) {
         const k = keys[i];
         const keyFp = keyFingerprint(k);
@@ -283,9 +282,9 @@ export async function createInteractionWithFallback(params: {
 
   let lastError: unknown = null;
   let attempts = 0;
-  // Allow enough attempts to try both primary and fallback TTS models across up to 4 keys
+  const isVercel = Boolean(process.env.VERCEL);
   const maxAttempts = isTts ? Math.min(candidates.length, 8) : 8;
-  const perAttemptTimeoutMs = isTts ? 20000 : 14000;
+  const perAttemptTimeoutMs = isTts ? 18000 : isVercel ? 12000 : 14000;
   let skipRemainingTools = false;
 
   for (const cand of candidates) {
@@ -332,10 +331,17 @@ export async function createInteractionWithFallback(params: {
 
       if (cand.useTools) {
         if (isToolOrQuotaError(err)) {
-          skipRemainingTools = true;
-          const disableMs = Math.max(cooldownMs, 60 * 60 * 1000);
-          toolsDisabledUntil.set(keyFp, Date.now() + disableMs);
-          toolsDisabledUntil.set(fpKey, Date.now() + disableMs);
+          const msg = err instanceof Error ? err.message : String(err ?? '');
+          const isPermissionOrUnsupported = /403|PERMISSION_DENIED|not supported|unknown tool|invalid tool/i.test(msg);
+          if (isPermissionOrUnsupported) {
+            skipRemainingTools = true;
+            const disableMs = Math.max(cooldownMs, 10 * 60 * 1000);
+            toolsDisabledUntil.set(keyFp, Date.now() + disableMs);
+            toolsDisabledUntil.set(fpKey, Date.now() + disableMs);
+          } else {
+            // Transient timeout/503/429: cool down only briefly (60s) so Vercel search recovers quickly.
+            toolsDisabledUntil.set(fpKey, Date.now() + Math.max(cooldownMs, 60_000));
+          }
         }
       } else if (cooldownMs > 0) {
         pairCooldownUntil.set(fpKey, Date.now() + cooldownMs);
@@ -382,9 +388,6 @@ export async function connectLiveWithFallback(params: {
         const client = new GoogleGenAI({
           apiKey: key,
           apiVersion: 'v1beta',
-          httpOptions: {
-            headers: { 'User-Agent': 'aistudio-build' },
-          },
         });
         const session = await client.live.connect({
           model,
@@ -637,16 +640,70 @@ export function extractReadableError(err: unknown): string {
 }
 
 export const app = express();
-app.use(express.json({ limit: '32mb' }));
-app.use(express.urlencoded({ extended: true, limit: '32mb' }));
+
+// Safe CORS support for Vercel preview/production & local dev origins on /api/*
+app.use('/api', (req, res, next) => {
+  const origin = req.headers.origin;
+  if (typeof origin === 'string' && origin.trim()) {
+    try {
+      const host = new URL(origin).hostname.toLowerCase();
+      const allowed =
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host.endsWith('.vercel.app') ||
+        host.endsWith('.run.app') ||
+        (process.env.APP_URL ? new URL(process.env.APP_URL).hostname.toLowerCase() === host : false);
+      if (allowed) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+      }
+    } catch {
+      // Ignore malformed Origin headers
+    }
+  }
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
+// Guard against serverless runtimes that pre-parse JSON request bodies
+const jsonParser = express.json({ limit: '32mb' });
+const urlencodedParser = express.urlencoded({ extended: true, limit: '32mb' });
+app.use((req, res, next) => {
+  if (req.body && typeof req.body === 'object' && Object.keys(req.body).length > 0) {
+    next();
+    return;
+  }
+  jsonParser(req, res, next);
+});
+app.use((req, res, next) => {
+  if (req.body && typeof req.body === 'object' && Object.keys(req.body).length > 0) {
+    next();
+    return;
+  }
+  urlencodedParser(req, res, next);
+});
 
 // Health check (exposes no secrets)
 app.get('/api/health', (_req, res) => {
+  const keyCount = getApiKeys().length;
+  const tavilyConfigured = Boolean(getTavilyApiKey());
   res.json({
     ok: true,
-    configured: getApiKeys().length > 0,
-    keyCount: getApiKeys().length,
-    tavilyConfigured: Boolean(getTavilyApiKey()),
+    configured: keyCount > 0,
+    keyCount,
+    tavilyConfigured,
+    geminiGroundingAvailable: keyCount > 0,
+    searchMode: 'dynamic',
+    searchProviders: [
+      ...(tavilyConfigured ? ['tavily'] : []),
+      ...(keyCount > 0 ? ['gemini_google_search'] : []),
+    ],
+    runtime: process.env.VERCEL ? 'vercel' : 'node',
     cloudStorageConfigured: isImageKitConfigured(),
   });
 });
@@ -762,8 +819,9 @@ app.post('/api/chat', async (req, res) => {
   const memories = sanitizeMemories(body.memories);
   const useMemory = body.useMemory !== false;
   const activeSkill = getSkillDefinition(typeof body.skillId === 'string' ? body.skillId : null);
-  const webSearchEnabled = body.webSearchEnabled === true || Boolean(activeSkill?.enableWebSearch);
-  const history = Array.isArray(body.history) ? (body.history as IncomingHistoryMessage[]) : [];
+  const history = Array.isArray(body.history)
+    ? (body.history as Array<IncomingHistoryMessage & { hasSources?: boolean }>)
+    : [];
   const explicitRoute =
     body.route === 'jarvis' || body.route === 'hania'
       ? (body.route as PersonaRoute)
@@ -774,7 +832,17 @@ app.post('/api/chat', async (req, res) => {
   const clientLocalTime =
     typeof body.clientLocalTime === 'string' ? body.clientLocalTime.trim().slice(0, 80) : '';
   const currentDateLabel = resolveCurrentDateLabel(clientLocalTime);
-  const needsLiveSearch = webSearchEnabled || (Boolean(message) && shouldAutoSearchWeb(message));
+  const searchDecision = decideWebSearch({
+    message,
+    history: history.map((h) => ({
+      role: h.role === 'assistant' ? 'assistant' : 'user',
+      content: typeof h.content === 'string' ? h.content : '',
+      hasSources: h.hasSources === true,
+    })),
+    manualWebSearchEnabled: body.webSearchEnabled === true,
+    skillId: activeSkill?.id ?? null,
+  });
+  const needsLiveSearch = Boolean(message) && searchDecision.shouldSearch;
   const openTasks = Array.isArray(body.openTasks)
     ? body.openTasks
         .filter(
@@ -842,31 +910,69 @@ app.post('/api/chat', async (req, res) => {
   let usedTavilyGrounding = false;
   let emittedSourceCount = 0;
 
-  if (needsLiveSearch && message && getTavilyApiKey()) {
-    try {
-      const tavilyRes = await searchTavilySmart(message, {
-        currentDateLabel,
-        deepResearch: activeSkill?.id === 'research',
-      });
-      const tavilyContext = formatTavilyContextForPrompt(tavilyRes);
-      if (tavilyContext) {
-        systemInstruction = `${systemInstruction}\n\n${tavilyContext}`;
-        usedTavilyGrounding = true;
-        for (const src of tavilyRes.sources) {
-          collectedSources.push(src);
+  let searchUnavailableNotice: string | undefined;
+
+  if (needsLiveSearch && message) {
+    const hasTavily = Boolean(getTavilyApiKey());
+    if (!clientClosed) {
+      res.write(
+        `data: ${JSON.stringify({
+          type: 'search_status',
+          active: true,
+          provider: hasTavily ? 'tavily' : 'gemini_google_search',
+          reason: searchDecision.reason,
+          topic: searchDecision.topic,
+        })}\n\n`,
+      );
+    }
+
+    if (hasTavily) {
+      try {
+        const tavilyRes = await searchTavilySmart(message, {
+          currentDateLabel,
+          deepResearch: activeSkill?.id === 'research',
+        });
+        const tavilyContext = formatTavilyContextForPrompt(tavilyRes);
+        if (tavilyContext) {
+          systemInstruction = `${systemInstruction}\n\n${tavilyContext}`;
+          usedTavilyGrounding = true;
+          for (const src of tavilyRes.sources) {
+            collectedSources.push(src);
+          }
+          const earlySources = dedupeSources(collectedSources);
+          if (earlySources.length > 0 && !clientClosed) {
+            emittedSourceCount = earlySources.length;
+            res.write(`data: ${JSON.stringify({ type: 'sources', sources: earlySources })}\n\n`);
+          }
+          if (!clientClosed) {
+            res.write(
+              `data: ${JSON.stringify({
+                type: 'search_status',
+                active: false,
+                used: true,
+                provider: 'tavily',
+              })}\n\n`,
+            );
+          }
+        } else {
+          systemInstruction = `${systemInstruction}\n\nSEARCH STATUS: Live Tavily search ran for "${tavilyRes.query}" but returned no usable results. Tell the user honestly and suggest narrowing the query — do not fill gaps from memory.`;
+          if (!clientClosed) {
+            res.write(
+              `data: ${JSON.stringify({
+                type: 'search_status',
+                active: false,
+                used: false,
+                provider: 'tavily',
+              })}\n\n`,
+            );
+          }
         }
-        const earlySources = dedupeSources(collectedSources);
-        if (earlySources.length > 0 && !clientClosed) {
-          emittedSourceCount = earlySources.length;
-          res.write(`data: ${JSON.stringify({ type: 'sources', sources: earlySources })}\n\n`);
-        }
-      } else {
-        systemInstruction = `${systemInstruction}\n\nSEARCH STATUS: Live Tavily search ran for "${tavilyRes.query}" but returned no usable results. Tell the user honestly and suggest narrowing the query — do not fill gaps from memory.`;
+      } catch (err) {
+        const reason = extractReadableError(err);
+        searchUnavailableNotice = reason;
+        console.warn('[api/chat] Tavily search unavailable, falling back to Gemini grounding:', reason);
+        systemInstruction = `${systemInstruction}\n\nSEARCH STATUS: Primary Tavily search was unavailable (${reason}). Only cite facts if the fallback web search tool returns verified sources.`;
       }
-    } catch (err) {
-      const reason = extractReadableError(err);
-      console.warn('[api/chat] Tavily search unavailable, falling back to Gemini grounding:', reason);
-      systemInstruction = `${systemInstruction}\n\nSEARCH STATUS: Primary Tavily search was unavailable (${reason}). Only cite facts if the fallback web search tool returns verified sources.`;
     }
   }
 
@@ -955,6 +1061,19 @@ app.post('/api/chat', async (req, res) => {
         );
       } else {
         const finalSources = dedupeSources(collectedSources);
+        if (needsLiveSearch && !usedTavilyGrounding) {
+          res.write(
+            `data: ${JSON.stringify({
+              type: 'search_status',
+              active: false,
+              used: finalSources.length > 0,
+              provider: 'gemini_google_search',
+              ...(finalSources.length === 0 && searchUnavailableNotice
+                ? { error: searchUnavailableNotice }
+                : {}),
+            })}\n\n`,
+          );
+        }
         if (finalSources.length > 0 && finalSources.length !== emittedSourceCount) {
           res.write(`data: ${JSON.stringify({ type: 'sources', sources: finalSources })}\n\n`);
         }

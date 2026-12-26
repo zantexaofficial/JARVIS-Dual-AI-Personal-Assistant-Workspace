@@ -5,12 +5,40 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { MenuCoordinatorProvider } from './components/FloatingMenu.tsx';
 import './index.css';
 
-registerSW({ immediate: true });
+// Safeguard mobile browsers against stale service workers or chunk mismatch errors
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault();
+    try {
+      const key = 'jv_chunk_reload_once';
+      if (!window.sessionStorage.getItem(key)) {
+        window.sessionStorage.setItem(key, '1');
+        window.location.reload();
+      }
+    } catch {
+      // Ignore storage access errors in private browsing
+    }
+  });
+}
 
-createRoot(document.getElementById('root')!).render(
-  <ErrorBoundary>
-    <MenuCoordinatorProvider>
-      <App />
-    </MenuCoordinatorProvider>
-  </ErrorBoundary>,
-);
+try {
+  registerSW({
+    immediate: true,
+    onRegisterError(err) {
+      console.warn('Service worker registration skipped:', err);
+    },
+  });
+} catch (err) {
+  console.warn('Service worker unavailable in this browser context:', err);
+}
+
+const rootEl = document.getElementById('root');
+if (rootEl) {
+  createRoot(rootEl).render(
+    <ErrorBoundary>
+      <MenuCoordinatorProvider>
+        <App />
+      </MenuCoordinatorProvider>
+    </ErrorBoundary>,
+  );
+}

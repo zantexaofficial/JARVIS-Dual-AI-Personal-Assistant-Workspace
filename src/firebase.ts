@@ -4,9 +4,12 @@ import {
   doc,
   getDocFromServer,
   initializeFirestore,
+  memoryLocalCache,
   persistentLocalCache,
   persistentMultipleTabManager,
+  persistentSingleTabManager,
   setLogLevel,
+  type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import { cleanErrorMessage, isTransientNetworkError } from './utils/chatRetry.ts';
@@ -15,21 +18,59 @@ const app = initializeApp(firebaseConfig);
 
 // Suppress internal SDK retry noise when cellular/proxy networks drop briefly;
 // application-level failures still flow through handleFirestoreError.
-setLogLevel('silent');
+try {
+  setLogLevel('silent');
+} catch {
+  // Ignore if SDK log level cannot be set in restricted environments
+}
 
-// CRITICAL: Explicit database ID from firebase-applet-config.json with IndexedDB persistence.
+function createResilientFirestore(): Firestore {
+  const dbId = firebaseConfig.firestoreDatabaseId;
+  // Tier 1: Multi-tab persistent IndexedDB cache (best for desktop & multi-tab)
+  try {
+    return initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      dbId,
+    );
+  } catch (err) {
+    console.warn('Firestore multi-tab cache unavailable, falling back to single-tab cache:', err);
+  }
+  // Tier 2: Single-tab persistent IndexedDB cache (helps older iOS Safari / WebViews)
+  try {
+    return initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+        localCache: persistentLocalCache({
+          tabManager: persistentSingleTabManager({ forceOwnership: false }),
+        }),
+      },
+      dbId,
+    );
+  } catch (err) {
+    console.warn('Firestore persistent cache unavailable, falling back to memory cache:', err);
+  }
+  // Tier 3: Pure in-memory cache (never throws in private browsing / blocked IndexedDB)
+  return initializeFirestore(
+    app,
+    {
+      experimentalForceLongPolling: true,
+      localCache: memoryLocalCache(),
+    },
+    dbId,
+  );
+}
+
+// CRITICAL: Explicit database ID from firebase-applet-config.json.
 // Force XHR long-polling to prevent WebChannel HTTP/2 stream `[code=unavailable]` errors
 // inside iframes, mobile carriers, and proxied environments.
-export const db = initializeFirestore(
-  app,
-  {
-    experimentalForceLongPolling: true,
-    localCache: persistentLocalCache({
-      tabManager: persistentMultipleTabManager(),
-    }),
-  },
-  firebaseConfig.firestoreDatabaseId,
-);
+export const db = createResilientFirestore();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });

@@ -1,12 +1,36 @@
 import type { MessageSource } from '../src/types.ts';
 import { dedupeSources, getSourceFaviconUrl } from '../src/utils/skills.ts';
+import { decideWebSearch, detectSearchTopic } from '../src/utils/searchIntent.ts';
 
 const TAVILY_API_ENDPOINT = 'https://api.tavily.com/search';
-const DEFAULT_TIMEOUT_MS = 10_000;
+const DEFAULT_TIMEOUT_MS = process.env.VERCEL ? 7_000 : 10_000;
 const MAX_QUERY_LENGTH = 400;
 const MAX_SNIPPET_LENGTH = 520;
 const MAX_ANSWER_LENGTH = 1_500;
 const MAX_DOMAINS = 10;
+
+// Short TTL cache to prevent duplicate Tavily searches for identical queries
+const TAVILY_CACHE_TTL_MS = 2 * 60 * 1000;
+const TAVILY_CACHE_MAX = 50;
+const tavilyCache = new Map<string, { value: TavilySearchResponse; expiresAt: number }>();
+
+function getCachedTavily(cacheKey: string): TavilySearchResponse | null {
+  const hit = tavilyCache.get(cacheKey);
+  if (!hit) return null;
+  if (hit.expiresAt <= Date.now()) {
+    tavilyCache.delete(cacheKey);
+    return null;
+  }
+  return hit.value;
+}
+
+function setCachedTavily(cacheKey: string, value: TavilySearchResponse): void {
+  if (tavilyCache.size >= TAVILY_CACHE_MAX) {
+    const oldest = tavilyCache.keys().next().value;
+    if (oldest) tavilyCache.delete(oldest);
+  }
+  tavilyCache.set(cacheKey, { value, expiresAt: Date.now() + TAVILY_CACHE_TTL_MS });
+}
 
 export type TavilySearchDepth = 'basic' | 'advanced';
 export type TavilyTopic = 'general' | 'news' | 'finance';
@@ -189,45 +213,14 @@ function getMonthYearFromDateLabel(currentDateLabel: string): string {
 
 /**
  * Determines whether a prompt needs live web search even if the user did not manually
- * toggle Web Search on. Skips timeless math, definitions, settled history, and basic coding.
+ * toggle Web Search on. Delegates to the intelligent context-aware search intent engine.
  */
 export function shouldAutoSearchWeb(message: string): boolean {
-  const q = message.trim().toLowerCase();
-  if (q.length < 4) return false;
-
-  // Skip obvious pure math or basic timeless coding/definition prompts unless recency words appear
-  const hasRecencyCue =
-    /\b(today|tonight|yesterday|latest|recent|recently|current|currently|right now|this week|this month|this year|breaking|live|update|updates|nowadays|new release|just released|aaj|abhi|kal|taaza|taza|haal|ab tk|ab tak)\b/i.test(q) ||
-    /(آج|ابھی|تازہ|خبریں|خبر)/.test(q);
-
-  if (!hasRecencyCue) {
-    if (/^[\d\s+\-*/().%=^]+$/.test(q)) return false;
-    if (/^\s*(what is|define|explain|meaning of|how to write|write a function|debug this|fix this code|refactor)\b/i.test(q) &&
-        !/\b(price|rate|weather|score|news|headline|stock|crypto|bitcoin|ceo|president|prime minister|release|version|policy|law|market|exchange|dollar|gold|match)\b/i.test(q)) {
-      return false;
-    }
-  }
-
-  if (hasRecencyCue) return true;
-
-  // Dynamic fact categories that change over time
-  return /\b(news|headlines?|khabar|khabrein|world news|top news|weather|forecast|mausam|temperature|price|prices|rate|rates|stock|stocks|share price|crypto|bitcoin|btc|eth|forex|exchange rate|dollar rate|usd to pkr|pkr rate|gold rate|market|markets|score|scores|live score|match result|election|elections|who is the (?:current )?(?:ceo|president|prime minister|pm|chairman|governor|minister)|latest version|release date|product specs?|status of)\b/i.test(q);
+  return decideWebSearch({ message }).shouldSearch;
 }
 
 export function detectTavilyTopic(message: string): TavilyTopic {
-  const q = message.toLowerCase();
-  if (
-    /\b(news|headline|headlines|breaking|khabar|khabrein|world news|top news|election|war|summit|treaty|incident|protest|government|minister|president|prime minister)\b/i.test(q) ||
-    /(خبریں|خبر|تازہ)/.test(q)
-  ) {
-    return 'news';
-  }
-  if (
-    /\b(stock|stocks|share price|market|markets|nasdaq|nyse|psx|kse|crypto|bitcoin|btc|eth|ethereum|earnings|gdp|inflation|interest rate|fed rate|forex|exchange rate|dollar rate|usd to pkr|gold rate|oil price|commodity|price of)\b/i.test(q)
-  ) {
-    return 'finance';
-  }
-  return 'general';
+  return detectSearchTopic(message);
 }
 
 export function buildFocusedSearchQuery(
@@ -502,6 +495,15 @@ export async function searchTavily(
     throw new Error('Tavily search is not configured yet. Please add TAVILY_API_KEY in your server environment secrets.');
   }
 
+  const useCache = !options.fetchImpl;
+  const cacheKey = useCache
+    ? `${params.topic}:${params.searchDepth}:${params.days ?? ''}:${params.maxResults}:${params.query.toLowerCase().trim()}`
+    : '';
+  if (useCache && cacheKey) {
+    const cached = getCachedTavily(cacheKey);
+    if (cached) return cached;
+  }
+
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const fetchFn = options.fetchImpl ?? fetch;
   const controller = new AbortController();
@@ -543,7 +545,7 @@ export async function searchTavily(
 
     const data: unknown = await resp.json();
     const normalized = normalizeTavilyResults(data, params.query);
-    return {
+    const result: TavilySearchResponse = {
       ...normalized,
       topic: params.topic,
       ...(params.topic === 'news' && params.days !== undefined
@@ -551,6 +553,10 @@ export async function searchTavily(
         : {}),
       usedQueries: [params.query],
     };
+    if (useCache && cacheKey && result.results.length > 0) {
+      setCachedTavily(cacheKey, result);
+    }
+    return result;
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Tavily search request failed.';
     throw new Error(redactTavilyKey(msg));

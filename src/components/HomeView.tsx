@@ -1408,7 +1408,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     }
                     const displayText = parsed.text.trim();
                     return (
-                      <div key={msg.id} className="fade-up flex flex-col items-end gap-2">
+                      <div key={msg.id} className="jv-msg-enter-user flex flex-col items-end gap-2">
                         {/* Images shown cleanly outside & above the text bubble (ChatGPT-style) */}
                         {msgImages.length > 0 && (
                           <div
@@ -1467,7 +1467,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   }
 
                   return (
-                    <article key={msg.id} className="fade-up group flex flex-col">
+                    <article key={msg.id} className="jv-msg-enter-assistant group flex flex-col">
                       <div className="mb-1.5 flex items-center gap-2">
                         <span
                           className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white"
@@ -1501,23 +1501,33 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             className="flex items-center gap-2 py-1.5 text-[14px] font-medium"
                             style={{ color: 'var(--text-muted)' }}
                           >
-                            <span className="flex items-center gap-1" aria-hidden="true">
-                              {[0, 150, 300].map((delay) => (
-                                <span
-                                  key={delay}
-                                  className="dot-bounce h-1.5 w-1.5 rounded-full"
-                                  style={{
-                                    backgroundColor: msgProfile.accentHex,
-                                    animationDelay: `${delay}ms`,
-                                  }}
+                            {msg.searching ? (
+                              <>
+                                <Globe
+                                  size={14}
+                                  className="shrink-0 animate-spin"
+                                  style={{ color: msgProfile.accentHex }}
+                                  aria-hidden="true"
                                 />
-                              ))}
-                            </span>
-                            <span>
-                              {msg.activeSkillId === 'research'
-                                ? 'Searching the web…'
-                                : 'Thinking…'}
-                            </span>
+                                <span>Searching the web…</span>
+                              </>
+                            ) : (
+                              <>
+                                <span className="flex items-center gap-1" aria-hidden="true">
+                                  {[0, 150, 300].map((delay) => (
+                                    <span
+                                      key={delay}
+                                      className="dot-bounce h-1.5 w-1.5 rounded-full"
+                                      style={{
+                                        backgroundColor: msgProfile.accentHex,
+                                        animationDelay: `${delay}ms`,
+                                      }}
+                                    />
+                                  ))}
+                                </span>
+                                <span>Thinking…</span>
+                              </>
+                            )}
                           </div>
                         ) : (
                           <MarkdownRenderer

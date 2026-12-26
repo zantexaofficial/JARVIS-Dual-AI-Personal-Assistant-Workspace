@@ -768,10 +768,12 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
           jarvisName: settings.ai.jarvisName,
           haniaName: settings.ai.haniaName,
           assistantAccess: settings.ai.assistantAccess,
+          clientLocalTime: new Date().toLocaleString(),
           history: sharedMessages.slice(-10).map((m) => ({
             role: m.role,
             assistantId: m.assistantId,
             content: m.content,
+            hasSources: Array.isArray(m.sources) && m.sources.length > 0,
           })),
         }),
       });
@@ -1182,7 +1184,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
               }
               if (item.role === 'user') {
                 return (
-                  <div key={item.id} className="ml-auto max-w-[86%]">
+                  <div key={item.id} className="jv-msg-enter-user ml-auto max-w-[86%]">
                     <div
                       className={`rounded-[16px_16px_4px_16px] border px-3.5 py-2.5 text-[13.5px] leading-relaxed font-semibold ${
                         isDark
@@ -1204,7 +1206,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
                 );
               }
               return (
-                <div key={item.id} className="flex items-start gap-2.5">
+                <div key={item.id} className="jv-msg-enter-assistant flex items-start gap-2.5">
                   <div className="mt-0.5 shrink-0">
                     <MiniOrbDot assistant={item.assistantId ?? activeAssistant} size={22} />
                   </div>
