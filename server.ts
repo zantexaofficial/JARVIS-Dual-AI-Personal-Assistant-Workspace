@@ -190,21 +190,48 @@ wss.on('connection', (clientWs: WebSocket) => {
 
 async function startServer() {
   if (!IS_PROD) {
+    const disableHmr = process.env.DISABLE_HMR === 'true';
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
         allowedHosts: true,
-        hmr:
-          process.env.DISABLE_HMR === 'true'
-            ? false
-            : {
-                server,
-                path: '/__vite_hmr',
-              },
+        ws: disableHmr
+          ? false
+          : {
+              server,
+              path: '/__vite_hmr',
+            },
       },
       appType: 'spa',
     });
+    if (disableHmr) {
+      app.get('/@vite/client', async (_req, res, next) => {
+        try {
+          const result = await vite.transformRequest('/@vite/client');
+          if (!result?.code) {
+            next();
+            return;
+          }
+          // In Vite 8 middlewareMode with ws:false, @vite/client still tries to open
+          // a WebSocket to port 24678, throwing "WebSocket closed without opened."
+          const patched = result.code
+            .replace(
+              'transport.connect(createHMRHandler(handleMessage));',
+              '/* HMR WebSocket disabled via DISABLE_HMR=true */',
+            )
+            .replace(
+              'ws.send(JSON.stringify(data));',
+              'ws?.send(JSON.stringify(data));',
+            );
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.send(patched);
+        } catch (err) {
+          next(err);
+        }
+      });
+    }
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
