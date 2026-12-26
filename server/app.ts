@@ -871,71 +871,82 @@ app.post('/api/chat', async (req, res) => {
   }
 
   try {
-    const stream = await createInteractionWithFallback({
-      model: 'gemini-3.5-flash-lite',
-      input: inputPayload,
-      system_instruction: systemInstruction,
-      ...(needsLiveSearch && !usedTavilyGrounding ? { tools: [{ type: 'google_search' }] } : {}),
-      stream: true,
-      store: false,
-      preferFallback: body.preferFallback === true,
-    });
+    let streamRetried = false;
+    const runStream = async (preferFallback: boolean) => {
+      const stream = await createInteractionWithFallback({
+        model: 'gemini-3.5-flash-lite',
+        input: inputPayload,
+        system_instruction: systemInstruction,
+        ...(needsLiveSearch && !usedTavilyGrounding ? { tools: [{ type: 'google_search' }] } : {}),
+        stream: true,
+        store: false,
+        preferFallback,
+      });
 
-    for await (const event of stream as any) {
-      if (clientClosed) break;
-      if (
-        event.event_type === 'step.delta' &&
-        event.delta &&
-        'type' in event.delta &&
-        event.delta.type === 'text' &&
-        typeof event.delta.text === 'string' &&
-        event.delta.text.length > 0
-      ) {
-        sentAnyText = true;
-        res.write(`data: ${JSON.stringify({ type: 'delta', text: event.delta.text })}\n\n`);
-      } else if (
-        event.event_type === 'step.delta' &&
-        Array.isArray(event.delta?.annotations)
-      ) {
-        for (const ann of event.delta.annotations) {
-          if (ann?.type === 'url_citation' && typeof ann.url === 'string') {
-            collectedSources.push({ url: ann.url, title: typeof ann.title === 'string' ? ann.title : undefined });
-          }
-        }
-      } else if (event.event_type === 'step.completed' && event.step) {
-        for (const src of extractSourcesFromInteraction({ steps: [event.step] })) {
-          collectedSources.push(src);
-        }
-      } else if (event.event_type === 'interaction.completed') {
+      for await (const event of stream as any) {
+        if (clientClosed) break;
         if (
-          !sentAnyText &&
-          typeof event.interaction?.output_text === 'string' &&
-          event.interaction.output_text.trim().length > 0
+          event.event_type === 'step.delta' &&
+          event.delta &&
+          'type' in event.delta &&
+          event.delta.type === 'text' &&
+          typeof event.delta.text === 'string' &&
+          event.delta.text.length > 0
         ) {
           sentAnyText = true;
-          res.write(`data: ${JSON.stringify({ type: 'delta', text: event.interaction.output_text })}\n\n`);
-        }
-        if (event.interaction) {
-          for (const src of extractSourcesFromInteraction(event.interaction)) {
+          res.write(`data: ${JSON.stringify({ type: 'delta', text: event.delta.text })}\n\n`);
+        } else if (
+          event.event_type === 'step.delta' &&
+          Array.isArray(event.delta?.annotations)
+        ) {
+          for (const ann of event.delta.annotations) {
+            if (ann?.type === 'url_citation' && typeof ann.url === 'string') {
+              collectedSources.push({ url: ann.url, title: typeof ann.title === 'string' ? ann.title : undefined });
+            }
+          }
+        } else if (event.event_type === 'step.completed' && event.step) {
+          for (const src of extractSourcesFromInteraction({ steps: [event.step] })) {
             collectedSources.push(src);
           }
+        } else if (event.event_type === 'interaction.completed') {
+          if (
+            !sentAnyText &&
+            typeof event.interaction?.output_text === 'string' &&
+            event.interaction.output_text.trim().length > 0
+          ) {
+            sentAnyText = true;
+            res.write(`data: ${JSON.stringify({ type: 'delta', text: event.interaction.output_text })}\n\n`);
+          }
+          if (event.interaction) {
+            for (const src of extractSourcesFromInteraction(event.interaction)) {
+              collectedSources.push(src);
+            }
+          }
+        } else if (event.event_type === 'error') {
+          const errText = extractReadableError(
+            new Error(
+              'error' in event && event.error && typeof event.error === 'object' && 'message' in event.error
+                ? String((event.error as { message?: unknown }).message)
+                : 'AI stream returned an error.',
+            ),
+          );
+          if (!sentAnyText && !streamRetried && !clientClosed) {
+            streamRetried = true;
+            console.warn('[api/chat] transient pre-text stream error, retrying with fallback:', errText);
+            await runStream(true);
+            return;
+          }
+          console.error('[api/chat] stream error:', errText);
+          if (!clientClosed) {
+            res.write(`data: ${JSON.stringify({ type: 'error', error: errText })}\n\n`);
+            res.end();
+          }
+          return;
         }
-      } else if (event.event_type === 'error') {
-        const errText = extractReadableError(
-          new Error(
-            'error' in event && event.error && typeof event.error === 'object' && 'message' in event.error
-              ? String((event.error as { message?: unknown }).message)
-              : 'AI stream returned an error.',
-          ),
-        );
-        console.error('[api/chat] stream error:', errText);
-        if (!clientClosed) {
-          res.write(`data: ${JSON.stringify({ type: 'error', error: errText })}\n\n`);
-          res.end();
-        }
-        return;
       }
-    }
+    };
+
+    await runStream(body.preferFallback === true);
 
     if (!clientClosed) {
       if (!sentAnyText) {
@@ -1775,15 +1786,31 @@ const activeRemindersStore = new Map<
 >();
 
 app.post('/api/push/sync-reminders', (req, res) => {
-  const body = req.body ?? {};
-  if (!isValidPushSubscription(body.subscription)) {
-    res.status(400).json({ error: 'Valid Web Push subscription required.' });
-    return;
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    if (!isValidPushSubscription(body.subscription)) {
+      res.status(400).json({ error: 'Valid Web Push subscription required.' });
+      return;
+    }
+    const endpoint = body.subscription.endpoint;
+    const rawTasks: unknown[] = Array.isArray(body.tasks) ? body.tasks : [];
+    const tasks = rawTasks
+      .filter(
+        (t): t is { taskId: string; convId: string; text: string; dueAt: string; repeat?: string; notified?: boolean } =>
+          Boolean(t) &&
+          typeof t === 'object' &&
+          typeof (t as { taskId?: unknown }).taskId === 'string' &&
+          typeof (t as { convId?: unknown }).convId === 'string' &&
+          typeof (t as { text?: unknown }).text === 'string' &&
+          typeof (t as { dueAt?: unknown }).dueAt === 'string',
+      )
+      .slice(0, 100);
+    activeRemindersStore.set(endpoint, { subscription: body.subscription, tasks });
+    res.json({ ok: true, synced: tasks.length });
+  } catch (err) {
+    console.error('[api/push/sync-reminders] error:', err);
+    res.status(200).json({ ok: false, synced: 0, error: extractReadableError(err) });
   }
-  const endpoint = body.subscription.endpoint;
-  const tasks = Array.isArray(body.tasks) ? body.tasks : [];
-  activeRemindersStore.set(endpoint, { subscription: body.subscription, tasks });
-  res.json({ ok: true, synced: tasks.length });
 });
 
 function computeNextRepeatDueAtServer(
@@ -1818,7 +1845,7 @@ function computeNextRepeatDueAtServer(
 }
 
 // Background push notification interval for closed tabs / offline reminders
-setInterval(async () => {
+const reminderInterval = setInterval(async () => {
   const cfg = getVapidConfig();
   if (!cfg) return;
   const nowMs = Date.now();
@@ -1863,6 +1890,7 @@ setInterval(async () => {
     }
   }
 }, 15000);
+reminderInterval.unref?.();
 
 // Ensure Express middleware errors return clean JSON instead of opaque 500 HTML
 app.use(

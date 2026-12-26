@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   ChevronDown,
@@ -150,6 +151,33 @@ export const IdeView: React.FC<IdeViewProps> = ({
   const highlightRef = useRef<HTMLPreElement>(null);
   const gutterRef = useRef<HTMLDivElement>(null);
   const aiEndRef = useRef<HTMLDivElement>(null);
+
+  const [isXlScreen, setIsXlScreen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1280px)').matches : true,
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(min-width: 1280px)');
+    const onChange = (ev: MediaQueryListEvent) => setIsXlScreen(ev.matches);
+    setIsXlScreen(mq.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    if (!rightOpen || isXlScreen) return;
+    const origOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCloseRightPanel();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = origOverflow;
+    };
+  }, [rightOpen, isXlScreen, onCloseRightPanel]);
 
   const profile = ASSISTANT_PROFILES[activeAssistant];
   const assistantDisplayName = resolveAssistantDisplayName(activeAssistant, settings);
@@ -1059,12 +1087,22 @@ export const IdeView: React.FC<IdeViewProps> = ({
         </section>
 
         {/* RIGHT AI CODING ASSISTANT */}
-        {rightOpen && (
-          <aside
-            aria-label="AI coding assistant"
-            className="aura-panel-glow fixed inset-y-0 right-0 z-40 flex w-[min(360px,92vw)] shrink-0 flex-col overflow-hidden rounded-l-[28px] border-y border-l xl:static xl:z-auto xl:my-2 xl:mr-2 xl:w-[350px] xl:rounded-[22px] xl:border"
-            style={{ borderColor: 'var(--border-main)' }}
-          >
+        {rightOpen && (() => {
+          const asideContent = (
+            <aside
+              aria-label="AI coding assistant"
+              className={
+                isXlScreen
+                  ? "aura-panel-glow flex shrink-0 flex-col overflow-hidden static z-auto my-2 mr-2 w-[350px] rounded-[22px] border"
+                  : "aura-panel-glow relative z-10 flex h-[100dvh] w-[min(360px,92vw)] shrink-0 flex-col overflow-hidden rounded-l-[28px] border-l shadow-2xl jv-drawer-slide-in"
+              }
+              style={{
+                borderColor: 'var(--border-main)',
+                backgroundColor: 'var(--bg-editor)',
+                paddingTop: isXlScreen ? undefined : 'max(0.75rem, env(safe-area-inset-top))',
+                paddingBottom: isXlScreen ? undefined : 'max(0.75rem, env(safe-area-inset-bottom))',
+              }}
+            >
             <div className="flex h-12 shrink-0 items-center justify-between px-4">
               <div className="flex items-center gap-2.5">
                 <AuraOrb
@@ -1380,7 +1418,28 @@ export const IdeView: React.FC<IdeViewProps> = ({
               </form>
             </div>
           </aside>
-        )}
+        );
+
+        if (isXlScreen) return asideContent;
+        if (typeof document === 'undefined') return null;
+
+        return createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="AI coding assistant drawer"
+            className="fixed inset-0 z-[60] flex justify-end xl:hidden"
+          >
+            <div
+              className="fixed inset-0 bg-black/45 backdrop-blur-[2px] transition-opacity duration-300 ease-out jv-backdrop-fade-in"
+              onClick={onCloseRightPanel}
+              aria-hidden="true"
+            />
+            {asideContent}
+          </div>,
+          document.body,
+        );
+      })()}
       </div>
 
       {/* Terracotta Status Bar matching Screen 2 reference */}

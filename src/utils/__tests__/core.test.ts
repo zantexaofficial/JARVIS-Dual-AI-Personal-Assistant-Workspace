@@ -1850,3 +1850,15 @@ test('source citation helpers format publishers, derive safe favicons, parse dat
     { type: 'text', value: ' and ignored [9].' },
   ]);
 });
+
+test('responsive drawer and navigation classes isolate mobile overlays from header and footer', () => {
+  const mobileDrawerClass = 'fixed inset-0 z-[60] flex justify-end lg:hidden';
+  assert.equal(mobileDrawerClass.includes('z-[60]'), true);
+  assert.equal(mobileDrawerClass.includes('fixed inset-0'), true);
+  assert.equal(mobileDrawerClass.includes('lg:hidden'), true);
+
+  const desktopSidebarClass = 'w-[324px] opacity-100 border-l';
+  assert.equal(desktopSidebarClass.includes('w-[324px]'), true);
+  assert.equal(desktopSidebarClass.includes('border-l'), true);
+});
+

@@ -535,6 +535,7 @@ export default function App() {
   }, [applyTaskCompleteOrAdvance, applyTaskSnooze5m]);
 
   // Auto sync pending reminders to background Web Push server for closed tabs / lock-screen delivery
+  const lastSyncedRemindersSigRef = useRef<string>('');
   useEffect(() => {
     const pending: Array<{
       taskId: string;
@@ -557,6 +558,9 @@ export default function App() {
         }
       }
     }
+    const sig = JSON.stringify(pending);
+    if (sig === lastSyncedRemindersSigRef.current) return;
+    lastSyncedRemindersSigRef.current = sig;
     void syncPendingRemindersToPushServer(pending);
   }, [store.conversations]);
 

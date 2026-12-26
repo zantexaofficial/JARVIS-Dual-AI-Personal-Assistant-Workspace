@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   ArrowUp,
@@ -504,6 +505,41 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [isNarrowSheet, setIsNarrowSheet] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 639px)').matches : false,
   );
+  const [isLgScreen, setIsLgScreen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true,
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mqLg = window.matchMedia('(min-width: 1024px)');
+    const onChangeLg = (ev: MediaQueryListEvent) => setIsLgScreen(ev.matches);
+    setIsLgScreen(mqLg.matches);
+    mqLg.addEventListener?.('change', onChangeLg);
+
+    const mqNarrow = window.matchMedia('(max-width: 639px)');
+    const onChangeNarrow = (ev: MediaQueryListEvent) => setIsNarrowSheet(ev.matches);
+    setIsNarrowSheet(mqNarrow.matches);
+    mqNarrow.addEventListener?.('change', onChangeNarrow);
+
+    return () => {
+      mqLg.removeEventListener?.('change', onChangeLg);
+      mqNarrow.removeEventListener?.('change', onChangeNarrow);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!rightOpen || isLgScreen) return;
+    const origOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCloseRightPanel();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = origOverflow;
+    };
+  }, [rightOpen, isLgScreen, onCloseRightPanel]);
   const blurTimerRef = useRef<number | null>(null);
   const menuCloseTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
@@ -1199,15 +1235,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   return (
     <div className="relative flex min-h-0 flex-1 overflow-hidden">
-      {/* Animated Mobile Backdrop for Right Workspace Drawer */}
-      <div
-        className={`fixed inset-0 z-30 bg-black/30 backdrop-blur-[1px] transition-opacity duration-300 ease-out lg:hidden ${
-          rightOpen ? 'opacity-100' : 'pointer-events-none opacity-0'
-        }`}
-        onClick={onCloseRightPanel}
-        aria-hidden="true"
-      />
-
       {/* MAIN AURA STAGE */}
       <main
         ref={stageMainRef}
@@ -2386,71 +2413,80 @@ export const HomeView: React.FC<HomeViewProps> = ({
         )}
       </main>
 
-      {/* ANIMATED CLAUDE-STYLE RIGHT WORKSPACE SIDEBAR */}
-      <aside
-          aria-label="Workspace panel"
-          aria-hidden={!rightOpen}
-          onTouchStart={(e) => {
-            const t = e.touches[0];
-            if (t) rightTouchRef.current = { x: t.clientX, y: t.clientY };
-          }}
-          onTouchEnd={(e) => {
-            const start = rightTouchRef.current;
-            rightTouchRef.current = null;
-            const t = e.changedTouches[0];
-            if (!start || !t) return;
-            const dx = t.clientX - start.x;
-            const dy = t.clientY - start.y;
-            if (dx > 52 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-              onCloseRightPanel();
+      {/* ANIMATED CLAUDE-STYLE RIGHT WORKSPACE SIDEBAR (DESKTOP & MOBILE PORTAL) */}
+      {(() => {
+        const drawerContent = (
+          <aside
+            aria-label="Workspace panel"
+            aria-hidden={!rightOpen}
+            onTouchStart={(e) => {
+              const t = e.touches[0];
+              if (t) rightTouchRef.current = { x: t.clientX, y: t.clientY };
+            }}
+            onTouchEnd={(e) => {
+              const start = rightTouchRef.current;
+              rightTouchRef.current = null;
+              const t = e.changedTouches[0];
+              if (!start || !t) return;
+              const dx = t.clientX - start.x;
+              const dy = t.clientY - start.y;
+              if (dx > 52 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+                onCloseRightPanel();
+              }
+            }}
+            className={
+              isLgScreen
+                ? `hidden lg:flex shrink-0 touch-pan-y flex-col overflow-hidden border-l transition-[width,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] h-full ${
+                    rightOpen
+                      ? 'w-[324px] opacity-100 border-l'
+                      : 'pointer-events-none w-0 border-0 opacity-0'
+                  }`
+                : `relative z-10 flex h-[100dvh] w-[88vw] max-w-[344px] flex-col overflow-hidden rounded-l-[28px] border-l shadow-2xl transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] jv-drawer-slide-in ${
+                    rightOpen ? 'translate-x-0' : 'translate-x-full pointer-events-none'
+                  }`
             }
-          }}
-          className={`fixed inset-y-0 right-0 z-40 flex shrink-0 touch-pan-y flex-col overflow-hidden rounded-l-[28px] border-y border-l transition-[transform,width,margin,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] lg:static lg:z-auto lg:h-full lg:rounded-none lg:border-l lg:border-y-0 lg:my-0 lg:mr-0 ${
-            rightOpen
-              ? 'w-[88vw] max-w-[344px] translate-x-0 opacity-100 lg:w-[324px] lg:border-l'
-              : 'pointer-events-none w-[88vw] max-w-[344px] translate-x-full border-transparent opacity-0 lg:w-0 lg:translate-x-0 lg:border-0 lg:opacity-0'
-          }`}
-          style={{
-            backgroundColor: 'var(--bg-sidebar)',
-            borderColor: 'var(--border-soft)',
-            color: 'var(--text-primary)',
-            boxShadow: rightOpen ? '0 4px 24px rgba(42, 31, 23, 0.08)' : 'none',
-          }}
-        >
-          <div className="flex h-full w-[88vw] max-w-[344px] shrink-0 flex-col lg:w-[324px]">
-            {/* Claude-Matched Editorial Header */}
-            <div className="flex shrink-0 items-center justify-between px-5 pt-4 pb-2.5">
-              <div className="flex min-w-0 items-center gap-2">
-                <h2 className="font-serif-display text-[21px] leading-none font-medium tracking-[-0.02em]">
-                  Workspace
-                </h2>
-                {analyzingWorkspace && (
-                  <span
-                    className="h-2 w-2 shrink-0 animate-pulse rounded-full"
-                    style={{ backgroundColor: profile.accentHex }}
-                    title="Analyzing conversation"
-                  />
-                )}
+            style={{
+              backgroundColor: 'var(--bg-sidebar)',
+              borderColor: 'var(--border-soft)',
+              color: 'var(--text-primary)',
+              paddingTop: isLgScreen ? undefined : 'max(0.75rem, env(safe-area-inset-top))',
+              paddingBottom: isLgScreen ? undefined : 'max(0.75rem, env(safe-area-inset-bottom))',
+            }}
+          >
+            <div className={`flex h-full min-h-0 flex-1 flex-col ${isLgScreen ? 'w-[324px] shrink-0' : 'w-full'}`}>
+              {/* Claude-Matched Editorial Header */}
+              <div className="flex shrink-0 items-center justify-between px-5 pt-3.5 pb-2.5">
+                <div className="flex min-w-0 items-center gap-2">
+                  <h2 className="font-serif-display text-[21px] leading-none font-medium tracking-[-0.02em]">
+                    Workspace
+                  </h2>
+                  {analyzingWorkspace && (
+                    <span
+                      className="h-2 w-2 shrink-0 animate-pulse rounded-full"
+                      style={{ backgroundColor: profile.accentHex }}
+                      title="Analyzing conversation"
+                    />
+                  )}
+                </div>
+                <button
+                  type="button"
+                  tabIndex={rightOpen ? 0 : -1}
+                  onClick={onCloseRightPanel}
+                  aria-label="Close details panel"
+                  title="Hide workspace panel (Ctrl+Alt+B)"
+                  className="jv-hover jv-press jv-focus flex h-9 w-9 items-center justify-center rounded-full border-0 transition-colors hover:bg-black/5 dark:hover:bg-white/10 lg:h-8 lg:w-8"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  <PanelRightClose size={17} className="hidden lg:block" />
+                  <X size={20} className="lg:hidden" />
+                </button>
               </div>
-              <button
-                type="button"
-                tabIndex={rightOpen ? 0 : -1}
-                onClick={onCloseRightPanel}
-                aria-label="Close details panel"
-                title="Hide workspace panel (Ctrl+Alt+B)"
-                className="jv-hover jv-focus flex h-10 w-10 items-center justify-center rounded-full border-0 bg-transparent lg:h-8 lg:w-8"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <PanelRightClose size={17} className="hidden lg:block" />
-                <X size={18} className="lg:hidden" />
-              </button>
-            </div>
 
-            {/* Claude-Matched Segmented Tab Strip */}
-            <div
-              role="tablist"
-              aria-label="Workspace tabs"
-              className="mx-4 mb-3 flex shrink-0 gap-0.5 rounded-xl p-1"
+              {/* Claude-Matched Segmented Tab Strip */}
+              <div
+                role="tablist"
+                aria-label="Workspace tabs"
+                className="mx-4 mb-3 flex shrink-0 gap-0.5 rounded-xl p-1 overflow-x-auto no-scrollbar"
               style={{
                 backgroundColor: 'var(--bg-subtle)',
                 boxShadow: 'inset 0 1px 2px rgba(42,31,23,0.04)',
@@ -2480,7 +2516,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     aria-selected={on}
                     type="button"
                     onClick={() => setRightTab(id)}
-                    className="jv-focus h-8 flex-1 rounded-lg border-0 px-1 text-[11.5px] font-semibold whitespace-nowrap transition-all"
+                    className="jv-focus h-8 shrink-0 min-w-[max-content] flex-1 rounded-lg border-0 px-2.5 text-[11.5px] font-semibold whitespace-nowrap transition-all"
                     style={{
                       backgroundColor: on ? 'var(--bg-card-solid)' : 'transparent',
                       color: on ? 'var(--text-primary)' : 'var(--text-muted)',
@@ -3632,8 +3668,36 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </div>
               )}
             </div>
-          </div>
-        </aside>
+            </div>
+          </aside>
+        );
+
+        if (isLgScreen) {
+          return drawerContent;
+        }
+
+        if (!rightOpen || typeof document === 'undefined') {
+          return null;
+        }
+
+        return createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Workspace drawer"
+            className="fixed inset-0 z-[60] flex justify-end lg:hidden"
+          >
+            {/* Animated Backdrop covering full viewport including header & footer */}
+            <div
+              className="fixed inset-0 bg-black/45 backdrop-blur-[2px] transition-opacity duration-300 ease-out jv-backdrop-fade-in"
+              onClick={onCloseRightPanel}
+              aria-hidden="true"
+            />
+            {drawerContent}
+          </div>,
+          document.body,
+        );
+      })()}
 
       {/* Full-Screen Glass Camera Capture Experience */}
       <CameraModal

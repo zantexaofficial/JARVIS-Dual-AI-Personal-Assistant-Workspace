@@ -35,7 +35,7 @@ server.on('upgrade', (req, socket, head) => {
     });
     return;
   }
-  if (IS_PROD || pathname !== '/__vite_hmr') {
+  if (IS_PROD || process.env.DISABLE_HMR === 'true' || pathname !== '/__vite_hmr') {
     socket.destroy();
   }
 });
@@ -195,10 +195,13 @@ async function startServer() {
       server: {
         middlewareMode: true,
         allowedHosts: true,
-        ws: {
-          server,
-          path: '/__vite_hmr',
-        },
+        hmr:
+          process.env.DISABLE_HMR === 'true'
+            ? false
+            : {
+                server,
+                path: '/__vite_hmr',
+              },
       },
       appType: 'spa',
     });

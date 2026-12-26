@@ -84,9 +84,10 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          // vite-plugin-pwa's dev entry point calls import.meta.hot.send(),
-          // which throws when Vite HMR is disabled via DISABLE_HMR=true.
-          enabled: process.env.DISABLE_HMR !== 'true',
+          // Disable dev-mode SW injection because vite-plugin-pwa calls
+          // import.meta.hot.send(), which throws in proxied previews where
+          // Vite's HMR WebSocket cannot connect. Production builds still emit the full SW.
+          enabled: false,
           type: 'module',
         },
       }),
