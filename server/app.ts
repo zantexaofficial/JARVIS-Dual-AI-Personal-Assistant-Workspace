@@ -1227,29 +1227,43 @@ app.post('/api/tts', async (req, res) => {
     let synthesisPromise = ttsInFlightSynthesis.get(cacheKey);
     if (!synthesisPromise) {
       synthesisPromise = (async () => {
-        const interaction: any = await createInteractionWithFallback({
-          model: lastHealthyTtsModel || 'gemini-3.8-flash-tts',
-          apiVersion: 'v1beta',
-          input: [
-            {
-              type: 'text',
-              text: cleaned,
-              annotations: [{ type: 'speech_metadata', style }],
-            },
-          ],
-          response_format: { type: 'audio' },
-          generation_config: {
-            speech_config: [{ language: 'en-US', voice }],
-          },
-          store: false,
-        });
+        let lastErr: unknown = null;
+        for (const key of getApiKeys()) {
+          for (const model of ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts']) {
+            try {
+              const audioClient = new GoogleGenAI({
+                apiKey: key,
+                apiVersion: 'v1beta',
+                httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+              });
+              const interaction: any = await audioClient.interactions.create({
+                model,
+                input: [
+                  {
+                    type: 'text',
+                    text: cleaned,
+                    annotations: [{ type: 'speech_metadata', style }],
+                  },
+                ],
+                response_format: { type: 'audio' },
+                generation_config: {
+                  speech_config: [{ language: 'en-US', voice }],
+                },
+                store: false,
+              });
 
-        const audioData = interaction.output_audio?.data;
-        if (!audioData || typeof audioData !== 'string') {
-          throw new Error('No audio returned from speech synthesizer.');
+              const audioData = interaction.output_audio?.data;
+              if (audioData && typeof audioData === 'string') {
+                setCachedTtsAudio(cacheKey, audioData, voice);
+                lastHealthyTtsModel = model;
+                return audioData;
+              }
+            } catch (err) {
+              lastErr = err;
+            }
+          }
         }
-        setCachedTtsAudio(cacheKey, audioData, voice);
-        return audioData;
+        throw lastErr || new Error('No audio returned from speech synthesizer.');
       })().finally(() => {
         ttsInFlightSynthesis.delete(cacheKey);
       });

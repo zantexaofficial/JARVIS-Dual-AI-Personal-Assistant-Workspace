@@ -654,12 +654,6 @@ export default function App() {
       }
 
       setFirebaseUser(user);
-      if (!user.emailVerified) {
-        setUserProfile(null);
-        setWorkspaceLoading(false);
-        setAuthReady(true);
-        return;
-      }
 
       const sessionConvId =
         typeof window !== 'undefined'
@@ -749,7 +743,7 @@ export default function App() {
           saveCachedWorkspaceSnapshot(user.uid, profile, mergedState);
         }
 
-        syncEnabledRef.current = profile.onboardingCompleted;
+        syncEnabledRef.current = Boolean(user?.uid);
       } catch (err) {
         if (!hasWarmCache) {
           const cleanMsg = cleanErrorMessage(err);
@@ -999,8 +993,7 @@ export default function App() {
   }, [flushCloudSync]);
 
   // Real-time cross-device Firestore synchronization (conversations, memories, projects)
-  const activeSyncUid =
-    firebaseUser?.emailVerified && userProfile?.onboardingCompleted ? firebaseUser.uid : '';
+  const activeSyncUid = firebaseUser?.uid || '';
   useEffect(() => {
     if (!activeSyncUid) return;
 

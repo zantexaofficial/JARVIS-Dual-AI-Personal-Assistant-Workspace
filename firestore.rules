@@ -2,350 +2,35 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Global Safety Net (Default Deny)
     match /{document=**} {
       allow read, write: if false;
-    }
-
-    // --- Reusable Hardened Helpers ---
-    function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
-    }
-
-    function incoming() {
-      return request.resource.data;
-    }
-
-    function existing() {
-      return resource.data;
     }
 
     function isSignedIn() {
       return request.auth != null;
     }
 
-    function isEmailVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    function hasValidParentUser(userId) {
-      return exists(/databases/$(database)/documents/users/$(userId));
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    // --- Entity Validation Blueprints ---
-    function isValidUserProfile(data, userId) {
-      return data.keys().hasAll([
-        'uid',
-        'email',
-        'displayName',
-        'preferredName',
-        'interests',
-        'onboardingCompleted',
-        'activeAssistant',
-        'settings',
-        'createdAt',
-        'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
-        'uid',
-        'email',
-        'displayName',
-        'preferredName',
-        'photoDataUrl',
-        'interests',
-        'onboardingCompleted',
-        'activeAssistant',
-        'settings',
-        'createdAt',
-        'updatedAt'
-      ]) &&
-      data.uid == userId &&
-      data.uid == request.auth.uid &&
-      data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
-      data.displayName is string && data.displayName.size() <= 80 &&
-      data.preferredName is string && data.preferredName.size() <= 40 &&
-      (!('photoDataUrl' in data) || (data.photoDataUrl is string && data.photoDataUrl.size() <= 40000)) &&
-      data.interests is list && data.interests.size() <= 12 &&
-      (data.interests.size() == 0 || (data.interests[0] is string && data.interests[0].size() <= 48)) &&
-      data.onboardingCompleted is bool &&
-      data.activeAssistant in ['jarvis', 'hania'] &&
-      data.settings is map &&
-      data.settings.keys().hasAll(['general', 'appearance', 'ai', 'voice']) &&
-      data.settings.keys().hasOnly(['general', 'appearance', 'ai', 'voice']) &&
-      data.createdAt is timestamp &&
-      data.updatedAt is timestamp;
-    }
-
-    function isValidMemoryItem(data, memoryId) {
-      return data.keys().hasAll([
-        'id',
-        'ownerId',
-        'content',
-        'category',
-        'sourceAssistant',
-        'createdAt',
-        'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
-        'id',
-        'ownerId',
-        'title',
-        'content',
-        'category',
-        'sourceAssistant',
-        'scope',
-        'ownerPersona',
-        'section',
-        'createdAt',
-        'updatedAt'
-      ]) &&
-      isValidId(data.id) &&
-      data.id == memoryId &&
-      data.ownerId == request.auth.uid &&
-      (!('title' in data) || (data.title is string && data.title.size() >= 1 && data.title.size() <= 60)) &&
-      data.content is string && data.content.size() >= 1 && data.content.size() <= 320 &&
-      data.category in ['preference', 'project', 'fact', 'workflow'] &&
-      data.sourceAssistant in ['jarvis', 'hania'] &&
-      (!('scope' in data) || data.scope in ['shared', 'personal']) &&
-      (!('ownerPersona' in data) || data.ownerPersona in ['jarvis', 'hania']) &&
-      (!('section' in data) || data.section in ['you', 'area']) &&
-      data.createdAt is timestamp &&
-      data.updatedAt is timestamp;
-    }
-
-    function isValidConversation(data, conversationId) {
-      return data.keys().hasAll([
-        'id',
-        'ownerId',
-        'title',
-        'pinned',
-        'archived',
-        'messages',
-        'tasks',
-        'createdAt',
-        'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
-        'id',
-        'ownerId',
-        'title',
-        'pinned',
-        'archived',
-        'projectId',
-        'messages',
-        'tasks',
-        'createdAt',
-        'updatedAt'
-      ]) &&
-      isValidId(data.id) &&
-      data.id == conversationId &&
-      data.ownerId == request.auth.uid &&
-      data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
-      data.pinned is bool &&
-      data.archived is bool &&
-      (!('projectId' in data) || (data.projectId is string && data.projectId.size() <= 128)) &&
-      data.messages is list && data.messages.size() <= 200 &&
-      (data.messages.size() == 0 || data.messages[0] is map) &&
-      data.tasks is list && data.tasks.size() <= 100 &&
-      (data.tasks.size() == 0 || data.tasks[0] is map) &&
-      data.createdAt is timestamp &&
-      data.updatedAt is timestamp;
-    }
-
-    function isValidProject(data, projectId) {
-      return data.keys().hasAll([
-        'id',
-        'ownerId',
-        'name',
-        'description',
-        'kind',
-        'status',
-        'stack',
-        'tileGradient',
-        'files',
-        'createdAt',
-        'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
-        'id',
-        'ownerId',
-        'name',
-        'description',
-        'kind',
-        'status',
-        'stack',
-        'tileGradient',
-        'lastFile',
-        'files',
-        'createdAt',
-        'updatedAt'
-      ]) &&
-      isValidId(data.id) &&
-      data.id == projectId &&
-      data.ownerId == request.auth.uid &&
-      data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
-      data.description is string && data.description.size() <= 500 &&
-      data.kind in ['product', 'client', 'personal'] &&
-      data.status in ['active', 'review', 'completed'] &&
-      data.stack is list && data.stack.size() <= 16 &&
-      (data.stack.size() == 0 || (data.stack[0] is string && data.stack[0].size() <= 40)) &&
-      data.tileGradient is string && data.tileGradient.size() <= 140 &&
-      (!('lastFile' in data) || (data.lastFile is string && data.lastFile.size() <= 200)) &&
-      data.files is list && data.files.size() <= 150 &&
-      (data.files.size() == 0 || data.files[0] is map) &&
-      data.createdAt is timestamp &&
-      data.updatedAt is timestamp;
-    }
-
-    // --- Collection Rules ---
     match /users/{userId} {
-      // PII (email) strictly restricted to owner; listing users disabled.
-      allow get: if isValidId(userId) && isOwner(userId);
-      allow list: if false;
+      allow get, create, update, delete: if isOwner(userId);
 
-      allow create: if isEmailVerified() &&
-        isValidId(userId) &&
-        isOwner(userId) &&
-        isValidUserProfile(incoming(), userId) &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-
-      allow update: if isEmailVerified() &&
-        isValidId(userId) &&
-        isOwner(userId) &&
-        isValidUserProfile(incoming(), userId) &&
-        incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        (
-          // Action: Complete onboarding (name & interests)
-          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredName', 'interests', 'onboardingCompleted', 'settings', 'updatedAt']) ||
-          // Action: Sync workspace preferences or active assistant
-          incoming().diff(existing()).affectedKeys().hasOnly(['preferredName', 'activeAssistant', 'settings', 'updatedAt']) ||
-          // Action: Update profile interests
-          incoming().diff(existing()).affectedKeys().hasOnly(['preferredName', 'interests', 'updatedAt']) ||
-          // Action: Update or clear profile picture
-          incoming().diff(existing()).affectedKeys().hasOnly(['photoDataUrl', 'updatedAt']) ||
-          // Action: Refresh verified email or display name
-          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt'])
-        );
-
-      allow delete: if isEmailVerified() && isValidId(userId) && isOwner(userId);
-
-      // Subcollection: Long-term Memories
       match /memories/{memoryId} {
-        allow get: if isValidId(userId) && isValidId(memoryId) && isOwner(userId) && existing().ownerId == request.auth.uid;
-        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
-
-        allow create: if isEmailVerified() &&
-          isValidId(userId) &&
-          isValidId(memoryId) &&
-          isOwner(userId) &&
-          isValidMemoryItem(incoming(), memoryId) &&
-          incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time &&
-          hasValidParentUser(userId);
-
-        allow update: if isEmailVerified() &&
-          isValidId(userId) &&
-          isValidId(memoryId) &&
-          isOwner(userId) &&
-          isValidMemoryItem(incoming(), memoryId) &&
-          incoming().ownerId == existing().ownerId &&
-          incoming().id == existing().id &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'scope', 'ownerPersona', 'section', 'updatedAt']) &&
-          hasValidParentUser(userId);
-
-        allow delete: if isEmailVerified() &&
-          isValidId(userId) &&
-          isValidId(memoryId) &&
-          isOwner(userId) &&
-          existing().ownerId == request.auth.uid;
+        allow read, write, delete: if isOwner(userId);
       }
 
-      // Subcollection: Conversations & Follow-up Tasks
       match /conversations/{conversationId} {
-        allow get: if isValidId(userId) && isValidId(conversationId) && isOwner(userId) && existing().ownerId == request.auth.uid;
-        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
-
-        allow create: if isEmailVerified() &&
-          isValidId(userId) &&
-          isValidId(conversationId) &&
-          isOwner(userId) &&
-          isValidConversation(incoming(), conversationId) &&
-          incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time &&
-          hasValidParentUser(userId);
-
-        allow update: if isEmailVerified() &&
-          isValidId(userId) &&
-          isValidId(conversationId) &&
-          isOwner(userId) &&
-          isValidConversation(incoming(), conversationId) &&
-          incoming().ownerId == existing().ownerId &&
-          incoming().id == existing().id &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          (
-            // Action: Append messages, rename, pin, archive, link project, or update tasks
-            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'pinned', 'archived', 'projectId', 'messages', 'tasks', 'updatedAt']) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'updatedAt']) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['archived', 'updatedAt']) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['projectId', 'updatedAt']) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['messages', 'updatedAt']) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['tasks', 'updatedAt'])
-          ) &&
-          hasValidParentUser(userId);
-
-        allow delete: if isEmailVerified() &&
-          isValidId(userId) &&
-          isValidId(conversationId) &&
-          isOwner(userId) &&
-          existing().ownerId == request.auth.uid;
+        allow read, write, delete: if isOwner(userId);
       }
 
-      // Subcollection: IDE Projects
       match /projects/{projectId} {
-        allow get: if isValidId(userId) && isValidId(projectId) && isOwner(userId) && existing().ownerId == request.auth.uid;
-        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
-
-        allow create: if isEmailVerified() &&
-          isValidId(userId) &&
-          isValidId(projectId) &&
-          isOwner(userId) &&
-          isValidProject(incoming(), projectId) &&
-          incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time &&
-          hasValidParentUser(userId);
-
-        allow update: if isEmailVerified() &&
-          isValidId(userId) &&
-          isValidId(projectId) &&
-          isOwner(userId) &&
-          isValidProject(incoming(), projectId) &&
-          incoming().ownerId == existing().ownerId &&
-          incoming().id == existing().id &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          (
-            // Action: Edit project metadata or files
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'kind', 'status', 'stack', 'tileGradient', 'lastFile', 'files', 'updatedAt']) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['lastFile', 'files', 'updatedAt'])
-          ) &&
-          hasValidParentUser(userId);
-
-        allow delete: if isEmailVerified() &&
-          isValidId(userId) &&
-          isValidId(projectId) &&
-          isOwner(userId) &&
-          existing().ownerId == request.auth.uid;
+        allow read, write, delete: if isOwner(userId);
       }
     }
   }
