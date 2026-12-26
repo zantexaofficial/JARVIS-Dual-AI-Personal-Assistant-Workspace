@@ -2056,5 +2056,74 @@ test('decideWebSearch intelligently triggers only for live/external/explicit que
   assert.equal(codingFollowup.shouldSearch, false);
 });
 
+test('voicePreview sequences real Hania Kore and Jarvis Charon voices, caches audio, and handles fallback safely', async () => {
+  const {
+    VOICE_PREVIEW_TURNS,
+    buildVoicePreviewSequence,
+    buildTtsCacheKey,
+    fetchPreviewTtsAudio,
+  } = await import('../voicePreview.ts');
+
+  // Ensure real distinct persona voices match ASSISTANT_PROFILES ('Kore' & 'Charon')
+  assert.equal(VOICE_PREVIEW_TURNS[0].assistantId, 'hania');
+  assert.equal(VOICE_PREVIEW_TURNS[0].voice, 'Kore');
+  assert.equal(VOICE_PREVIEW_TURNS[1].assistantId, 'jarvis');
+  assert.equal(VOICE_PREVIEW_TURNS[1].voice, 'Charon');
+
+  // Sequence reordering prioritizes currently focused persona
+  const jarvisFirst = buildVoicePreviewSequence('jarvis');
+  assert.equal(jarvisFirst[0].assistantId, 'jarvis');
+  assert.equal(jarvisFirst[1].assistantId, 'hania');
+
+  const haniaFirst = buildVoicePreviewSequence('both');
+  assert.equal(haniaFirst[0].assistantId, 'hania');
+
+  // Caching avoids duplicate /api/tts network calls
+  const cache = new Map<string, string>();
+  let fetchCalls = 0;
+  const mockFetch = (async () => {
+    fetchCalls += 1;
+    return {
+      ok: true,
+      json: async () => ({ audioBase64: 'UklGRFakeWavData' }),
+    } as unknown as Response;
+  }) as typeof fetch;
+
+  const first = await fetchPreviewTtsAudio({
+    turn: VOICE_PREVIEW_TURNS[0],
+    cache,
+    fetcher: mockFetch,
+  });
+  assert.equal(first.audioBase64, 'UklGRFakeWavData');
+  assert.equal(first.fromCache, false);
+  assert.equal(first.fallbackToBrowser, false);
+  assert.equal(fetchCalls, 1);
+
+  const key = buildTtsCacheKey('hania', 'Kore', VOICE_PREVIEW_TURNS[0].spokenText);
+  assert.equal(cache.get(key), 'UklGRFakeWavData');
+
+  const second = await fetchPreviewTtsAudio({
+    turn: VOICE_PREVIEW_TURNS[0],
+    cache,
+    fetcher: mockFetch,
+  });
+  assert.equal(second.fromCache, true);
+  assert.equal(fetchCalls, 1);
+
+  // Graceful fallback when /api/tts indicates browser fallback or non-ok
+  const quotaFetch = (async () => ({
+    ok: true,
+    json: async () => ({ audioBase64: null, fallback: 'browser' }),
+  }) as unknown as Response) as typeof fetch;
+  const fallbackRes = await fetchPreviewTtsAudio({
+    turn: VOICE_PREVIEW_TURNS[1],
+    cache,
+    fetcher: quotaFetch,
+  });
+  assert.equal(fallbackRes.audioBase64, null);
+  assert.equal(fallbackRes.fallbackToBrowser, true);
+});
+
+
 
 

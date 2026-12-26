@@ -118,6 +118,9 @@ export default defineConfig(() => {
         'react-dom',
         'react-dom/client',
         'lucide-react',
+        'three',
+        'three/addons/controls/OrbitControls.js',
+        'three/addons/environments/RoomEnvironment.js',
         'firebase/app',
         'firebase/auth',
         'firebase/firestore',
@@ -127,6 +130,7 @@ export default defineConfig(() => {
       dedupe: [
         'react',
         'react-dom',
+        'three',
         'firebase',
         'firebase/app',
         'firebase/auth',
