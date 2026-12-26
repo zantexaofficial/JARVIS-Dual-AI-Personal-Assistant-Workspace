@@ -741,7 +741,7 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
             onCloseSidebar();
           }
         }}
-        className={`fixed inset-y-0 left-0 z-50 flex shrink-0 touch-pan-y flex-col overflow-hidden rounded-r-[28px] border-y border-r transition-[transform,width,margin,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] lg:static lg:z-auto lg:my-2.5 lg:rounded-[24px] ${
+        className={`fixed inset-y-0 left-0 z-50 flex shrink-0 touch-pan-y flex-col overflow-hidden rounded-r-[28px] border-y border-r pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] transition-[transform,width,margin,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] lg:static lg:z-auto lg:my-2.5 lg:rounded-[24px] lg:pt-0 lg:pb-0 lg:pl-0 ${
           open
             ? 'w-[86vw] max-w-[336px] translate-x-0 opacity-100 lg:ml-2.5 lg:w-[272px] lg:border'
             : 'pointer-events-none w-[86vw] max-w-[336px] -translate-x-full border-transparent opacity-0 lg:hidden'
@@ -1202,7 +1202,7 @@ export const MobileFooterNav: React.FC<MobileFooterNavProps> = ({
     <nav
       aria-label="Navigation"
       aria-hidden={hidden}
-      className={`fixed right-0 bottom-0 left-0 z-30 grid h-14 grid-cols-5 items-center border-0 px-3 pb-[env(safe-area-inset-bottom)] transition-[transform,opacity] duration-200 ease-out md:hidden ${
+      className={`fixed right-0 bottom-0 left-0 z-30 grid h-[calc(3.5rem+env(safe-area-inset-bottom))] grid-cols-5 items-center border-0 px-3 pb-[env(safe-area-inset-bottom)] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] transition-[transform,opacity] duration-200 ease-out md:hidden ${
         hidden ? 'pointer-events-none translate-y-full opacity-0' : 'translate-y-0 opacity-100'
       }`}
       style={{

@@ -28,6 +28,7 @@ import {
 } from './services/firestoreService.ts';
 import { Tooltip } from './components/Tooltip.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
+import { resolvePwaThemeColor } from './utils/usePWAInstall.ts';
 import {
   LiquidNotificationCenter,
   type LiquidToastNotice,
@@ -2252,6 +2253,33 @@ export default function App() {
   const isVoiceDark = screen === 'live-voice' && effectiveTheme === 'dark';
   const showRightToggle = screen === 'home' || screen === 'ide';
 
+  const previewSkeleton =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('previewSkeleton') === '1';
+
+  // Keep OS status-bar & desktop PWA titlebar theme-color synchronized edge-to-edge
+  useEffect(() => {
+    const showingWorkspaceOrSkeleton =
+      previewSkeleton ||
+      !authReady ||
+      workspaceLoading ||
+      Boolean(firebaseUser && firebaseUser.emailVerified);
+    const showingLiveWorkspace = Boolean(
+      !previewSkeleton && authReady && !workspaceLoading && firebaseUser && firebaseUser.emailVerified,
+    );
+    const metaTheme = resolvePwaThemeColor({
+      isAuthenticatedShell: showingWorkspaceOrSkeleton,
+      isVoiceDark: showingLiveWorkspace ? isVoiceDark : false,
+      effectiveAssistant,
+      effectiveTheme,
+    });
+    const metaEl = document.querySelector('meta[name="theme-color"]');
+    if (metaEl && metaEl.getAttribute('content') !== metaTheme) {
+      metaEl.setAttribute('content', metaTheme);
+    }
+    document.documentElement.style.backgroundColor = metaTheme;
+  }, [previewSkeleton, authReady, workspaceLoading, firebaseUser, isVoiceDark, effectiveAssistant, effectiveTheme]);
+
   const handleToggleTheme = () => {
     setStore((prev) => ({
       ...prev,
@@ -2565,10 +2593,6 @@ export default function App() {
     [firebaseUser?.uid, showLiquidToast],
   );
 
-  const previewSkeleton =
-    typeof window !== 'undefined' &&
-    new URLSearchParams(window.location.search).get('previewSkeleton') === '1';
-
   if (previewSkeleton || !authReady || workspaceLoading) {
     return (
       <WorkspaceSkeleton
@@ -2639,7 +2663,7 @@ export default function App() {
     <div
       onTouchStart={handleRootTouchStart}
       onTouchEnd={handleRootTouchEnd}
-      className={`flex h-full w-full overflow-hidden ${
+      className={`flex h-[100dvh] max-h-[100dvh] w-full overflow-hidden overscroll-none pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] ${
         effectiveAssistant === 'hania' ? 'assistant-hania' : ''
       }`}
       style={{
@@ -2767,7 +2791,7 @@ export default function App() {
       >
         {/* Claude-Style Realistic Top Navigation Bar */}
         <header
-          className="relative flex h-[56px] shrink-0 items-center justify-between gap-2 px-3 sm:px-3.5 md:h-[52px] md:px-4"
+          className="relative flex min-h-[56px] h-[calc(56px+env(safe-area-inset-top))] shrink-0 items-center justify-between gap-2 px-3 pt-[env(safe-area-inset-top)] sm:px-3.5 md:h-[calc(52px+env(safe-area-inset-top))] md:px-4"
           style={{
             backgroundColor: 'transparent',
             color: isVoiceDark ? '#FFE9D2' : 'var(--text-primary)',

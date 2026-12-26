@@ -43,7 +43,7 @@ export const WorkspaceSkeleton: React.FC<WorkspaceSkeletonProps> = ({
       role="status"
       aria-busy="true"
       aria-label={statusText}
-      className="flex h-full w-full overflow-hidden select-none"
+      className="flex h-[100dvh] max-h-[100dvh] w-full overflow-hidden overscroll-none select-none pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
       style={{
         backgroundColor: 'var(--bg-canvas)',
         color: 'var(--text-primary)',
@@ -128,8 +128,8 @@ export const WorkspaceSkeleton: React.FC<WorkspaceSkeletonProps> = ({
 
       {/* Right Workspace Column */}
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Top Bar Skeleton (exact h-[58px] md:h-[52px] 3-column grid) */}
-        <header className="grid h-[58px] shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 px-3.5 md:h-[52px] md:px-4">
+        {/* Top Bar Skeleton (exact h-[58px] md:h-[52px] 3-column grid + safe-area top) */}
+        <header className="grid h-[calc(58px+env(safe-area-inset-top))] shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 px-3.5 pt-[env(safe-area-inset-top)] md:h-[calc(52px+env(safe-area-inset-top))] md:px-4">
           {/* Left slot: Mobile drawer trigger skeleton + desktop header title skeleton */}
           <div className="flex min-w-0 items-center gap-2">
             <div
@@ -268,7 +268,7 @@ export const WorkspaceSkeleton: React.FC<WorkspaceSkeletonProps> = ({
       {/* Mobile Bottom Footer Skeleton */}
       <nav
         aria-hidden="true"
-        className="fixed right-0 bottom-0 left-0 z-30 grid h-14 grid-cols-5 items-center border-0 px-3 pb-[env(safe-area-inset-bottom)] md:hidden"
+        className="fixed right-0 bottom-0 left-0 z-30 grid h-[calc(3.5rem+env(safe-area-inset-bottom))] grid-cols-5 items-center border-0 px-3 pb-[env(safe-area-inset-bottom)] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] md:hidden"
         style={{
           backgroundColor: 'var(--bg-editor)',
           boxShadow: isDarkUi

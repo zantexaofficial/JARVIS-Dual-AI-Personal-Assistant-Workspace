@@ -94,7 +94,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
 
   return (
     <div
-      className="aura-stage-bg flex min-h-screen w-full items-center justify-center overflow-y-auto px-4 py-8 sm:px-6"
+      className="aura-stage-bg flex min-h-[100dvh] w-full items-center justify-center overflow-y-auto px-4 pt-[max(2rem,env(safe-area-inset-top))] pb-[max(2rem,env(safe-area-inset-bottom))] sm:px-6"
       style={{ color: 'var(--text-primary)' }}
     >
       <div

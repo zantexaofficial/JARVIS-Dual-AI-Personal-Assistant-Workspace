@@ -981,7 +981,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
         </div>
 
         {/* Bottom Dock */}
-        <div className="absolute right-0 bottom-[68px] left-0 flex items-center justify-center gap-3 px-4 lg:bottom-6">
+        <div className="absolute right-0 bottom-[calc(68px+env(safe-area-inset-bottom))] left-0 flex items-center justify-center gap-3 px-4 lg:bottom-[max(1.5rem,env(safe-area-inset-bottom))]">
           {(conn === 'idle' || conn === 'error') && (
             <>
               <button
@@ -1122,7 +1122,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
       {chatOpen && (
         <aside
           aria-label="Conversation"
-          className="fixed inset-y-0 right-0 z-40 flex w-full max-w-[380px] shrink-0 flex-col overflow-hidden rounded-l-[28px] border-y border-l sm:static sm:z-auto sm:my-2 sm:mr-2 sm:rounded-[22px] sm:border"
+          className="fixed inset-y-0 right-0 z-40 flex w-full max-w-[380px] shrink-0 flex-col overflow-hidden rounded-l-[28px] border-y border-l pt-[env(safe-area-inset-top)] sm:static sm:z-auto sm:my-2 sm:mr-2 sm:rounded-[22px] sm:border sm:pt-0"
           style={{
             backgroundColor: isDark ? (isHania ? '#0B0609' : '#090705') : 'var(--bg-card-solid)',
             borderColor: isDark ? '#261A10' : 'var(--border-card)',

@@ -54,7 +54,7 @@ export const PWAInstallButton: React.FC = () => {
           <div
             role="dialog"
             aria-modal="true"
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]"
             onClick={() => setShowIOSGuide(false)}
           >
             <div
@@ -79,7 +79,7 @@ export const PWAInstallButton: React.FC = () => {
               </div>
               <p className="text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
                 1. Tap the <strong>Share</strong> button in your Safari toolbar.<br />
-                2. Scroll down and tap <strong>Add to Home Screen</strong>.
+                2. Scroll down and tap <strong>Add to Home Screen</strong> to launch in full screen without browser bars.
               </p>
               <button
                 type="button"

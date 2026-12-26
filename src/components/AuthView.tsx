@@ -857,7 +857,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       {/* Main UI Overlay */}
       <div className={`content-layer${fullScreen3D ? ' hidden' : ''}`}>
         {/* Floating Top Navigation */}
-        <nav className="fixed top-4 left-1/2 -translate-x-1/2 w-[92%] max-w-5xl z-50">
+        <nav className="fixed top-[calc(1rem+env(safe-area-inset-top))] left-1/2 -translate-x-1/2 w-[92%] max-w-5xl z-50">
           <div className="cyber-glass rounded-full px-4 sm:px-5 py-2.5 sm:py-3 flex items-center justify-between gap-2">
             <a
               href="#top"
@@ -1106,7 +1106,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             {/* HERO SECTION */}
             <section
               id="top"
-              className="min-h-screen flex flex-col items-center justify-center px-4 pt-24 pb-16 text-center"
+              className="min-h-[100dvh] flex flex-col items-center justify-center px-4 pt-[calc(6rem+env(safe-area-inset-top))] pb-[calc(4rem+env(safe-area-inset-bottom))] text-center"
             >
               <div className="max-w-4xl mx-auto">
                 <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/5 border border-white/10 backdrop-blur-md text-xs font-medium text-zinc-300 mb-6">
@@ -1152,8 +1152,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     id="btn-both"
                     className={
                       persona === 'both'
-                        ? 'px-5 py-2 rounded-full text-xs font-semibold bg-white text-black border-0 shadow-[0_0_25px_rgba(255,255,255,0.25)] transition-all cursor-pointer'
-                        : 'px-5 py-2 rounded-full text-xs font-semibold bg-white/5 hover:bg-white/15 border border-white/15 text-white transition-all cursor-pointer'
+                        ? 'px-5 py-2 rounded-full text-xs font-semibold bg-white text-black border-0 shadow-[0_0_25px_rgba(255,255,255,0.25)] transition-all cursor-pointer whitespace-nowrap'
+                        : 'px-5 py-2 rounded-full text-xs font-semibold bg-white/5 hover:bg-white/15 border border-white/15 text-white transition-all cursor-pointer whitespace-nowrap'
                     }
                   >
                     Dual Sync Mode
@@ -1164,8 +1164,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     id="btn-jarvis"
                     className={
                       persona === 'jarvis'
-                        ? 'px-5 py-2 rounded-full text-xs font-semibold bg-jarvis text-black border-0 shadow-[0_0_25px_rgba(255,138,61,0.5)] transition-all cursor-pointer'
-                        : 'px-5 py-2 rounded-full text-xs font-semibold bg-white/5 hover:bg-jarvis/20 border border-white/15 hover:border-jarvis/60 text-white transition-all cursor-pointer'
+                        ? 'px-5 py-2 rounded-full text-xs font-semibold bg-jarvis text-black border-0 shadow-[0_0_25px_rgba(255,138,61,0.5)] transition-all cursor-pointer whitespace-nowrap'
+                        : 'px-5 py-2 rounded-full text-xs font-semibold bg-white/5 hover:bg-jarvis/20 border border-white/15 hover:border-jarvis/60 text-white transition-all cursor-pointer whitespace-nowrap'
                     }
                   >
                     Activate JARVIS
@@ -1176,8 +1176,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     id="btn-hania"
                     className={
                       persona === 'hania'
-                        ? 'px-5 py-2 rounded-full text-xs font-semibold bg-hania text-white border-0 shadow-[0_0_25px_rgba(224,91,136,0.5)] transition-all cursor-pointer'
-                        : 'px-5 py-2 rounded-full text-xs font-semibold bg-white/5 hover:bg-hania/20 border border-white/15 hover:border-hania/60 text-white transition-all cursor-pointer'
+                        ? 'px-5 py-2 rounded-full text-xs font-semibold bg-hania text-white border-0 shadow-[0_0_25px_rgba(224,91,136,0.5)] transition-all cursor-pointer whitespace-nowrap'
+                        : 'px-5 py-2 rounded-full text-xs font-semibold bg-white/5 hover:bg-hania/20 border border-white/15 hover:border-hania/60 text-white transition-all cursor-pointer whitespace-nowrap'
                     }
                   >
                     Activate HANIA
@@ -1214,26 +1214,28 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
                 {/* Live Voice Indicator Bar */}
                 <div
-                  className={`inline-flex flex-wrap items-center justify-center gap-3 px-5 py-2.5 rounded-2xl cyber-glass${
+                  className={`inline-flex flex-wrap items-center justify-center gap-2.5 sm:gap-3 max-w-full px-3.5 sm:px-5 py-2.5 rounded-2xl cyber-glass${
                     voicePreviewActive ? ' voice-active' : ''
                   }`}
                 >
-                  <div className="flex items-center gap-1 h-6">
-                    <span className="eq-bar bg-jarvis" />
-                    <span className="eq-bar bg-amber-300" />
-                    <span className="eq-bar bg-white" />
-                    <span className="eq-bar bg-rose-300" />
-                    <span className="eq-bar bg-hania" />
+                  <div className="inline-flex items-center justify-center gap-2.5 max-w-full">
+                    <div className="flex items-center gap-1 h-6 shrink-0">
+                      <span className="eq-bar bg-jarvis" />
+                      <span className="eq-bar bg-amber-300" />
+                      <span className="eq-bar bg-white" />
+                      <span className="eq-bar bg-rose-300" />
+                      <span className="eq-bar bg-hania" />
+                    </div>
+                    <span id="status-text" className="text-xs font-medium text-zinc-300 tracking-wide">
+                      {statusText}
+                    </span>
                   </div>
-                  <span id="status-text" className="text-xs font-medium text-zinc-300 tracking-wide">
-                    {statusText}
-                  </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-center gap-2">
                     <button
                       type="button"
                       onClick={toggleVoicePreview}
                       id="voice-preview-btn"
-                      className="px-2.5 py-1 rounded-full text-[11px] font-medium bg-hania/20 hover:bg-hania/30 border border-hania/40 text-hania transition-all cursor-pointer"
+                      className="px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-full text-[11px] font-medium bg-hania/20 hover:bg-hania/30 border border-hania/40 text-hania transition-all cursor-pointer whitespace-nowrap shrink-0"
                     >
                       {voicePreviewActive ? 'Stop Preview' : 'Try Voice Preview'}
                     </button>
@@ -1241,7 +1243,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                       type="button"
                       onClick={reset3DView}
                       id="reset-view-btn"
-                      className="px-2.5 py-1 rounded-full text-[11px] font-medium bg-white/10 hover:bg-white/20 border border-white/10 text-zinc-200 transition-all cursor-pointer"
+                      className="px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-full text-[11px] font-medium bg-white/10 hover:bg-white/20 border border-white/10 text-zinc-200 transition-all cursor-pointer whitespace-nowrap shrink-0"
                     >
                       Reset View
                     </button>
@@ -1249,10 +1251,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
                       type="button"
                       onClick={() => toggleFullScreen3D(true)}
                       id="fullscreen-3d-btn"
-                      className="px-2.5 py-1 rounded-full text-[11px] font-medium bg-jarvis/20 hover:bg-jarvis/30 border border-jarvis/40 text-jarvis transition-all inline-flex items-center gap-1 cursor-pointer"
+                      className="px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-full text-[11px] font-medium bg-jarvis/20 hover:bg-jarvis/30 border border-jarvis/40 text-jarvis transition-all inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <svg
-                        className="w-3 h-3"
+                        className="w-3 h-3 shrink-0"
                         fill="none"
                         stroke="currentColor"
                         strokeWidth="2"
@@ -1780,7 +1782,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         {effectiveView === 'signin' && (
           <section
             id="view-signin"
-            className="min-h-screen flex items-center justify-center px-4 pt-28 pb-16"
+            className="min-h-[100dvh] flex items-center justify-center px-4 pt-[calc(7rem+env(safe-area-inset-top))] pb-[calc(4rem+env(safe-area-inset-bottom))]"
           >
             <div className="interactive-card cyber-glass rounded-3xl p-8 sm:p-10 w-full max-w-md">
               <button
@@ -1893,7 +1895,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         {effectiveView === 'signup' && (
           <section
             id="view-signup"
-            className="min-h-screen flex items-center justify-center px-4 pt-28 pb-16"
+            className="min-h-[100dvh] flex items-center justify-center px-4 pt-[calc(7rem+env(safe-area-inset-top))] pb-[calc(4rem+env(safe-area-inset-bottom))]"
           >
             <div className="interactive-card cyber-glass rounded-3xl p-8 sm:p-10 w-full max-w-md">
               <button
@@ -2008,7 +2010,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         {effectiveView === 'forgot' && (
           <section
             id="view-forgot"
-            className="min-h-screen flex items-center justify-center px-4 pt-28 pb-16"
+            className="min-h-[100dvh] flex items-center justify-center px-4 pt-[calc(7rem+env(safe-area-inset-top))] pb-[calc(4rem+env(safe-area-inset-bottom))]"
           >
             <div className="interactive-card cyber-glass rounded-3xl p-8 sm:p-10 w-full max-w-md">
               <button
@@ -2062,7 +2064,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         {effectiveView === 'verify' && (
           <section
             id="view-verify"
-            className="min-h-screen flex items-center justify-center px-4 pt-28 pb-16"
+            className="min-h-[100dvh] flex items-center justify-center px-4 pt-[calc(7rem+env(safe-area-inset-top))] pb-[calc(4rem+env(safe-area-inset-bottom))]"
           >
             <div className="interactive-card cyber-glass rounded-3xl p-8 sm:p-10 w-full max-w-md text-center">
               <div className="w-12 h-12 rounded-2xl bg-emerald-500/20 border border-emerald-400/30 text-emerald-300 flex items-center justify-center mx-auto mb-5 font-bold text-xl">
@@ -2158,39 +2160,39 @@ export const AuthView: React.FC<AuthViewProps> = ({
           <button
             type="button"
             onClick={() => toggleFullScreen3D(false)}
-            className="pointer-events-auto fixed top-5 left-5 px-4 py-2 rounded-full text-xs font-semibold cyber-glass text-white hover:bg-white/20 transition-all inline-flex items-center gap-1.5 cursor-pointer"
+            className="pointer-events-auto fixed top-[calc(1.25rem+env(safe-area-inset-top))] left-[calc(1.25rem+env(safe-area-inset-left))] px-4 py-2 rounded-full text-xs font-semibold cyber-glass text-white hover:bg-white/20 transition-all inline-flex items-center gap-1.5 cursor-pointer"
           >
             <span>&larr;</span>
             <span>Back</span>
           </button>
 
           {/* Bottom Persona Controls */}
-          <div className="pointer-events-auto fixed bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-2 px-3 py-2 rounded-full cyber-glass">
+          <div className="pointer-events-auto fixed bottom-[calc(1.25rem+env(safe-area-inset-bottom))] sm:bottom-[calc(1.5rem+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 w-[calc(100vw-1.5rem)] max-w-sm sm:w-auto sm:max-w-none flex flex-wrap sm:flex-nowrap items-center justify-center gap-1.5 sm:gap-2 px-3 py-2 rounded-2xl sm:rounded-full cyber-glass">
             <button
               type="button"
               onClick={() => updatePersona('both')}
-              className="px-3 py-1.5 rounded-full text-xs font-medium bg-white/10 hover:bg-white/20 border-0 text-white transition-all cursor-pointer"
+              className="px-3 py-1.5 rounded-full text-[11px] sm:text-xs font-medium bg-white/10 hover:bg-white/20 border-0 text-white transition-all cursor-pointer whitespace-nowrap shrink-0"
             >
               Dual Sync
             </button>
             <button
               type="button"
               onClick={() => updatePersona('jarvis')}
-              className="px-3 py-1.5 rounded-full text-xs font-medium bg-jarvis/20 hover:bg-jarvis/30 text-jarvis border border-jarvis/30 transition-all cursor-pointer"
+              className="px-3 py-1.5 rounded-full text-[11px] sm:text-xs font-medium bg-jarvis/20 hover:bg-jarvis/30 text-jarvis border border-jarvis/30 transition-all cursor-pointer whitespace-nowrap shrink-0"
             >
               JARVIS
             </button>
             <button
               type="button"
               onClick={() => updatePersona('hania')}
-              className="px-3 py-1.5 rounded-full text-xs font-medium bg-hania/20 hover:bg-hania/30 text-hania border border-hania/30 transition-all cursor-pointer"
+              className="px-3 py-1.5 rounded-full text-[11px] sm:text-xs font-medium bg-hania/20 hover:bg-hania/30 text-hania border border-hania/30 transition-all cursor-pointer whitespace-nowrap shrink-0"
             >
               HANIA
             </button>
             <button
               type="button"
               onClick={() => toggleFullScreen3D(false)}
-              className="px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white text-black border-0 hover:opacity-90 transition-all cursor-pointer"
+              className="px-3.5 py-1.5 rounded-full text-[11px] sm:text-xs font-semibold bg-white text-black border-0 hover:opacity-90 transition-all cursor-pointer whitespace-nowrap shrink-0"
             >
               Exit Full Screen
             </button>

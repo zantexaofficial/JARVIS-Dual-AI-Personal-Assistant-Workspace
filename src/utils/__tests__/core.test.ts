@@ -67,6 +67,13 @@ import {
   isFirestorePermissionDeniedError,
   reconcileWorkspaceSnapshots,
 } from '../workspaceSync.ts';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  detectPwaDisplayMode,
+  isInstalledPwaDisplayMode,
+  resolvePwaThemeColor,
+} from '../usePWAInstall.ts';
 import type { Conversation, Project } from '../../types.ts';
 
 test('assistant profiles share memory and keep distinct voices', () => {
@@ -2143,6 +2150,87 @@ test('voicePreview sequences real Hania Kore and Jarvis Charon voices, caches au
   assert.equal(concurrentFetches, 1);
   assert.equal(r1.audioBase64, 'UklGRCoalesced');
   assert.equal(r2.audioBase64, 'UklGRCoalesced');
+});
+
+test('PWA manifest and display-mode helpers configure fullscreen with standalone fallback', () => {
+  const manifestPath = path.resolve(process.cwd(), 'public/manifest.json');
+  const manifestRaw = fs.readFileSync(manifestPath, 'utf8');
+  const manifest = JSON.parse(manifestRaw) as {
+    display?: string;
+    display_override?: string[];
+    short_name?: string;
+    start_url?: string;
+    scope?: string;
+    icons?: Array<{ src: string; sizes: string; purpose?: string }>;
+  };
+
+  assert.equal(manifest.display, 'fullscreen');
+  assert.deepEqual(manifest.display_override, ['fullscreen', 'standalone', 'minimal-ui']);
+  assert.ok((manifest.short_name || '').length <= 12);
+  assert.equal(manifest.start_url, '/');
+  assert.equal(manifest.scope, '/');
+  assert.ok(manifest.icons?.some((i) => i.sizes === '192x192' && i.purpose === 'any'));
+  assert.ok(manifest.icons?.some((i) => i.sizes === '512x512' && i.purpose === 'any'));
+  assert.ok(manifest.icons?.some((i) => i.sizes === '512x512' && i.purpose === 'maskable'));
+
+  assert.equal(
+    detectPwaDisplayMode((q) => ({ matches: q === '(display-mode: fullscreen)' }), false),
+    'fullscreen',
+  );
+  assert.equal(
+    detectPwaDisplayMode((q) => ({ matches: q === '(display-mode: standalone)' }), false),
+    'standalone',
+  );
+  assert.equal(detectPwaDisplayMode(null, true), 'standalone');
+  assert.equal(
+    detectPwaDisplayMode((q) => ({ matches: q === '(display-mode: minimal-ui)' }), false),
+    'minimal-ui',
+  );
+  assert.equal(
+    detectPwaDisplayMode(() => ({ matches: false }), false),
+    'browser',
+  );
+
+  assert.equal(isInstalledPwaDisplayMode('fullscreen'), true);
+  assert.equal(isInstalledPwaDisplayMode('standalone'), true);
+  assert.equal(isInstalledPwaDisplayMode('browser'), false);
+
+  assert.equal(
+    resolvePwaThemeColor({
+      isAuthenticatedShell: false,
+      isVoiceDark: false,
+      effectiveAssistant: 'jarvis',
+      effectiveTheme: 'light',
+    }),
+    '#070709',
+  );
+  assert.equal(
+    resolvePwaThemeColor({
+      isAuthenticatedShell: true,
+      isVoiceDark: true,
+      effectiveAssistant: 'hania',
+      effectiveTheme: 'dark',
+    }),
+    '#060305',
+  );
+  assert.equal(
+    resolvePwaThemeColor({
+      isAuthenticatedShell: true,
+      isVoiceDark: false,
+      effectiveAssistant: 'jarvis',
+      effectiveTheme: 'dark',
+    }),
+    '#130D09',
+  );
+  assert.equal(
+    resolvePwaThemeColor({
+      isAuthenticatedShell: true,
+      isVoiceDark: false,
+      effectiveAssistant: 'jarvis',
+      effectiveTheme: 'light',
+    }),
+    '#F3EFEA',
+  );
 });
 
 

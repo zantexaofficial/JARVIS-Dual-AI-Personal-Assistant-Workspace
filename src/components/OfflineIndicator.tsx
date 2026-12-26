@@ -11,7 +11,7 @@ export const OfflineIndicator: React.FC = () => {
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-16 left-4 z-50 flex items-center gap-2 rounded-xl border px-3.5 py-2 text-[12px] font-semibold shadow-lg lg:bottom-4"
+      className="fixed bottom-[calc(4rem+env(safe-area-inset-bottom))] left-[max(1rem,env(safe-area-inset-left))] z-50 flex items-center gap-2 rounded-xl border px-3.5 py-2 text-[12px] font-semibold shadow-lg lg:bottom-[max(1rem,env(safe-area-inset-bottom))]"
       style={{
         backgroundColor: 'var(--bg-card-solid)',
         borderColor: 'var(--border-card)',
