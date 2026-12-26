@@ -12,10 +12,15 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   Timestamp,
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
+  type Query,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase.ts';
 import type {
@@ -35,6 +40,11 @@ import {
   normalizeMemoryItem,
 } from '../utils/memory.ts';
 import { DEFAULT_SETTINGS, normalizeSettings } from '../utils/settings.ts';
+import {
+  fitMessagesWithinByteBudget,
+  isFirestoreNotFoundError,
+  isFirestorePermissionDeniedError,
+} from '../utils/workspaceSync.ts';
 
 const VALID_ID_RE = /^[a-zA-Z0-9_-]+$/;
 
@@ -42,6 +52,14 @@ function sanitizeFirestoreId(raw: string, prefix: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
   if (cleaned && VALID_ID_RE.test(cleaned)) return cleaned;
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function resolveExistingDocId(raw: string, fallbackPrefix: string): string {
+  const trimmed = raw.trim();
+  if (trimmed && !trimmed.includes('/') && trimmed.length <= 128) {
+    return trimmed;
+  }
+  return sanitizeFirestoreId(raw, fallbackPrefix);
 }
 
 function toIsoString(val: unknown, fallback = new Date().toISOString()): string {
@@ -92,7 +110,7 @@ function sanitizeAttachmentsForFirestore(
 }
 
 function sanitizeMessagesForFirestore(messages: ChatMessage[]): Array<Record<string, unknown>> {
-  return messages.slice(-200).map((m) => {
+  const sanitized = messages.slice(-200).map((m) => {
     const entry: Record<string, unknown> = {
       id: String(m.id || '').slice(0, 100),
       role: m.role === 'assistant' || m.role === 'system' ? m.role : 'user',
@@ -120,6 +138,7 @@ function sanitizeMessagesForFirestore(messages: ChatMessage[]): Array<Record<str
     }
     return entry;
   });
+  return fitMessagesWithinByteBudget(sanitized, 750_000);
 }
 
 export interface RemoteWorkspaceSnapshot {
@@ -196,9 +215,65 @@ export async function loadUserWorkspace(uid: string): Promise<RemoteWorkspaceSna
   const convPath = `users/${uid}/conversations`;
   const projPath = `users/${uid}/projects`;
 
-  const qMem = query(collection(db, memPath), where('ownerId', '==', uid), limit(60));
-  const qConv = query(collection(db, convPath), where('ownerId', '==', uid), limit(50));
-  const qProj = query(collection(db, projPath), where('ownerId', '==', uid), limit(40));
+  // Paginate conversations without a fixed cap so users can keep unlimited chats (no composite index required).
+  const qMem = query(collection(db, memPath), where('ownerId', '==', uid), limit(150));
+  const qProj = query(collection(db, projPath), where('ownerId', '==', uid), limit(100));
+
+  const mapConversationDoc = (d: QueryDocumentSnapshot<DocumentData>): Conversation => {
+    const data = d.data() as Record<string, unknown>;
+    return {
+      id: d.id,
+      title: typeof data.title === 'string' ? data.title : 'New conversation',
+      pinned: data.pinned === true,
+      archived: data.archived === true,
+      projectId: typeof data.projectId === 'string' && data.projectId ? data.projectId : undefined,
+      messages: Array.isArray(data.messages) ? (data.messages as ChatMessage[]) : [],
+      tasks: Array.isArray(data.tasks) ? (data.tasks as Conversation['tasks']) : [],
+      createdAt: toIsoString(data.createdAt),
+      updatedAt: toIsoString(data.updatedAt),
+    };
+  };
+
+  const loadAllConversations = async (): Promise<Conversation[]> => {
+    const PAGE_SIZE = 200;
+    const convs: Conversation[] = [];
+    let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+    try {
+      while (true) {
+        const pageQuery: Query<DocumentData> = cursor
+          ? query(
+              collection(db, convPath),
+              where('ownerId', '==', uid),
+              startAfter(cursor),
+              limit(PAGE_SIZE),
+            )
+          : query(
+              collection(db, convPath),
+              where('ownerId', '==', uid),
+              limit(PAGE_SIZE),
+            );
+        const pageSnap: QuerySnapshot<DocumentData> = await withCacheFallback(
+          getDocs(pageQuery),
+          () => getDocsFromCache(pageQuery),
+        );
+        for (const d of pageSnap.docs) {
+          convs.push(mapConversationDoc(d));
+        }
+        if (pageSnap.docs.length < PAGE_SIZE) {
+          break;
+        }
+        cursor = pageSnap.docs[pageSnap.docs.length - 1];
+      }
+      convs.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+      return convs;
+    } catch (error) {
+      if (convs.length > 0) {
+        convs.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+        return convs;
+      }
+      handleFirestoreError(error, OperationType.LIST, convPath);
+    }
+  };
 
   const [profile, memories, conversations, projects] = await Promise.all([
     loadUserProfile(uid),
@@ -241,29 +316,7 @@ export async function loadUserWorkspace(uid: string): Promise<RemoteWorkspaceSna
         handleFirestoreError(error, OperationType.LIST, memPath);
       }
     })(),
-    (async (): Promise<Conversation[]> => {
-      try {
-        const convSnap = await withCacheFallback(getDocs(qConv), () => getDocsFromCache(qConv));
-        const list = convSnap.docs.map((d): Conversation => {
-          const data = d.data() as Record<string, unknown>;
-          return {
-            id: d.id,
-            title: typeof data.title === 'string' ? data.title : 'New conversation',
-            pinned: data.pinned === true,
-            archived: data.archived === true,
-            projectId: typeof data.projectId === 'string' && data.projectId ? data.projectId : undefined,
-            messages: Array.isArray(data.messages) ? (data.messages as ChatMessage[]) : [],
-            tasks: Array.isArray(data.tasks) ? (data.tasks as Conversation['tasks']) : [],
-            createdAt: toIsoString(data.createdAt),
-            updatedAt: toIsoString(data.updatedAt),
-          };
-        });
-        list.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-        return list;
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, convPath);
-      }
-    })(),
+    loadAllConversations(),
     (async (): Promise<Project[]> => {
       try {
         const projSnap = await withCacheFallback(getDocs(qProj), () => getDocsFromCache(qProj));
@@ -534,42 +587,73 @@ export async function upsertMemoryDoc(
   const path = `users/${uid}/memories/${id}`;
   const cleanContent = memory.content.trim().slice(0, 320);
   if (!cleanContent) return;
-  const cleanTitle = (memory.title?.trim() || deriveMemoryTitle(cleanContent, memory.category)).slice(0, 60);
+  const cleanCategory: MemoryItem['category'] =
+    memory.category === 'preference' ||
+    memory.category === 'project' ||
+    memory.category === 'workflow' ||
+    memory.category === 'fact'
+      ? memory.category
+      : 'fact';
+  const cleanSourceAssistant: AssistantId =
+    memory.sourceAssistant === 'hania' ? 'hania' : 'jarvis';
+  const cleanTitle = (memory.title?.trim() || deriveMemoryTitle(cleanContent, cleanCategory)).slice(0, 60);
   const cleanScope = memory.scope === 'personal' ? 'personal' : 'shared';
   const cleanOwnerPersona: AssistantId =
     memory.ownerPersona === 'hania' || memory.ownerPersona === 'jarvis'
       ? memory.ownerPersona
-      : memory.sourceAssistant;
+      : cleanSourceAssistant;
   const cleanSection =
     memory.section === 'you' || memory.section === 'area'
       ? memory.section
-      : inferMemorySection(memory.category);
+      : inferMemorySection(cleanCategory);
+
+  const ref = doc(db, 'users', uid, 'memories', id);
+  const createPayload = {
+    id,
+    ownerId: uid,
+    title: cleanTitle,
+    content: cleanContent,
+    category: cleanCategory,
+    sourceAssistant: cleanSourceAssistant,
+    scope: cleanScope,
+    ownerPersona: cleanOwnerPersona,
+    section: cleanSection,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  const updatePayload = {
+    title: cleanTitle,
+    content: cleanContent,
+    category: cleanCategory,
+    scope: cleanScope,
+    ownerPersona: cleanOwnerPersona,
+    section: cleanSection,
+    updatedAt: serverTimestamp(),
+  };
 
   try {
     if (isNew) {
-      await setDoc(doc(db, 'users', uid, 'memories', id), {
-        id,
-        ownerId: uid,
-        title: cleanTitle,
-        content: cleanContent,
-        category: memory.category,
-        sourceAssistant: memory.sourceAssistant,
-        scope: cleanScope,
-        ownerPersona: cleanOwnerPersona,
-        section: cleanSection,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await setDoc(ref, createPayload);
+      } catch (err) {
+        // If doc already exists remotely, updateDoc preserves immutable createdAt/ownerId/id.
+        if (isFirestorePermissionDeniedError(err)) {
+          await updateDoc(ref, updatePayload);
+        } else {
+          throw err;
+        }
+      }
     } else {
-      await updateDoc(doc(db, 'users', uid, 'memories', id), {
-        title: cleanTitle,
-        content: cleanContent,
-        category: memory.category,
-        scope: cleanScope,
-        ownerPersona: cleanOwnerPersona,
-        section: cleanSection,
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await updateDoc(ref, updatePayload);
+      } catch (err) {
+        // If doc was missing remotely (e.g., prior create failed offline), create it cleanly.
+        if (isFirestoreNotFoundError(err)) {
+          await setDoc(ref, createPayload);
+        } else {
+          throw err;
+        }
+      }
     }
   } catch (error) {
     handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
@@ -628,37 +712,58 @@ export async function upsertConversationDoc(
     return taskObj;
   });
 
+  const ref = doc(db, 'users', uid, 'conversations', id);
+  const createPayload: Record<string, unknown> = {
+    id,
+    ownerId: uid,
+    title: cleanTitle,
+    pinned: Boolean(conv.pinned),
+    archived: Boolean(conv.archived),
+    messages: cleanMessages,
+    tasks: cleanTasks,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (conv.projectId && VALID_ID_RE.test(conv.projectId)) {
+    createPayload.projectId = conv.projectId.slice(0, 128);
+  }
+
+  const updatePayload: Record<string, unknown> = {
+    title: cleanTitle,
+    pinned: Boolean(conv.pinned),
+    archived: Boolean(conv.archived),
+    messages: cleanMessages,
+    tasks: cleanTasks,
+    updatedAt: serverTimestamp(),
+    projectId:
+      conv.projectId && VALID_ID_RE.test(conv.projectId)
+        ? conv.projectId.slice(0, 128)
+        : deleteField(),
+  };
+
   try {
     if (isNew) {
-      const payload: Record<string, unknown> = {
-        id,
-        ownerId: uid,
-        title: cleanTitle,
-        pinned: Boolean(conv.pinned),
-        archived: Boolean(conv.archived),
-        messages: cleanMessages,
-        tasks: cleanTasks,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-      if (conv.projectId && VALID_ID_RE.test(conv.projectId)) {
-        payload.projectId = conv.projectId.slice(0, 128);
+      try {
+        await setDoc(ref, createPayload);
+      } catch (err) {
+        // Self-heal when stale client state thought an existing cloud doc was new.
+        if (isFirestorePermissionDeniedError(err)) {
+          await updateDoc(ref, updatePayload);
+        } else {
+          throw err;
+        }
       }
-      await setDoc(doc(db, 'users', uid, 'conversations', id), payload);
     } else {
-      const payload: Record<string, unknown> = {
-        title: cleanTitle,
-        pinned: Boolean(conv.pinned),
-        archived: Boolean(conv.archived),
-        messages: cleanMessages,
-        tasks: cleanTasks,
-        updatedAt: serverTimestamp(),
-        projectId:
-          conv.projectId && VALID_ID_RE.test(conv.projectId)
-            ? conv.projectId.slice(0, 128)
-            : deleteField(),
-      };
-      await updateDoc(doc(db, 'users', uid, 'conversations', id), payload);
+      try {
+        await updateDoc(ref, updatePayload);
+      } catch (err) {
+        // Self-heal when a previous create failed before landing in Firestore.
+        if (isFirestoreNotFoundError(err)) {
+          await setDoc(ref, createPayload);
+        } else {
+          throw err;
+        }
+      }
     }
   } catch (error) {
     handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
@@ -666,7 +771,7 @@ export async function upsertConversationDoc(
 }
 
 export async function deleteConversationDoc(uid: string, convId: string): Promise<void> {
-  const id = sanitizeFirestoreId(convId, 'conv');
+  const id = resolveExistingDocId(convId, 'conv');
   const path = `users/${uid}/conversations/${id}`;
   try {
     await deleteDoc(doc(db, 'users', uid, 'conversations', id));
@@ -677,12 +782,12 @@ export async function deleteConversationDoc(uid: string, convId: string): Promis
 
 export async function deleteConversationDocsBatch(uid: string, convIds: string[]): Promise<void> {
   if (convIds.length === 0) return;
+  const uniqueIds = Array.from(new Set(convIds.map((raw) => resolveExistingDocId(raw, 'conv'))));
   const path = `users/${uid}/conversations`;
   try {
-    for (let i = 0; i < convIds.length; i += 400) {
+    for (let i = 0; i < uniqueIds.length; i += 400) {
       const batch = writeBatch(db);
-      for (const rawId of convIds.slice(i, i + 400)) {
-        const id = sanitizeFirestoreId(rawId, 'conv');
+      for (const id of uniqueIds.slice(i, i + 400)) {
         batch.delete(doc(db, 'users', uid, 'conversations', id));
       }
       await batch.commit();
@@ -719,35 +824,55 @@ export async function upsertProjectDoc(
     return fileObj;
   });
 
+  const ref = doc(db, 'users', uid, 'projects', id);
+  const createPayload: Record<string, unknown> = {
+    id,
+    ownerId: uid,
+    name: cleanName,
+    description: cleanDesc,
+    kind: proj.kind,
+    status: proj.status,
+    stack: cleanStack,
+    tileGradient: (proj.tileGradient || 'linear-gradient(160deg,#F58A4B,#C2511F)').slice(0, 140),
+    files: cleanFiles,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (proj.lastFile) createPayload.lastFile = proj.lastFile.slice(0, 200);
+
+  const updatePayload = {
+    name: cleanName,
+    description: cleanDesc,
+    kind: proj.kind,
+    status: proj.status,
+    stack: cleanStack,
+    tileGradient: (proj.tileGradient || 'linear-gradient(160deg,#F58A4B,#C2511F)').slice(0, 140),
+    lastFile: proj.lastFile ? proj.lastFile.slice(0, 200) : deleteField(),
+    files: cleanFiles,
+    updatedAt: serverTimestamp(),
+  };
+
   try {
     if (isNew) {
-      const payload: Record<string, unknown> = {
-        id,
-        ownerId: uid,
-        name: cleanName,
-        description: cleanDesc,
-        kind: proj.kind,
-        status: proj.status,
-        stack: cleanStack,
-        tileGradient: (proj.tileGradient || 'linear-gradient(160deg,#F58A4B,#C2511F)').slice(0, 140),
-        files: cleanFiles,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-      if (proj.lastFile) payload.lastFile = proj.lastFile.slice(0, 200);
-      await setDoc(doc(db, 'users', uid, 'projects', id), payload);
+      try {
+        await setDoc(ref, createPayload);
+      } catch (err) {
+        if (isFirestorePermissionDeniedError(err)) {
+          await updateDoc(ref, updatePayload);
+        } else {
+          throw err;
+        }
+      }
     } else {
-      await updateDoc(doc(db, 'users', uid, 'projects', id), {
-        name: cleanName,
-        description: cleanDesc,
-        kind: proj.kind,
-        status: proj.status,
-        stack: cleanStack,
-        tileGradient: (proj.tileGradient || 'linear-gradient(160deg,#F58A4B,#C2511F)').slice(0, 140),
-        lastFile: proj.lastFile ? proj.lastFile.slice(0, 200) : deleteField(),
-        files: cleanFiles,
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await updateDoc(ref, updatePayload);
+      } catch (err) {
+        if (isFirestoreNotFoundError(err)) {
+          await setDoc(ref, createPayload);
+        } else {
+          throw err;
+        }
+      }
     }
   } catch (error) {
     handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);

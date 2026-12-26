@@ -206,6 +206,13 @@ async function startServer() {
       appType: 'spa',
     });
     if (disableHmr) {
+      // If a browser executes a cached dev-mode PWA entry script, return a clean no-op
+      // instead of calling import.meta.hot.send('vite-pwa-plugin:dev-ready').
+      app.get('/@vite-plugin-pwa/pwa-entry-point-loaded', (_req, res) => {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.send('export default function registerDevSW() {}\n');
+      });
       app.get('/@vite/client', async (_req, res, next) => {
         try {
           const result = await vite.transformRequest('/@vite/client');
@@ -215,10 +222,15 @@ async function startServer() {
           }
           // In Vite 8 middlewareMode with ws:false, @vite/client still tries to open
           // a WebSocket to port 24678, throwing "WebSocket closed without opened."
+          // Turn send() before connect into a no-op so HMR plugins never throw.
           const patched = result.code
             .replace(
               'transport.connect(createHMRHandler(handleMessage));',
               '/* HMR WebSocket disabled via DISABLE_HMR=true */',
+            )
+            .replace(
+              'else throw new SendBeforeConnectError("send was called before connect");',
+              'else return;',
             )
             .replace(
               'ws.send(JSON.stringify(data));',

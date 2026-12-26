@@ -62,7 +62,7 @@ import {
   type PushStatusResult,
 } from '../utils/sounds.ts';
 import { countChangedSettingsFields, normalizeSettings } from '../utils/settings.ts';
-import { filterSettingsCategories, type SettingsCategoryConfig } from '../utils/navigation.ts';
+import { filterSettingsCategories, searchSettingsItems, type SettingsCategoryConfig } from '../utils/navigation.ts';
 import { compressAvatarFile } from '../utils/profileAvatar.ts';
 import { ConfirmModal } from './ConfirmModal.tsx';
 
@@ -110,14 +110,15 @@ const UserAvatar: React.FC<{
   const initial = (name.trim()[0] || 'U').toUpperCase();
   return (
     <div
-      className="flex shrink-0 items-center justify-center overflow-hidden rounded-full border font-bold"
+      className="flex shrink-0 items-center justify-center overflow-hidden rounded-full border-2 font-bold"
       style={{
         width: size,
         height: size,
         backgroundColor: 'var(--bg-subtle)',
-        borderColor: 'var(--border-main)',
+        borderColor: 'var(--bg-card-solid)',
         color: 'var(--text-primary)',
         fontSize: Math.max(13, Math.round(size * 0.36)),
+        boxShadow: '0 2px 10px rgba(42,31,23,0.12), 0 0 0 1px var(--border-main)',
       }}
     >
       {photoURL ? (
@@ -145,12 +146,20 @@ const MobilePillSwitch: React.FC<{
     aria-checked={checked}
     aria-label={label}
     onClick={() => onChange(!checked)}
-    className="jv-focus flex h-[30px] w-[50px] shrink-0 items-center rounded-full border-0 p-[3px] transition-colors"
-    style={{ backgroundColor: checked ? '#0A7AFF' : 'var(--border-input)' }}
+    className="jv-focus flex h-[31px] w-[51px] shrink-0 items-center rounded-full border-0 p-[3px] transition-colors duration-200"
+    style={{
+      backgroundColor: checked ? 'var(--accent)' : 'var(--border-input)',
+      boxShadow: checked
+        ? 'inset 0 1px 2px rgba(0,0,0,0.12)'
+        : 'inset 0 1px 3px rgba(0,0,0,0.10)',
+    }}
   >
     <span
-      className="h-6 w-6 rounded-full bg-white shadow transition-transform"
-      style={{ transform: checked ? 'translateX(20px)' : 'translateX(0)' }}
+      className="h-[25px] w-[25px] rounded-full bg-white transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+      style={{
+        transform: checked ? 'translateX(20px)' : 'translateX(0)',
+        boxShadow: '0 2px 5px rgba(0,0,0,0.20), 0 1px 1px rgba(0,0,0,0.10)',
+      }}
     />
   </button>
 );
@@ -189,12 +198,18 @@ const ToggleRow: React.FC<{
       aria-checked={checked}
       aria-label={label}
       onClick={() => onChange(!checked)}
-      className="jv-focus flex h-6 w-11 shrink-0 items-center rounded-full border-0 p-0.5 transition-colors"
-      style={{ backgroundColor: checked ? 'var(--accent)' : 'var(--border-input)' }}
+      className="jv-focus flex h-[26px] w-[46px] shrink-0 items-center rounded-full border-0 p-[3px] transition-colors duration-200"
+      style={{
+        backgroundColor: checked ? 'var(--accent)' : 'var(--border-input)',
+        boxShadow: 'inset 0 1px 2px rgba(0,0,0,0.12)',
+      }}
     >
       <span
-        className="h-5 w-5 rounded-full bg-white shadow transition-transform"
-        style={{ transform: checked ? 'translateX(20px)' : 'translateX(0)' }}
+        className="h-5 w-5 rounded-full bg-white transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+        style={{
+          transform: checked ? 'translateX(20px)' : 'translateX(0)',
+          boxShadow: '0 1.5px 4px rgba(0,0,0,0.22), 0 0.5px 1px rgba(0,0,0,0.10)',
+        }}
       />
     </button>
   </div>
@@ -468,8 +483,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     backgroundColor: 'var(--bg-input)',
     borderColor: 'var(--border-input)',
     color: 'var(--text-primary)',
+    boxShadow: '0 1px 2px rgba(42,31,23,0.04)',
   };
 
+  const iosCardShadow = 'var(--shadow-card)';
+  const iosChipShadow = '0 1px 2px rgba(42,31,23,0.05)';
   const activeCategoryMeta = filteredCategories.find((c) => c.id === tab);
 
   const mobileCardBg = 'var(--bg-card-solid)';
@@ -542,12 +560,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const renderMobileMemorySection = (label: string, items: MemoryItem[]) => (
     <section key={label} className="space-y-2">
-      <div className="px-1 text-[13px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-        {label}
+      <div className="flex items-center justify-between px-1.5">
+        <span
+          className="text-[12px] font-semibold tracking-[0.03em] uppercase"
+          style={{ color: 'var(--text-muted)' }}
+        >
+          {label}
+        </span>
+        <span className="text-[11.5px] font-medium tabular-nums" style={{ color: 'var(--text-faint)' }}>
+          {items.length}
+        </span>
       </div>
       <div
-        className="divide-y overflow-hidden rounded-[20px] border"
-        style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+        className="divide-y overflow-hidden rounded-[22px] border"
+        style={{
+          backgroundColor: mobileCardBg,
+          borderColor: mobileBorder,
+          boxShadow: iosCardShadow,
+        }}
       >
         {items.map((m) => {
           const isEditing = editingMemId === m.id && editMemDraft !== null;
@@ -776,11 +806,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
     return (
       <div
-        className="flex h-full w-full flex-col overflow-hidden md:hidden"
+        className="flex h-full w-full flex-col overflow-hidden rounded-t-[28px] md:hidden"
         style={{ backgroundColor: mobileSurfaceBg, color: 'var(--text-primary)' }}
       >
+        {/* Subtle iOS Sheet Grabber */}
+        <div className="flex shrink-0 justify-center pt-2.5 pb-1">
+          <span
+            aria-hidden="true"
+            className="h-1 w-9 rounded-full opacity-35"
+            style={{ backgroundColor: 'var(--text-faint)' }}
+          />
+        </div>
+
         {/* Mobile Subpage Top Header */}
-        <div className="flex shrink-0 items-center justify-between gap-3 px-4 pt-[calc(12px+env(safe-area-inset-top))] pb-3">
+        <div className="flex shrink-0 items-center justify-between gap-3 px-4 pt-1 pb-3">
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
@@ -790,12 +829,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               style={{
                 backgroundColor: mobileCardBg,
                 color: 'var(--text-primary)',
-                boxShadow: '0 1px 4px rgba(0,0,0,0.06)',
+                boxShadow: iosCardShadow,
               }}
             >
               <ArrowLeft size={19} strokeWidth={1.9} />
             </button>
-            <h1 className="m-0 truncate text-[19px] font-semibold tracking-[-0.015em]">
+            <h1 className="m-0 truncate text-[19px] font-bold tracking-[-0.02em]">
               {subpageTitles[mobileSubpage]}
             </h1>
           </div>
@@ -817,7 +856,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               style={{
                 backgroundColor: dirtyCount > 0 ? 'var(--accent)' : mobileCardBg,
                 color: dirtyCount > 0 ? '#FFFFFF' : savedNotice ? 'var(--status-ok-text)' : 'var(--text-faint)',
-                boxShadow: '0 1px 4px rgba(0,0,0,0.06)',
+                boxShadow: dirtyCount > 0 ? 'var(--shadow-cta)' : iosCardShadow,
               }}
             >
               <Check size={19} strokeWidth={2.2} />
@@ -913,18 +952,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               {userAccount && userAccount.interests.length > 0 && (
                 <div
-                  className="rounded-[20px] border p-4"
-                  style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+                  className="rounded-[22px] border p-4"
+                  style={{
+                    backgroundColor: mobileCardBg,
+                    borderColor: mobileBorder,
+                    boxShadow: iosCardShadow,
+                  }}
                 >
-                  <div className="mb-2 text-[13.5px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                  <div
+                    className="mb-2.5 text-[12px] font-semibold tracking-[0.03em] uppercase"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
                     Your interests
                   </div>
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="flex flex-wrap gap-2">
                     {userAccount.interests.map((interest) => (
                       <span
                         key={interest}
-                        className="rounded-full px-3 py-1 text-[12.5px] font-medium"
-                        style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-primary)' }}
+                        className="rounded-[10px] border px-3 py-1.5 text-[12.5px] font-medium"
+                        style={{
+                          backgroundColor: 'var(--bg-subtle)',
+                          borderColor: 'var(--border-main)',
+                          color: 'var(--text-primary)',
+                          boxShadow: iosChipShadow,
+                        }}
                       >
                         {interest}
                       </span>
@@ -1745,13 +1796,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {mobileSubpage === 'memory' && (
             <div className="space-y-4">
               <div
-                className="divide-y overflow-hidden rounded-[20px] border"
-                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+                className="divide-y overflow-hidden rounded-[22px] border"
+                style={{
+                  backgroundColor: mobileCardBg,
+                  borderColor: mobileBorder,
+                  boxShadow: iosCardShadow,
+                }}
               >
                 <div className="flex items-center justify-between gap-3 px-4 py-3.5" style={{ borderColor: mobileBorder }}>
                   <div className="min-w-0">
-                    <div className="text-[15px] font-medium">Remember across chats</div>
-                    <div className="text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
+                    <div className="text-[15px] font-semibold">Remember across chats</div>
+                    <div className="mt-0.5 text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
                       {memories.length} saved memories
                     </div>
                   </div>
@@ -1763,8 +1818,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <div className="flex items-center justify-between gap-3 px-4 py-3.5" style={{ borderColor: mobileBorder }}>
                   <div className="min-w-0">
-                    <div className="text-[15px] font-medium">Use memory in replies</div>
-                    <div className="text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
+                    <div className="text-[15px] font-semibold">Use memory in replies</div>
+                    <div className="mt-0.5 text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
                       Include scoped memory in every conversation.
                     </div>
                   </div>
@@ -1778,18 +1833,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between px-1">
-                <span className="text-[13.5px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+              <div className="flex items-center justify-between px-1.5 pt-1">
+                <span
+                  className="text-[12px] font-semibold tracking-[0.03em] uppercase"
+                  style={{ color: 'var(--text-muted)' }}
+                >
                   Saved facts &amp; notes
                 </span>
                 <button
                   type="button"
                   onClick={() => setShowAddMemForm((v) => !v)}
-                  className="jv-focus inline-flex h-8 items-center gap-1 rounded-full border px-3 text-[12.5px] font-semibold"
+                  className="jv-press jv-focus inline-flex h-8 items-center gap-1 rounded-full border px-3 text-[12.5px] font-semibold"
                   style={{
-                    backgroundColor: mobileCardBg,
+                    backgroundColor: showAddMemForm ? 'var(--bg-subtle)' : mobileCardBg,
                     borderColor: mobileBorder,
                     color: 'var(--text-primary)',
+                    boxShadow: iosChipShadow,
                   }}
                 >
                   {showAddMemForm ? <X size={13} /> : <Plus size={13} />}
@@ -1915,6 +1974,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     style={{
                       backgroundColor: mobileCardBg,
                       borderColor: mobileBorder,
+                      boxShadow: iosCardShadow,
                     }}
                   >
                     <input
@@ -1963,8 +2023,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               )}
 
               <div
-                className="divide-y overflow-hidden rounded-[20px] border"
-                style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
+                className="divide-y overflow-hidden rounded-[22px] border"
+                style={{
+                  backgroundColor: mobileCardBg,
+                  borderColor: mobileBorder,
+                  boxShadow: iosCardShadow,
+                }}
               >
                 <button
                   type="button"
@@ -2147,13 +2211,51 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             : TAB_ICONS[cat.id],
     }));
 
+    const trimmedQuery = query.trim();
+    const overallSettingHits = trimmedQuery ? searchSettingsItems(trimmedQuery) : [];
+    const memoryHits = trimmedQuery
+      ? normalizedMemories
+          .filter(
+            (m) =>
+              (m.title || '').toLowerCase().includes(trimmedQuery.toLowerCase()) ||
+              m.content.toLowerCase().includes(trimmedQuery.toLowerCase()) ||
+              m.category.toLowerCase().includes(trimmedQuery.toLowerCase()),
+          )
+          .slice(0, 6)
+      : [];
+    const interestHits =
+      trimmedQuery && userAccount
+        ? userAccount.interests.filter((i) => i.toLowerCase().includes(trimmedQuery.toLowerCase()))
+        : [];
+    const totalMobileHits = overallSettingHits.length + memoryHits.length + interestHits.length;
+
+    const categoryBadgeTint: Record<MobileSettingsSubpage, { bg: string; color: string }> = {
+      account: { bg: 'rgba(194,81,31,0.12)', color: 'var(--accent)' },
+      general: { bg: 'rgba(194,81,31,0.12)', color: 'var(--accent)' },
+      appearance: { bg: 'rgba(138,90,10,0.12)', color: 'var(--status-warn)' },
+      assistant: { bg: 'rgba(184,66,103,0.12)', color: 'var(--hania-accent)' },
+      voice: { bg: 'rgba(43,95,168,0.12)', color: 'var(--syn-fn)' },
+      memory: { bg: 'rgba(47,158,107,0.12)', color: 'var(--status-ok-text)' },
+      shortcuts: { bg: 'rgba(122,79,163,0.12)', color: 'var(--syn-type)' },
+      about: { bg: 'rgba(107,84,68,0.12)', color: 'var(--text-secondary)' },
+    };
+
     return (
       <div
-        className="flex h-full w-full flex-col overflow-hidden md:hidden"
+        className="flex h-full w-full flex-col overflow-hidden rounded-t-[28px] md:hidden"
         style={{ backgroundColor: mobileSurfaceBg, color: 'var(--text-primary)' }}
       >
+        {/* Subtle iOS Sheet Grabber */}
+        <div className="flex shrink-0 justify-center pt-2.5 pb-1">
+          <span
+            aria-hidden="true"
+            className="h-1 w-9 rounded-full opacity-35"
+            style={{ backgroundColor: 'var(--text-faint)' }}
+          />
+        </div>
+
         {/* Mobile Root Header */}
-        <div className="flex shrink-0 items-center justify-between px-4 pt-[calc(12px+env(safe-area-inset-top))] pb-2">
+        <div className="flex shrink-0 items-center justify-between px-4 pt-1 pb-2">
           <button
             type="button"
             onClick={onClose}
@@ -2162,7 +2264,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             style={{
               backgroundColor: mobileCardBg,
               color: 'var(--text-primary)',
-              boxShadow: '0 1px 4px rgba(0,0,0,0.06)',
+              boxShadow: iosCardShadow,
             }}
           >
             <X size={19} strokeWidth={1.9} />
@@ -2176,7 +2278,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             style={{
               backgroundColor: mobileCardBg,
               color: 'var(--text-primary)',
-              boxShadow: '0 1px 4px rgba(0,0,0,0.06)',
+              boxShadow: iosCardShadow,
             }}
           >
             <Info size={18} strokeWidth={1.85} />
@@ -2184,127 +2286,265 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         {/* Scrollable Real Mobile Settings Menu */}
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pt-1 pb-[calc(28px+env(safe-area-inset-bottom))]">
-          <h1 className="m-0 px-1 text-[30px] font-bold tracking-[-0.025em]">Settings</h1>
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pt-1 pb-4">
+          <h1 className="m-0 px-1 text-[30px] font-bold tracking-[-0.03em]">Settings</h1>
 
-          {/* Mobile Search Bar */}
-          <label
-            className="flex h-10 items-center gap-2 rounded-2xl border px-3.5"
-            style={{
-              backgroundColor: mobileCardBg,
-              borderColor: mobileBorder,
-              color: 'var(--text-faint)',
-            }}
-          >
-            <Search size={15} />
-            <input
-              aria-label="Search settings"
-              placeholder="Search settings"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              className="min-w-0 flex-1 border-0 bg-transparent text-[14.5px] outline-none"
-              style={{ color: 'var(--text-primary)' }}
-            />
-            {query && (
-              <button
-                type="button"
-                onClick={() => setQuery('')}
-                aria-label="Clear search"
-                className="border-0 bg-transparent p-0"
-                style={{ color: 'var(--text-faint)' }}
-              >
-                <X size={14} />
-              </button>
-            )}
-          </label>
+          {trimmedQuery ? (
+            <div className="space-y-4">
+              {overallSettingHits.length > 0 && (
+                <section className="space-y-2">
+                  <div
+                    className="px-1.5 text-[12px] font-semibold tracking-[0.03em] uppercase"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    Settings
+                  </div>
+                  <div
+                    className="divide-y overflow-hidden rounded-[22px] border"
+                    style={{
+                      backgroundColor: mobileCardBg,
+                      borderColor: mobileBorder,
+                      boxShadow: iosCardShadow,
+                    }}
+                  >
+                    {overallSettingHits.map((hit) => (
+                      <button
+                        key={hit.id}
+                        type="button"
+                        onClick={() => {
+                          setMobileSubpage(hit.target);
+                          setQuery('');
+                        }}
+                        className="jv-hover jv-focus flex w-full items-center gap-3 border-0 bg-transparent px-4 py-3 text-left"
+                        style={{ borderColor: mobileBorder }}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[14.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                            {hit.title}
+                          </div>
+                          <div className="mt-0.5 truncate text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
+                            {hit.sectionLabel} · {hit.description}
+                          </div>
+                        </div>
+                        <ChevronRight size={16} style={{ color: 'var(--text-faint)' }} />
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
 
-          {/* Profile Summary Card */}
-          <button
-            type="button"
-            onClick={() => setMobileSubpage('account')}
-            className="jv-hover jv-focus flex w-full items-center gap-3.5 rounded-[20px] border px-4 py-3.5 text-left"
-            style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
-          >
-            <UserAvatar photoURL={userAccount?.photoURL} name={mobileDisplayName} size={46} />
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-[16px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                {mobileDisplayName}
-              </div>
-              <div className="mt-0.5 truncate text-[13px]" style={{ color: 'var(--text-muted)' }}>
-                {userAccount?.email || 'Cloud workspace'} · {userAccount?.providerLabel || 'Synced'}
-              </div>
+              {interestHits.length > 0 && (
+                <section className="space-y-2">
+                  <div
+                    className="px-1.5 text-[12px] font-semibold tracking-[0.03em] uppercase"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    Your Interests
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileSubpage('account');
+                      setQuery('');
+                    }}
+                    className="jv-hover jv-focus flex w-full flex-wrap items-center gap-2 rounded-[22px] border p-3.5 text-left"
+                    style={{
+                      backgroundColor: mobileCardBg,
+                      borderColor: mobileBorder,
+                      boxShadow: iosCardShadow,
+                    }}
+                  >
+                    {interestHits.map((tag) => (
+                      <span
+                        key={tag}
+                        className="rounded-[10px] border px-2.5 py-1 text-[12.5px] font-medium"
+                        style={{
+                          backgroundColor: 'var(--bg-subtle)',
+                          borderColor: 'var(--border-main)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {tag}
+                      </span>
+                    ))}
+                    <ChevronRight size={16} className="ml-auto" style={{ color: 'var(--text-faint)' }} />
+                  </button>
+                </section>
+              )}
+
+              {memoryHits.length > 0 && (
+                <section className="space-y-2">
+                  <div
+                    className="px-1.5 text-[12px] font-semibold tracking-[0.03em] uppercase"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    Saved Memories
+                  </div>
+                  <div
+                    className="divide-y overflow-hidden rounded-[22px] border"
+                    style={{
+                      backgroundColor: mobileCardBg,
+                      borderColor: mobileBorder,
+                      boxShadow: iosCardShadow,
+                    }}
+                  >
+                    {memoryHits.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          setMobileSubpage('memory');
+                          setQuery('');
+                        }}
+                        className="jv-hover jv-focus flex w-full items-center gap-3 border-0 bg-transparent px-4 py-3 text-left"
+                        style={{ borderColor: mobileBorder }}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[14.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                            {m.title || 'Saved memory'}
+                          </div>
+                          <div className="mt-0.5 line-clamp-1 text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
+                            {m.content}
+                          </div>
+                        </div>
+                        <ChevronRight size={16} style={{ color: 'var(--text-faint)' }} />
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {totalMobileHits === 0 && (
+                <div
+                  className="rounded-[22px] border px-4 py-8 text-center text-[13.5px]"
+                  style={{
+                    backgroundColor: mobileCardBg,
+                    borderColor: mobileBorder,
+                    color: 'var(--text-muted)',
+                    boxShadow: iosCardShadow,
+                  }}
+                >
+                  No settings or memories match &ldquo;{trimmedQuery}&rdquo;.
+                </div>
+              )}
             </div>
-            <ChevronRight size={17} style={{ color: 'var(--text-faint)' }} />
-          </button>
-
-          {/* Account Row */}
-          {!query.trim() && (
-            <div
-              className="overflow-hidden rounded-[20px] border"
-              style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
-            >
+          ) : (
+            <>
+              {/* Profile Summary Card */}
               <button
                 type="button"
                 onClick={() => setMobileSubpage('account')}
-                className="jv-hover jv-focus flex w-full items-center gap-3.5 border-0 bg-transparent px-4 py-3.5 text-left text-[15.5px] font-medium"
-                style={{ color: 'var(--text-primary)' }}
+                className="jv-hover jv-focus flex w-full items-center gap-3.5 rounded-[22px] border px-4 py-3.5 text-left"
+                style={{
+                  backgroundColor: mobileCardBg,
+                  borderColor: mobileBorder,
+                  boxShadow: iosCardShadow,
+                }}
               >
-                <User size={19} strokeWidth={1.75} />
-                <span className="flex-1">Account &amp; Photo</span>
-                <ChevronRight size={16} style={{ color: 'var(--text-faint)' }} />
+                <UserAvatar photoURL={userAccount?.photoURL} name={mobileDisplayName} size={50} />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[16.5px] font-bold tracking-[-0.01em]" style={{ color: 'var(--text-primary)' }}>
+                    {mobileDisplayName}
+                  </div>
+                  <div className="mt-0.5 truncate text-[13px]" style={{ color: 'var(--text-muted)' }}>
+                    {userAccount?.email || 'Cloud workspace'} · {userAccount?.providerLabel || 'Synced'}
+                  </div>
+                </div>
+                <ChevronRight size={17} style={{ color: 'var(--text-faint)' }} />
               </button>
-            </div>
-          )}
 
-          {/* All Real Workspace Categories (100% Desktop Parity) */}
-          <div
-            className="divide-y overflow-hidden rounded-[20px] border"
-            style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
-          >
-            {mobileRows.map((row) => {
-              const Icon = row.icon;
-              return (
+              {/* Account Row */}
+              <div
+                className="overflow-hidden rounded-[22px] border"
+                style={{
+                  backgroundColor: mobileCardBg,
+                  borderColor: mobileBorder,
+                  boxShadow: iosCardShadow,
+                }}
+              >
                 <button
-                  key={row.id}
                   type="button"
-                  onClick={() => setMobileSubpage(row.id)}
-                  className="jv-hover jv-focus flex w-full items-center gap-3.5 border-0 bg-transparent px-4 py-3.5 text-left text-[15.5px] font-medium"
-                  style={{ borderColor: mobileBorder, color: 'var(--text-primary)' }}
+                  onClick={() => setMobileSubpage('account')}
+                  className="jv-hover jv-focus flex w-full items-center gap-3.5 border-0 bg-transparent px-4 py-3 text-left text-[15.5px] font-medium"
+                  style={{ color: 'var(--text-primary)' }}
                 >
-                  <Icon size={19} strokeWidth={1.75} />
-                  <span className="flex-1">{row.label}</span>
+                  <span
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px]"
+                    style={{ backgroundColor: 'rgba(194,81,31,0.12)', color: 'var(--accent)' }}
+                  >
+                    <User size={17} strokeWidth={2} />
+                  </span>
+                  <span className="flex-1">Account &amp; Photo</span>
                   <ChevronRight size={16} style={{ color: 'var(--text-faint)' }} />
                 </button>
-              );
-            })}
-            {mobileRows.length === 0 && (
-              <div className="px-4 py-6 text-center text-[13.5px]" style={{ color: 'var(--text-muted)' }}>
-                No matching settings found.
               </div>
-            )}
-          </div>
 
-          {/* Sign Out Card */}
-          {onSignOut && (
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                void onSignOut();
-              }}
-              className="jv-hover jv-focus flex w-full items-center gap-3.5 rounded-[20px] border px-4 py-3.5 text-left text-[15.5px] font-medium"
-              style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder, color: 'var(--text-primary)' }}
-            >
-              <LogOut size={19} strokeWidth={1.75} />
-              <span>Sign out</span>
-            </button>
+              {/* All Real Workspace Categories (100% Desktop Parity) */}
+              <div
+                className="divide-y overflow-hidden rounded-[22px] border"
+                style={{
+                  backgroundColor: mobileCardBg,
+                  borderColor: mobileBorder,
+                  boxShadow: iosCardShadow,
+                }}
+              >
+                {mobileRows.map((row) => {
+                  const Icon = row.icon;
+                  const badge = categoryBadgeTint[row.id];
+                  return (
+                    <button
+                      key={row.id}
+                      type="button"
+                      onClick={() => setMobileSubpage(row.id)}
+                      className="jv-hover jv-focus flex w-full items-center gap-3.5 border-0 bg-transparent px-4 py-3 text-left text-[15.5px] font-medium"
+                      style={{ borderColor: mobileBorder, color: 'var(--text-primary)' }}
+                    >
+                      <span
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px]"
+                        style={{ backgroundColor: badge.bg, color: badge.color }}
+                      >
+                        <Icon size={17} strokeWidth={2} />
+                      </span>
+                      <span className="flex-1">{row.label}</span>
+                      <ChevronRight size={16} style={{ color: 'var(--text-faint)' }} />
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Sign Out Card */}
+              {onSignOut && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    void onSignOut();
+                  }}
+                  className="jv-hover jv-focus flex w-full items-center gap-3.5 rounded-[22px] border px-4 py-3 text-left text-[15.5px] font-medium"
+                  style={{
+                    backgroundColor: mobileCardBg,
+                    borderColor: mobileBorder,
+                    color: 'var(--status-danger)',
+                    boxShadow: iosCardShadow,
+                  }}
+                >
+                  <span
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px]"
+                    style={{ backgroundColor: 'var(--status-danger-bg)', color: 'var(--status-danger)' }}
+                  >
+                    <LogOut size={16} strokeWidth={2} />
+                  </span>
+                  <span>Sign out</span>
+                </button>
+              )}
+            </>
           )}
         </div>
 
         {/* Sticky Unsaved Changes Bar on Mobile Root */}
         {(dirtyCount > 0 || savedNotice) && (
           <div
-            className="flex shrink-0 items-center justify-between gap-3 border-t px-4 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
+            className="flex shrink-0 items-center justify-between gap-3 border-t px-4 py-2.5"
             style={{ backgroundColor: 'var(--bg-sidebar)', borderColor: 'var(--border-main)' }}
           >
             {dirtyCount > 0 ? (
@@ -2325,7 +2565,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     type="button"
                     onClick={handleSave}
                     className="jv-focus h-9 rounded-full border-0 px-4 text-[13px] font-semibold text-white"
-                    style={{ backgroundColor: 'var(--accent)' }}
+                    style={{ backgroundColor: 'var(--accent)', boxShadow: 'var(--shadow-cta)' }}
                   >
                     Save
                   </button>
@@ -2339,22 +2579,65 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             )}
           </div>
         )}
+
+        {/* Bottom Overall Search Bar (iOS Liquid Glass Pill) */}
+        <div
+          className="shrink-0 border-t px-4 pt-2.5 pb-[calc(12px+env(safe-area-inset-bottom))]"
+          style={{
+            borderColor: 'var(--border-soft)',
+            backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 82%, transparent)',
+            backdropFilter: 'blur(20px) saturate(165%)',
+            WebkitBackdropFilter: 'blur(20px) saturate(165%)',
+          }}
+        >
+          <label
+            className="flex h-11 items-center gap-2.5 rounded-full border px-4 transition-shadow focus-within:ring-2 focus-within:ring-[var(--accent-ring)]"
+            style={{
+              backgroundColor: mobileCardBg,
+              borderColor: 'var(--border-main)',
+              color: 'var(--text-faint)',
+              boxShadow: iosCardShadow,
+            }}
+          >
+            <Search size={16} strokeWidth={2} />
+            <input
+              type="search"
+              aria-label="Search all settings"
+              placeholder="Search settings, memory, interests..."
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              className="min-w-0 flex-1 border-0 bg-transparent text-[14.5px] outline-none [&::-webkit-search-cancel-button]:hidden"
+              style={{ color: 'var(--text-primary)' }}
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="Clear search"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-0 p-0"
+                style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-muted)' }}
+              >
+                <X size={13} strokeWidth={2.2} />
+              </button>
+            )}
+          </label>
+        </div>
       </div>
     );
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 md:items-center md:p-6"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 pt-[calc(10px+env(safe-area-inset-top))] backdrop-blur-[6px] md:items-center md:p-6"
       role="dialog"
       aria-modal="true"
       aria-label="Settings"
       onClick={onClose}
     >
-      {/* Centered Claude AI-style Settings Panel */}
+      {/* Centered Settings Panel (Rounded sheet on mobile like chat canvas) */}
       <div
         onClick={(e) => e.stopPropagation()}
-        className="fade-up flex h-full w-full flex-col overflow-hidden border md:h-[min(680px,86vh)] md:max-w-[900px] md:flex-row md:rounded-[20px]"
+        className="fade-up flex h-full w-full flex-col overflow-hidden rounded-t-[28px] border-t md:h-[min(690px,86vh)] md:max-w-[920px] md:flex-row md:rounded-[24px] md:border"
         style={{
           backgroundColor: 'var(--bg-editor)',
           borderColor: 'var(--border-card)',
@@ -2399,11 +2682,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div className="px-4 pb-2.5 md:px-3.5">
             <label
-              className="flex h-9 items-center gap-2 rounded-lg border px-2.5"
+              className="flex h-9 items-center gap-2 rounded-xl border px-3 transition-shadow focus-within:ring-2 focus-within:ring-[var(--accent-ring)]"
               style={{
                 backgroundColor: 'var(--bg-input)',
                 borderColor: 'var(--border-main)',
                 color: 'var(--text-faint)',
+                boxShadow: 'inset 0 1px 2px rgba(42,31,23,0.04)',
               }}
             >
               <Search size={14} />
@@ -2444,12 +2728,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   role="tab"
                   aria-selected={on}
                   onClick={() => setTab(item.id)}
-                  className={`jv-hover jv-focus flex h-10 shrink-0 items-center gap-2.5 rounded-lg border-0 px-3 text-left text-[13.5px] whitespace-nowrap transition-colors md:h-9 md:w-full ${
+                  className={`jv-hover jv-focus flex h-10 shrink-0 items-center gap-2.5 rounded-xl border px-3 text-left text-[13.5px] whitespace-nowrap transition-all md:h-9 md:w-full ${
                     on ? 'font-semibold' : 'font-medium'
                   }`}
                   style={{
-                    backgroundColor: on ? 'var(--bg-active)' : 'transparent',
+                    backgroundColor: on ? 'var(--bg-card-solid)' : 'transparent',
+                    borderColor: on ? 'var(--border-main)' : 'transparent',
                     color: on ? 'var(--text-primary)' : 'var(--text-muted)',
+                    boxShadow: on ? iosCardShadow : 'none',
                   }}
                 >
                   <Icon size={16} strokeWidth={on ? 2.2 : 1.8} />
@@ -2498,92 +2784,134 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                   {userAccount && (
                     <div
-                      className="mb-5 rounded-xl border p-4"
+                      className="mb-6 rounded-2xl border p-5"
                       style={{
-                        backgroundColor: 'var(--bg-subtle)',
+                        backgroundColor: 'var(--bg-card-solid)',
                         borderColor: 'var(--border-main)',
+                        boxShadow: iosCardShadow,
                       }}
                     >
-                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                        <div className="flex min-w-0 items-center gap-3.5">
+                      {/* Top Identity Row */}
+                      <div className="flex items-start justify-between gap-4">
+                        <div className="flex min-w-0 items-center gap-4">
                           <UserAvatar
                             photoURL={userAccount.photoURL}
                             name={userAccount.displayName || draft.general.addressMeAs || userAccount.email}
-                            size={54}
+                            size={58}
                           />
                           <div className="min-w-0">
-                            <div className="truncate text-[14.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                            <div className="truncate text-[16px] font-bold tracking-[-0.015em]" style={{ color: 'var(--text-primary)' }}>
                               {userAccount.displayName || draft.general.addressMeAs || userAccount.email}
                             </div>
                             <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px]" style={{ color: 'var(--text-muted)' }}>
                               <span className="truncate">{userAccount.email}</span>
                               <span aria-hidden="true">·</span>
                               <span>{userAccount.providerLabel}</span>
-                              <span aria-hidden="true">·</span>
-                              <span>Cloud synced</span>
                             </div>
-                            {userAccount.interests.length > 0 && (
-                              <div className="mt-1 text-[12px]" style={{ color: 'var(--text-faint)' }}>
-                                Interests: {userAccount.interests.join(', ')}
-                              </div>
-                            )}
                           </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          {onUpdateProfilePhoto && (
-                            <button
-                              type="button"
-                              disabled={avatarBusy}
-                              onClick={() => avatarInputRef.current?.click()}
-                              className="jv-hover jv-focus flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-semibold whitespace-nowrap disabled:opacity-60"
-                              style={{
-                                backgroundColor: 'var(--bg-card-solid)',
-                                borderColor: 'var(--border-input)',
-                                color: 'var(--text-primary)',
-                              }}
-                            >
-                              {avatarBusy ? <Loader2 size={14} className="animate-spin" /> : <Camera size={14} />}
-                              <span>{userAccount.photoURL ? 'Change photo' : 'Upload photo'}</span>
-                            </button>
-                          )}
-                          {onUpdateProfilePhoto && userAccount.photoURL && (
-                            <button
-                              type="button"
-                              disabled={avatarBusy}
-                              onClick={() => void handleRemoveAvatar()}
-                              className="jv-hover jv-focus flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-[12.5px] font-semibold whitespace-nowrap disabled:opacity-60"
-                              style={{
-                                backgroundColor: 'transparent',
-                                borderColor: 'var(--status-danger-border)',
-                                color: 'var(--status-danger)',
-                              }}
-                            >
-                              <Trash2 size={13} />
-                              <span>Remove</span>
-                            </button>
-                          )}
-                          {onSignOut && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onClose();
-                                void onSignOut();
-                              }}
-                              className="jv-hover jv-focus flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-semibold whitespace-nowrap"
-                              style={{
-                                backgroundColor: 'var(--bg-card-solid)',
-                                borderColor: 'var(--border-input)',
-                                color: 'var(--text-primary)',
-                              }}
-                            >
-                              <LogOut size={14} />
-                              <span>Sign out</span>
-                            </button>
-                          )}
+                        <span
+                          className="shrink-0 rounded-full px-2.5 py-1 text-[11.5px] font-semibold"
+                          style={{
+                            backgroundColor: 'var(--status-ok-bg)',
+                            color: 'var(--status-ok-text)',
+                          }}
+                        >
+                          Cloud synced
+                        </span>
+                      </div>
+
+                      {/* Separate User Interest Tags */}
+                      {userAccount.interests.length > 0 && (
+                        <div
+                          className="mt-4 border-t pt-3.5"
+                          style={{ borderColor: 'var(--border-soft)' }}
+                        >
+                          <div
+                            className="mb-2 text-[11.5px] font-semibold tracking-[0.04em] uppercase"
+                            style={{ color: 'var(--text-faint)' }}
+                          >
+                            Interests
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {userAccount.interests.map((interest) => (
+                              <span
+                                key={interest}
+                                className="rounded-lg border px-2.5 py-1 text-[12px] font-medium"
+                                style={{
+                                  backgroundColor: 'var(--bg-subtle)',
+                                  borderColor: 'var(--border-main)',
+                                  color: 'var(--text-secondary)',
+                                  boxShadow: iosChipShadow,
+                                }}
+                              >
+                                {interest}
+                              </span>
+                            ))}
+                          </div>
                         </div>
+                      )}
+
+                      {/* Clean Horizontal Actions Bar */}
+                      <div
+                        className="mt-4 flex flex-wrap items-center gap-2 border-t pt-3.5"
+                        style={{ borderColor: 'var(--border-soft)' }}
+                      >
+                        {onUpdateProfilePhoto && (
+                          <button
+                            type="button"
+                            disabled={avatarBusy}
+                            onClick={() => avatarInputRef.current?.click()}
+                            className="jv-hover jv-focus inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3.5 text-[12.5px] font-semibold whitespace-nowrap disabled:opacity-60"
+                            style={{
+                              backgroundColor: 'var(--bg-input)',
+                              borderColor: 'var(--border-input)',
+                              color: 'var(--text-primary)',
+                              boxShadow: iosChipShadow,
+                            }}
+                          >
+                            {avatarBusy ? <Loader2 size={14} className="animate-spin" /> : <Camera size={14} />}
+                            <span>{userAccount.photoURL ? 'Change photo' : 'Upload photo'}</span>
+                          </button>
+                        )}
+                        {onUpdateProfilePhoto && userAccount.photoURL && (
+                          <button
+                            type="button"
+                            disabled={avatarBusy}
+                            onClick={() => void handleRemoveAvatar()}
+                            className="jv-hover jv-focus inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3 text-[12.5px] font-semibold whitespace-nowrap disabled:opacity-60"
+                            style={{
+                              backgroundColor: 'var(--status-danger-bg)',
+                              borderColor: 'var(--status-danger-border)',
+                              color: 'var(--status-danger)',
+                            }}
+                          >
+                            <Trash2 size={13} />
+                            <span>Remove</span>
+                          </button>
+                        )}
+                        {onSignOut && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              void onSignOut();
+                            }}
+                            className="jv-hover jv-focus ml-auto inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3.5 text-[12.5px] font-semibold whitespace-nowrap"
+                            style={{
+                              backgroundColor: 'var(--bg-subtle)',
+                              borderColor: 'var(--border-main)',
+                              color: 'var(--text-primary)',
+                              boxShadow: iosChipShadow,
+                            }}
+                          >
+                            <LogOut size={14} />
+                            <span>Sign out</span>
+                          </button>
+                        )}
                       </div>
                       {avatarError && (
-                        <div className="mt-2 text-[12px] font-medium" style={{ color: 'var(--status-danger)' }}>
+                        <div className="mt-2.5 text-[12px] font-medium" style={{ color: 'var(--status-danger)' }}>
                           {avatarError}
                         </div>
                       )}
@@ -3359,15 +3687,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               {tab === 'memory' && (() => {
                 const renderMemorySection = (label: string, items: MemoryItem[]) => (
                   <section key={label} className="mb-6">
-                    <h2
-                      className="m-0 pb-2 text-[13.5px] font-medium"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      {label}
-                    </h2>
+                    <div className="flex items-center justify-between px-1 pb-2">
+                      <h2
+                        className="m-0 text-[12px] font-semibold tracking-[0.04em] uppercase"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        {label}
+                      </h2>
+                      <span
+                        className="text-[11.5px] font-medium tabular-nums"
+                        style={{ color: 'var(--text-faint)' }}
+                      >
+                        {items.length}
+                      </span>
+                    </div>
                     <div
-                      className="divide-y border-t border-b"
-                      style={{ borderColor: 'var(--border-soft)' }}
+                      className="divide-y overflow-hidden rounded-2xl border"
+                      style={{
+                        backgroundColor: 'var(--bg-card-solid)',
+                        borderColor: 'var(--border-main)',
+                        boxShadow: iosCardShadow,
+                      }}
                     >
                       {items.map((m) => {
                         const isEditing = editingMemId === m.id && editMemDraft !== null;
@@ -3376,23 +3716,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             <button
                               type="button"
                               onClick={() => startEditMemory(m)}
-                              className="jv-hover jv-focus grid w-full grid-cols-1 gap-1 border-0 bg-transparent px-1 py-3.5 text-left transition-colors sm:grid-cols-[minmax(130px,180px)_1fr_auto] sm:items-center sm:gap-5"
+                              className="jv-hover jv-focus grid w-full grid-cols-1 gap-1 border-0 bg-transparent px-4 py-3.5 text-left transition-colors sm:grid-cols-[minmax(120px,160px)_1fr_auto] sm:items-center sm:gap-4"
                               aria-expanded={isEditing}
                             >
                               <span
-                                className="truncate text-[14px] font-medium"
+                                className="truncate text-[13.5px] font-semibold"
                                 style={{ color: 'var(--text-primary)' }}
                               >
                                 {m.title || 'Note'}
                               </span>
                               <span
-                                className="truncate text-[13.5px]"
+                                className="truncate text-[13px]"
                                 style={{ color: 'var(--text-muted)' }}
                               >
                                 {m.content}
                               </span>
                               <span
-                                className="text-[12.5px] whitespace-nowrap tabular-nums"
+                                className="text-[12px] whitespace-nowrap tabular-nums"
                                 style={{ color: 'var(--text-faint)' }}
                               >
                                 {formatMemoryUpdatedDate(m.updatedAt)}
@@ -3401,8 +3741,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                             {isEditing && editMemDraft && (
                               <div
-                                className="space-y-3 border-t px-1 py-3.5"
-                                style={{ borderColor: 'var(--border-soft)' }}
+                                className="space-y-3 border-t px-4 py-3.5"
+                                style={{ borderColor: 'var(--border-soft)', backgroundColor: 'var(--bg-subtle)' }}
                               >
                                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                                   <input
@@ -3706,7 +4046,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         </div>
                       )}
 
-                      <div className="mt-2 pt-2">
+                      <div
+                        className="mt-2 rounded-2xl border px-4"
+                        style={{
+                          backgroundColor: 'var(--bg-card-solid)',
+                          borderColor: 'var(--border-main)',
+                          boxShadow: iosCardShadow,
+                        }}
+                      >
                         <ToggleRow
                           label="Remember across chats"
                           desc="Automatically save, update, or forget durable facts you mention."
@@ -3723,24 +4070,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             setDraft({ ...draft, ai: { ...draft.ai, useMemoryInReplies: v } })
                           }
                         />
-                        <div className="flex flex-wrap items-center justify-end gap-4 pt-4">
-                          <button
-                            type="button"
-                            onClick={() => setConfirmKind('history')}
-                            className="jv-hover jv-focus border-0 bg-transparent px-1 py-1 text-[12.5px] font-medium"
-                            style={{ color: 'var(--text-muted)' }}
-                          >
-                            Clear chats
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmKind('memories')}
-                            className="jv-hover jv-focus border-0 bg-transparent px-1 py-1 text-[12.5px] font-medium"
-                            style={{ color: 'var(--status-danger)' }}
-                          >
-                            Clear all memory
-                          </button>
-                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-end gap-3 pt-4">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmKind('history')}
+                          className="jv-hover jv-focus rounded-xl border px-3 py-1.5 text-[12.5px] font-semibold"
+                          style={{
+                            backgroundColor: 'var(--bg-card-solid)',
+                            borderColor: 'var(--border-main)',
+                            color: 'var(--text-muted)',
+                            boxShadow: iosChipShadow,
+                          }}
+                        >
+                          Clear chats
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmKind('memories')}
+                          className="jv-hover jv-focus rounded-xl border px-3 py-1.5 text-[12.5px] font-semibold"
+                          style={{
+                            backgroundColor: 'var(--status-danger-bg)',
+                            borderColor: 'var(--status-danger-border)',
+                            color: 'var(--status-danger)',
+                          }}
+                        >
+                          Clear all memory
+                        </button>
                       </div>
                     </div>
 

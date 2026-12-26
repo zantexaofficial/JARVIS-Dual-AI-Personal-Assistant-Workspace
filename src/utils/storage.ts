@@ -143,30 +143,44 @@ export function saveCachedWorkspaceSnapshot(
 ): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage || !uid) return;
-    const compactConversations: Conversation[] = state.conversations.slice(0, 40).map((c) => ({
-      ...c,
-      messages: c.messages.slice(-40).map((m) =>
-        m.attachments && m.attachments.length > 0
-          ? {
-              ...m,
-              attachments: m.attachments.map(({ dataUrl: _dataUrl, ...rest }) => rest),
-            }
-          : m,
-      ),
-    }));
-    const payload: CachedWorkspaceSnapshot = {
-      version: 1,
-      uid,
-      savedAt: new Date().toISOString(),
-      profile,
-      state: {
-        ...state,
-        conversations: compactConversations,
-        memories: state.memories.slice(0, 60),
-        projects: state.projects.slice(0, 30),
-      },
-    };
-    window.localStorage.setItem(`${WORKSPACE_CACHE_PREFIX}${uid}`, JSON.stringify(payload));
+    const savedAt = new Date().toISOString();
+    const tiers: Array<{ convs: number; msgs: number }> = [
+      { convs: 200, msgs: 80 },
+      { convs: 120, msgs: 50 },
+      { convs: 60, msgs: 25 },
+      { convs: 20, msgs: 10 },
+    ];
+    for (const tier of tiers) {
+      const compactConversations: Conversation[] = state.conversations.slice(0, tier.convs).map((c) => ({
+        ...c,
+        messages: c.messages.slice(-tier.msgs).map((m) =>
+          m.attachments && m.attachments.length > 0
+            ? {
+                ...m,
+                attachments: m.attachments.map(({ dataUrl: _dataUrl, ...rest }) => rest),
+              }
+            : m,
+        ),
+      }));
+      const payload: CachedWorkspaceSnapshot = {
+        version: 1,
+        uid,
+        savedAt,
+        profile,
+        state: {
+          ...state,
+          conversations: compactConversations,
+          memories: state.memories.slice(0, 150),
+          projects: state.projects.slice(0, 60),
+        },
+      };
+      try {
+        window.localStorage.setItem(`${WORKSPACE_CACHE_PREFIX}${uid}`, JSON.stringify(payload));
+        return;
+      } catch {
+        // Retry with smaller cache tier when browser localStorage quota is tight.
+      }
+    }
   } catch {
     // Ignore quota errors gracefully
   }
@@ -219,5 +233,54 @@ export function parseImportSnapshot(jsonText: string): PersistedState | null {
     };
   } catch {
     return null;
+  }
+}
+
+const PENDING_DELETED_CONVS_PREFIX = 'jv_pending_del_convs_';
+
+export function loadPendingDeletedConvIds(uid: string): Set<string> {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage || !uid) return new Set();
+    const raw = window.localStorage.getItem(`${PENDING_DELETED_CONVS_PREFIX}${uid}`);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0));
+  } catch {
+    return new Set();
+  }
+}
+
+export function savePendingDeletedConvIds(uid: string, ids: ReadonlySet<string>): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage || !uid) return;
+    if (ids.size === 0) {
+      window.localStorage.removeItem(`${PENDING_DELETED_CONVS_PREFIX}${uid}`);
+      return;
+    }
+    window.localStorage.setItem(
+      `${PENDING_DELETED_CONVS_PREFIX}${uid}`,
+      JSON.stringify(Array.from(ids)),
+    );
+  } catch {
+    // Ignore storage errors gracefully
+  }
+}
+
+export function clearPendingDeletedConvIds(uid?: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (uid) {
+      window.localStorage.removeItem(`${PENDING_DELETED_CONVS_PREFIX}${uid}`);
+      return;
+    }
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(PENDING_DELETED_CONVS_PREFIX)) keysToRemove.push(k);
+    }
+    keysToRemove.forEach((k) => window.localStorage.removeItem(k));
+  } catch {
+    // Ignore storage errors
   }
 }

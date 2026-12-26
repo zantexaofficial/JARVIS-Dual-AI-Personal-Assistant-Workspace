@@ -92,6 +92,45 @@ export function filterSettingsCategories(query: string): SettingsCategoryConfig[
   );
 }
 
+export interface SettingsSearchItem {
+  id: string;
+  target: 'account' | SettingsCategoryConfig['id'];
+  sectionLabel: string;
+  title: string;
+  description: string;
+  keywords: string[];
+}
+
+export const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
+  { id: 'acct-profile', target: 'account', sectionLabel: 'Account', title: 'Profile Photo & Nickname', description: 'Change avatar, display name, and sign-in details', keywords: ['photo', 'avatar', 'picture', 'nickname', 'email', 'sign out', 'account'] },
+  { id: 'acct-interests', target: 'account', sectionLabel: 'Account', title: 'Your Interests', description: 'View your personalized focus tags', keywords: ['interests', 'tags', 'topics', 'skills', 'profile'] },
+  { id: 'gen-name', target: 'general', sectionLabel: 'General', title: 'Display Name & Language', description: 'Greeting name, interface language, startup screen', keywords: ['name', 'address', 'language', 'english', 'urdu', 'startup', 'screen'] },
+  { id: 'gen-notif', target: 'general', sectionLabel: 'General', title: 'Notifications & Daily Briefing', description: 'Reminders, sound effects, background push alerts', keywords: ['notifications', 'push', 'reminders', 'sound', 'audio', 'briefing', 'alert', 'bell'] },
+  { id: 'app-theme', target: 'appearance', sectionLabel: 'Appearance', title: 'Theme & Winter Snowfall', description: 'Light, Dark, System mode and seasonal snowfall', keywords: ['theme', 'dark', 'light', 'system', 'cream', 'snow', 'snowfall', 'winter'] },
+  { id: 'app-density', target: 'appearance', sectionLabel: 'Appearance', title: 'Density & Motion', description: 'Compact or comfortable layout, reduce motion', keywords: ['density', 'compact', 'comfortable', 'motion', 'animation', 'accessibility'] },
+  { id: 'ai-persona', target: 'assistant', sectionLabel: 'AI Preferences', title: 'Default Assistant & Naming', description: 'Choose Jarvis, Hania, or Both and customize names', keywords: ['jarvis', 'hania', 'default', 'assistant', 'rename', 'access', 'single', 'both'] },
+  { id: 'ai-style', target: 'assistant', sectionLabel: 'AI Preferences', title: 'Response Style & Language', description: 'Tone, verbosity, reply language, and web search', keywords: ['style', 'reply', 'language', 'tone', 'web', 'search', 'code', 'agent', 'risky'] },
+  { id: 'voice-tts', target: 'voice', sectionLabel: 'Voice & Audio', title: 'Voice Selection & Speed', description: 'Assistant voices, speech speed, and auto-speak', keywords: ['voice', 'tts', 'speech', 'speed', 'charon', 'kore', 'zephyr', 'speaker'] },
+  { id: 'voice-mic', target: 'voice', sectionLabel: 'Voice & Audio', title: 'Microphone & Dictation', description: 'Live voice input and continuous listening options', keywords: ['mic', 'microphone', 'dictation', 'live', 'listen', 'audio', 'volume'] },
+  { id: 'mem-toggle', target: 'memory', sectionLabel: 'Memory', title: 'Remember Across Chats', description: 'Save durable facts, preferences, and project context', keywords: ['remember', 'memory', 'facts', 'context', 'shared', 'personal'] },
+  { id: 'mem-manage', target: 'memory', sectionLabel: 'Memory', title: 'Manage Saved Memories', description: 'Add, edit, or delete facts and AI notes', keywords: ['edit', 'delete', 'add', 'facts', 'notes', 'clear', 'history', 'memory'] },
+  { id: 'key-shortcuts', target: 'shortcuts', sectionLabel: 'Shortcuts', title: 'Keyboard Shortcuts', description: 'Ctrl+K search, Ctrl+B sidebar, panel toggles', keywords: ['keyboard', 'shortcut', 'hotkey', 'ctrl', 'cmd', 'keys'] },
+  { id: 'data-backup', target: 'about', sectionLabel: 'Data & Brand', title: 'Export & Restore Backup', description: 'Download JSON backup, import data, or reset workspace', keywords: ['export', 'import', 'backup', 'json', 'restore', 'reset', 'data'] },
+  { id: 'data-brand', target: 'about', sectionLabel: 'Data & Brand', title: 'Brand Kit & App Info', description: 'Icons, identity, and version details', keywords: ['brand', 'logo', 'about', 'version', 'info'] },
+];
+
+export function searchSettingsItems(query: string): SettingsSearchItem[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  return SETTINGS_SEARCH_INDEX.filter(
+    (item) =>
+      item.title.toLowerCase().includes(q) ||
+      item.description.toLowerCase().includes(q) ||
+      item.sectionLabel.toLowerCase().includes(q) ||
+      item.keywords.some((kw) => kw.includes(q)),
+  );
+}
+
 export function shouldHideMobileFooter(state: {
   screen: ScreenId;
   settingsOpen: boolean;

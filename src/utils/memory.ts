@@ -329,7 +329,7 @@ export function applyMemoryOperations(
   }
 
   return {
-    nextMemories: working.slice(0, 60),
+    nextMemories: working.slice(0, 150),
     added,
     updated,
     deletedIds,

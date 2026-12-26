@@ -48,6 +48,7 @@ import {
   MOBILE_FOOTER_ITEMS,
   PRIMARY_NAV_ITEMS,
   resolveHorizontalSwipeAction,
+  searchSettingsItems,
   shouldHideMobileFooter,
 } from '../navigation.ts';
 import {
@@ -58,6 +59,14 @@ import {
   mergeSpectrumWithWaveform,
   projectPoint3D,
 } from '../hologram.ts';
+import {
+  computeEntitySyncSignature,
+  estimateJsonByteSize,
+  fitMessagesWithinByteBudget,
+  isFirestoreNotFoundError,
+  isFirestorePermissionDeniedError,
+  reconcileWorkspaceSnapshots,
+} from '../workspaceSync.ts';
 import type { Conversation, Project } from '../../types.ts';
 
 test('assistant profiles share memory and keep distinct voices', () => {
@@ -1861,4 +1870,131 @@ test('responsive drawer and navigation classes isolate mobile overlays from head
   assert.equal(desktopSidebarClass.includes('w-[324px]'), true);
   assert.equal(desktopSidebarClass.includes('border-l'), true);
 });
+
+test('searchSettingsItems finds settings across sections by keyword', () => {
+  assert.deepEqual(searchSettingsItems(''), []);
+  assert.deepEqual(searchSettingsItems('   '), []);
+
+  const snowHits = searchSettingsItems('snowfall');
+  assert.ok(snowHits.some((h) => h.target === 'appearance'));
+
+  const interestHits = searchSettingsItems('interests');
+  assert.ok(interestHits.some((h) => h.target === 'account'));
+
+  const memoryHits = searchSettingsItems('memory');
+  assert.ok(memoryHits.some((h) => h.target === 'memory'));
+
+  const backupHits = searchSettingsItems('backup');
+  assert.ok(backupHits.some((h) => h.target === 'about'));
+
+  assert.deepEqual(searchSettingsItems('xyznonexistent123'), []);
+});
+
+test('workspaceSync clamps oversized messages within byte budget and reconciles snapshots without data loss', () => {
+  const bigMessages = Array.from({ length: 40 }, (_, i) => ({
+    id: `m_${i}`,
+    role: i % 2 === 0 ? 'user' : 'assistant',
+    content: 'x'.repeat(30_000),
+    timestamp: new Date(1700000000000 + i * 1000).toISOString(),
+  }));
+  const fitted = fitMessagesWithinByteBudget(bigMessages, 150_000);
+  assert.ok(estimateJsonByteSize(fitted) <= 150_000);
+  assert.equal(fitted[fitted.length - 1].id, 'm_39');
+
+  const localOnlyConv: Conversation = {
+    id: 'conv_local_new',
+    title: 'Unsynced new chat',
+    pinned: false,
+    archived: false,
+    createdAt: '2026-12-26T10:00:00.000Z',
+    updatedAt: '2026-12-26T10:05:00.000Z',
+    messages: [{ id: 'u1', role: 'user', content: 'hi', timestamp: '2026-12-26T10:05:00.000Z', via: 'typed', status: 'done' }],
+    tasks: [],
+  };
+  const sharedOlder: Conversation = {
+    id: 'conv_shared',
+    title: 'Shared chat',
+    pinned: false,
+    archived: false,
+    createdAt: '2026-12-25T10:00:00.000Z',
+    updatedAt: '2026-12-25T10:00:00.000Z',
+    messages: [],
+    tasks: [],
+  };
+  const sharedNewer: Conversation = {
+    ...sharedOlder,
+    updatedAt: '2026-12-26T09:59:00.000Z',
+    messages: [{ id: 'u2', role: 'user', content: 'updated locally', timestamp: '2026-12-26T09:59:00.000Z', via: 'typed', status: 'done' }],
+  };
+
+  const merged = reconcileWorkspaceSnapshots(
+    {
+      version: 1,
+      activeAssistant: 'jarvis',
+      conversations: [localOnlyConv, sharedNewer],
+      memories: [
+        {
+          id: 'mem_local',
+          title: 'City',
+          content: 'Lives in Lahore',
+          category: 'fact',
+          sourceAssistant: 'jarvis',
+          createdAt: '2026-12-26T10:00:00.000Z',
+          updatedAt: '2026-12-26T10:01:00.000Z',
+        },
+      ],
+      projects: [],
+      settings: DEFAULT_SETTINGS,
+    },
+    {
+      version: 1,
+      activeAssistant: 'jarvis',
+      conversations: [sharedOlder],
+      memories: [],
+      projects: [],
+      settings: DEFAULT_SETTINGS,
+    },
+  );
+  assert.equal(merged.conversations.length, 2);
+  assert.equal(merged.conversations[0].id, 'conv_local_new');
+  assert.equal(merged.conversations[1].messages.length, 1);
+  assert.equal(merged.memories.length, 1);
+  assert.equal(merged.memories[0].id, 'mem_local');
+
+  assert.equal(isFirestoreNotFoundError({ code: 'not-found', message: 'Missing' }), true);
+  assert.equal(isFirestoreNotFoundError(new Error('No document to update')), true);
+  assert.equal(isFirestoreNotFoundError(new Error('offline')), false);
+  assert.equal(isFirestorePermissionDeniedError({ code: 'permission-denied' }), true);
+  assert.equal(isFirestorePermissionDeniedError(new Error('Missing or insufficient permissions.')), true);
+  assert.equal(isFirestorePermissionDeniedError(new Error('not-found')), false);
+
+  const sig1 = computeEntitySyncSignature(sharedOlder);
+  const sig2 = computeEntitySyncSignature(sharedNewer);
+  assert.notEqual(sig1, sig2);
+
+  // Locally deleted chats must never resurrect when cloud snapshot still contains them before delete completes.
+  const withoutDeleted = reconcileWorkspaceSnapshots(
+    {
+      version: 1,
+      activeAssistant: 'jarvis',
+      conversations: [localOnlyConv, sharedNewer],
+      memories: [],
+      projects: [],
+      settings: DEFAULT_SETTINGS,
+    },
+    {
+      version: 1,
+      activeAssistant: 'jarvis',
+      conversations: [sharedOlder, localOnlyConv],
+      memories: [],
+      projects: [],
+      settings: DEFAULT_SETTINGS,
+    },
+    { excludeConversationIds: new Set(['conv_shared']) },
+  );
+  assert.equal(withoutDeleted.conversations.length, 1);
+  assert.equal(withoutDeleted.conversations[0].id, 'conv_local_new');
+});
+
+
 

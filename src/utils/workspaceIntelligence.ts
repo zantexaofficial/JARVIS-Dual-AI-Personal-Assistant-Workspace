@@ -366,7 +366,7 @@ export function mergeExtractedMemories(
       updatedAt: now,
     });
   }
-  return additions.length > 0 ? [...additions, ...existing].slice(0, 60) : existing;
+  return additions.length > 0 ? [...additions, ...existing].slice(0, 150) : existing;
 }
 
 export function buildAttachedFileAttachment(
