@@ -12,8 +12,12 @@ import {
 import { Loader2 } from 'lucide-react';
 import { auth, googleProvider } from '../firebase.ts';
 import {
+  base64WavToObjectUrl,
+  buildTtsCacheKey,
   buildVoicePreviewSequence,
   fetchPreviewTtsAudio,
+  preloadVoicePreviewTurns,
+  type FetchPreviewTtsResult,
   type VoicePreviewTurn,
 } from '../utils/voicePreview.ts';
 import { LandingCyberScene, type CyberPersonaMode } from './LandingCyberScene.tsx';
@@ -132,6 +136,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const voiceAbortRef = useRef<AbortController | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const ttsCacheRef = useRef<Map<string, string>>(new Map());
+  const ttsInFlightRef = useRef<Map<string, Promise<FetchPreviewTtsResult>>>(new Map());
+  const objectUrlCacheRef = useRef<Map<string, string>>(new Map());
 
   const [audioOn, setAudioOn] = useState(false);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -292,7 +298,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
       audio.onended = () => finish(true);
       audio.onerror = () => finish(false);
-      audio.src = `data:audio/wav;base64,${audioBase64}`;
+      const cacheKey = buildTtsCacheKey(turn.assistantId, turn.voice, turn.spokenText);
+      let audioUrl = objectUrlCacheRef.current.get(cacheKey);
+      if (!audioUrl) {
+        audioUrl = base64WavToObjectUrl(audioBase64);
+        objectUrlCacheRef.current.set(cacheKey, audioUrl);
+      }
+      audio.src = audioUrl;
       audio.playbackRate = 1.0;
       audio.volume = 1.0;
 
@@ -300,13 +312,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
       if (playPromise && typeof playPromise.catch === 'function') {
         playPromise.catch(() => finish(false));
       }
-      // Guard timeout in case audio element stalls silently
       window.setTimeout(() => {
         if (!settled && (voicePreviewRunRef.current !== runId || audio.paused)) {
           finish(false);
         }
       }, 22_000);
-      void turn;
     });
 
   const toggleVoicePreview = () => {
@@ -321,6 +331,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
     }
     try {
       previewAudioRef.current.muted = true;
+      previewAudioRef.current.src =
+        'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=';
       void previewAudioRef.current.play().catch(() => {});
       previewAudioRef.current.pause();
       previewAudioRef.current.muted = false;
@@ -334,9 +346,17 @@ export const AuthView: React.FC<AuthViewProps> = ({
     voiceAbortRef.current = controller;
 
     const sequence = buildVoicePreviewSequence(persona);
+    const firstKey = buildTtsCacheKey(
+      sequence[0].assistantId,
+      sequence[0].voice,
+      sequence[0].spokenText,
+    );
+    const alreadyCached = ttsCacheRef.current.has(firstKey);
     setVoicePreviewActive(true);
     setStatusOverride(
-      `Connecting ${sequence[0].assistantId === 'hania' ? 'HANIA' : 'JARVIS'} voice…`,
+      alreadyCached
+        ? sequence[0].captionText
+        : `Loading ${sequence[0].assistantId === 'hania' ? 'HANIA' : 'JARVIS'} voice…`,
     );
 
     void (async () => {
@@ -344,25 +364,24 @@ export const AuthView: React.FC<AuthViewProps> = ({
         for (let i = 0; i < sequence.length; i += 1) {
           if (voicePreviewRunRef.current !== runId || controller.signal.aborted) return;
           const turn = sequence[i];
-          setPersona(turn.focusMode);
-          setStatusOverride(turn.captionText);
 
-          // Fetch real neural TTS audio from /api/tts (HANIA = Kore, JARVIS = Charon)
+          // Fetch (or reuse already-preloaded / in-flight) neural TTS audio
           const res = await fetchPreviewTtsAudio({
             turn,
             cache: ttsCacheRef.current,
+            inFlight: ttsInFlightRef.current,
             signal: controller.signal,
           });
 
           if (voicePreviewRunRef.current !== runId || controller.signal.aborted) return;
 
-          // Pre-warm the next turn silently while the current voice speaks
+          // Ensure remaining turns are warmed in background immediately
           const nextTurn = sequence[i + 1];
           if (nextTurn) {
             void fetchPreviewTtsAudio({
               turn: nextTurn,
               cache: ttsCacheRef.current,
-              signal: controller.signal,
+              inFlight: ttsInFlightRef.current,
             }).catch(() => {});
           }
 
@@ -378,9 +397,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
             await playBrowserSpeechFallback(turn, runId);
           }
 
-          // Natural brief conversational beat between HANIA & JARVIS
           if (i < sequence.length - 1 && voicePreviewRunRef.current === runId) {
-            await new Promise((r) => window.setTimeout(r, 320));
+            await new Promise((r) => window.setTimeout(r, 220));
           }
         }
       } catch (err) {
@@ -554,6 +572,18 @@ export const AuthView: React.FC<AuthViewProps> = ({
     };
   }, [effectiveView]);
 
+  // Silently preload real Hania & Jarvis voice preview clips on landing mount
+  useEffect(() => {
+    if (effectiveView !== 'landing') return;
+    const timer = window.setTimeout(() => {
+      void preloadVoicePreviewTurns({
+        cache: ttsCacheRef.current,
+        inFlight: ttsInFlightRef.current,
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [effectiveView]);
+
   // Cleanup voice/audio on unmount
   useEffect(() => {
     return () => {
@@ -567,6 +597,16 @@ export const AuthView: React.FC<AuthViewProps> = ({
           // ignore
         }
       }
+      objectUrlCacheRef.current.forEach((url) => {
+        if (url.startsWith('blob:')) {
+          try {
+            URL.revokeObjectURL(url);
+          } catch {
+            // ignore
+          }
+        }
+      });
+      objectUrlCacheRef.current.clear();
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         try {
           window.speechSynthesis.cancel();

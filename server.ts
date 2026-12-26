@@ -17,6 +17,7 @@ import {
   safeCustomNames,
   safeVoiceName,
   sanitizeMemories,
+  warmupLandingVoicePreview,
 } from './server/app.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -261,6 +262,9 @@ async function startServer() {
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`JARVIS server listening on http://localhost:${PORT}`);
+    setTimeout(() => {
+      void warmupLandingVoicePreview();
+    }, 1500);
   });
 }
 

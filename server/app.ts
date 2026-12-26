@@ -9,6 +9,7 @@ import {
   resolvePersonaRouting,
   type PersonaRoute,
 } from '../src/utils/assistant.ts';
+import { VOICE_PREVIEW_TURNS } from '../src/utils/voicePreview.ts';
 import {
   deriveMemoryTitle,
   inferMemorySection,
@@ -89,6 +90,7 @@ const toolsDisabledUntil = new Map<string, number>();
 const TTS_CACHE_MAX = 32;
 const TTS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const ttsAudioCache = new Map<string, { audioBase64: string; voice: string; expiresAt: number }>();
+const ttsInFlightSynthesis = new Map<string, Promise<string>>();
 
 function getCachedTtsAudio(key: string): { audioBase64: string; voice: string } | null {
   const hit = ttsAudioCache.get(key);
@@ -1222,31 +1224,40 @@ app.post('/api/tts', async (req, res) => {
   }
 
   try {
-    const interaction: any = await createInteractionWithFallback({
-      model: lastHealthyTtsModel || 'gemini-3.8-flash-tts',
-      apiVersion: 'v1beta',
-      input: [
-        {
-          type: 'text',
-          text: cleaned,
-          annotations: [{ type: 'speech_metadata', style }],
-        },
-      ],
-      response_format: { type: 'audio' },
-      generation_config: {
-        speech_config: [{ language: 'en-US', voice }],
-      },
-      store: false,
-    });
+    let synthesisPromise = ttsInFlightSynthesis.get(cacheKey);
+    if (!synthesisPromise) {
+      synthesisPromise = (async () => {
+        const interaction: any = await createInteractionWithFallback({
+          model: lastHealthyTtsModel || 'gemini-3.8-flash-tts',
+          apiVersion: 'v1beta',
+          input: [
+            {
+              type: 'text',
+              text: cleaned,
+              annotations: [{ type: 'speech_metadata', style }],
+            },
+          ],
+          response_format: { type: 'audio' },
+          generation_config: {
+            speech_config: [{ language: 'en-US', voice }],
+          },
+          store: false,
+        });
 
-    const audio = interaction.output_audio;
-    if (!audio?.data) {
-      res.status(502).json({ error: 'No audio returned from speech synthesizer.' });
-      return;
+        const audioData = interaction.output_audio?.data;
+        if (!audioData || typeof audioData !== 'string') {
+          throw new Error('No audio returned from speech synthesizer.');
+        }
+        setCachedTtsAudio(cacheKey, audioData, voice);
+        return audioData;
+      })().finally(() => {
+        ttsInFlightSynthesis.delete(cacheKey);
+      });
+      ttsInFlightSynthesis.set(cacheKey, synthesisPromise);
     }
 
-    setCachedTtsAudio(cacheKey, audio.data, voice);
-    res.json({ audioBase64: audio.data, mimeType: 'audio/wav', voice });
+    const audioData = await synthesisPromise;
+    res.json({ audioBase64: audioData, mimeType: 'audio/wav', voice });
   } catch (err) {
     if (err instanceof TtsQuotaCooldownError) {
       res.json({
@@ -2031,4 +2042,53 @@ app.use(
     res.status(status).json({ error: extractReadableError(err) });
   },
 );
+
+export async function warmupLandingVoicePreview(): Promise<void> {
+  if (getApiKeys().length === 0) return;
+
+  await Promise.allSettled(
+    VOICE_PREVIEW_TURNS.map(async (turn) => {
+      const voice = safeVoiceName(turn.voice, turn.assistantId);
+      const cleaned = turn.spokenText.trim();
+      const cacheKey = `${turn.assistantId}:${voice}:${cleaned}`;
+      if (getCachedTtsAudio(cacheKey) || ttsInFlightSynthesis.has(cacheKey)) {
+        return;
+      }
+      const style = ASSISTANT_PROFILES[turn.assistantId].voiceStyle;
+      const promise = (async () => {
+        const interaction: any = await createInteractionWithFallback({
+          model: lastHealthyTtsModel || 'gemini-3.8-flash-tts',
+          apiVersion: 'v1beta',
+          input: [
+            {
+              type: 'text',
+              text: cleaned,
+              annotations: [{ type: 'speech_metadata', style }],
+            },
+          ],
+          response_format: { type: 'audio' },
+          generation_config: {
+            speech_config: [{ language: 'en-US', voice }],
+          },
+          store: false,
+        });
+        const audioData = interaction.output_audio?.data;
+        if (typeof audioData === 'string' && audioData.length > 0) {
+          setCachedTtsAudio(cacheKey, audioData, voice);
+          return audioData;
+        }
+        throw new Error('Warmup returned empty audio');
+      })().finally(() => {
+        ttsInFlightSynthesis.delete(cacheKey);
+      });
+      ttsInFlightSynthesis.set(cacheKey, promise);
+      try {
+        await promise;
+      } catch {
+        // Non-fatal: client falls back gracefully if warmup hits rate limits
+      }
+    }),
+  );
+}
+
 

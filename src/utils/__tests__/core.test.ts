@@ -2122,6 +2122,27 @@ test('voicePreview sequences real Hania Kore and Jarvis Charon voices, caches au
   });
   assert.equal(fallbackRes.audioBase64, null);
   assert.equal(fallbackRes.fallbackToBrowser, true);
+
+  // Parallel in-flight deduplication coalesces simultaneous calls to a single network fetch
+  const dedupCache = new Map<string, string>();
+  const inFlight = new Map<string, Promise<Awaited<ReturnType<typeof fetchPreviewTtsAudio>>>>();
+  let concurrentFetches = 0;
+  const slowFetch = (async () => {
+    concurrentFetches += 1;
+    await new Promise((r) => setTimeout(r, 10));
+    return {
+      ok: true,
+      json: async () => ({ audioBase64: 'UklGRCoalesced' }),
+    } as unknown as Response;
+  }) as typeof fetch;
+
+  const [r1, r2] = await Promise.all([
+    fetchPreviewTtsAudio({ turn: VOICE_PREVIEW_TURNS[0], cache: dedupCache, inFlight, fetcher: slowFetch }),
+    fetchPreviewTtsAudio({ turn: VOICE_PREVIEW_TURNS[0], cache: dedupCache, inFlight, fetcher: slowFetch }),
+  ]);
+  assert.equal(concurrentFetches, 1);
+  assert.equal(r1.audioBase64, 'UklGRCoalesced');
+  assert.equal(r2.audioBase64, 'UklGRCoalesced');
 });
 
 
