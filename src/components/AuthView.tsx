@@ -1186,10 +1186,18 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
                 {/* Powered by Zantexa Strip */}
                 <div className="flex flex-wrap items-center justify-center gap-3 text-xs text-zinc-400 mb-6">
-                  <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/5 border border-white/10">
-                    <span className="w-4 h-4 rounded-md bg-gradient-to-br from-jarvis to-hania text-black font-display font-bold text-[10px] flex items-center justify-center">
-                      Z
-                    </span>
+                  <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/5 border border-white/10 backdrop-blur-md">
+                    <svg className="w-5 h-4 shrink-0" viewBox="0 0 160 100" fill="none">
+                      <path d="M30 20 H130 L90 50 H130 L60 90 L85 55 H30 Z" fill="url(#zGradHero)" />
+                      <path d="M45 55 Q95 55 150 30 Q110 50 75 75 Z" fill="#E05B88" />
+                      <defs>
+                        <linearGradient id="zGradHero" x1="30" y1="20" x2="130" y2="90" gradientUnits="userSpaceOnUse">
+                          <stop stopColor="#E2E8F0" />
+                          <stop offset="0.5" stopColor="#94A3B8" />
+                          <stop offset="1" stopColor="#64748B" />
+                        </linearGradient>
+                      </defs>
+                    </svg>
                     <span className="text-zinc-200 font-medium">Powered by Zantexa</span>
                   </span>
                   <span className="hidden sm:inline">&bull;</span>
@@ -1203,7 +1211,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     Facebook
                   </a>
                   <a
-                    href="https://www.linkedin.com/company/"
+                    href="https://www.linkedin.com/company/zantexa/"
                     target="_blank"
                     rel="noopener noreferrer"
                     className="underline text-zinc-400 hover:text-white transition-colors"
@@ -1214,28 +1222,28 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
                 {/* Live Voice Indicator Bar */}
                 <div
-                  className={`inline-flex flex-wrap items-center justify-center gap-2.5 sm:gap-3 max-w-full px-3.5 sm:px-5 py-2.5 rounded-2xl cyber-glass${
+                  className={`flex flex-col sm:flex-row items-center justify-between gap-3.5 w-full max-w-xl mx-auto px-4 sm:px-6 py-3 rounded-2xl cyber-glass${
                     voicePreviewActive ? ' voice-active' : ''
                   }`}
                 >
-                  <div className="inline-flex items-center justify-center gap-2.5 max-w-full">
-                    <div className="flex items-center gap-1 h-6 shrink-0">
+                  <div className="flex items-center gap-2.5 w-full sm:w-auto justify-center sm:justify-start">
+                    <div className="flex items-center gap-1 h-5 shrink-0">
                       <span className="eq-bar bg-jarvis" />
                       <span className="eq-bar bg-amber-300" />
                       <span className="eq-bar bg-white" />
                       <span className="eq-bar bg-rose-300" />
                       <span className="eq-bar bg-hania" />
                     </div>
-                    <span id="status-text" className="text-xs font-medium text-zinc-300 tracking-wide">
+                    <span id="status-text" className="text-xs font-medium text-zinc-300 tracking-wide truncate">
                       {statusText}
                     </span>
                   </div>
-                  <div className="flex flex-wrap items-center justify-center gap-2">
+                  <div className="flex items-center justify-center gap-2 w-full sm:w-auto shrink-0">
                     <button
                       type="button"
                       onClick={toggleVoicePreview}
                       id="voice-preview-btn"
-                      className="px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-full text-[11px] font-medium bg-hania/20 hover:bg-hania/30 border border-hania/40 text-hania transition-all cursor-pointer whitespace-nowrap shrink-0"
+                      className="px-3.5 py-1.5 rounded-full text-xs font-medium bg-hania/20 hover:bg-hania/30 border border-hania/40 text-hania transition-all cursor-pointer whitespace-nowrap shrink-0"
                     >
                       {voicePreviewActive ? 'Stop Preview' : 'Try Voice Preview'}
                     </button>
@@ -1243,7 +1251,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                       type="button"
                       onClick={reset3DView}
                       id="reset-view-btn"
-                      className="px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-full text-[11px] font-medium bg-white/10 hover:bg-white/20 border border-white/10 text-zinc-200 transition-all cursor-pointer whitespace-nowrap shrink-0"
+                      className="px-3.5 py-1.5 rounded-full text-xs font-medium bg-white/10 hover:bg-white/20 border border-white/10 text-zinc-200 transition-all cursor-pointer whitespace-nowrap shrink-0"
                     >
                       Reset View
                     </button>
@@ -1251,10 +1259,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
                       type="button"
                       onClick={() => toggleFullScreen3D(true)}
                       id="fullscreen-3d-btn"
-                      className="px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-full text-[11px] font-medium bg-jarvis/20 hover:bg-jarvis/30 border border-jarvis/40 text-jarvis transition-all inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                      className="px-3.5 py-1.5 rounded-full text-xs font-medium bg-jarvis/20 hover:bg-jarvis/30 border border-jarvis/40 text-jarvis transition-all inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <svg
-                        className="w-3 h-3 shrink-0"
+                        className="w-3.5 h-3.5 shrink-0"
                         fill="none"
                         stroke="currentColor"
                         strokeWidth="2"
@@ -1663,7 +1671,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                       Facebook
                     </a>
                     <a
-                      href="https://www.linkedin.com/company/"
+                      href="https://www.linkedin.com/company/zantexa/"
                       target="_blank"
                       rel="noopener noreferrer"
                       className="px-4 py-1.5 rounded-full text-xs font-medium bg-white/5 hover:bg-white/15 border border-white/10 text-zinc-200 transition-all no-underline"
@@ -1764,7 +1772,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     Facebook
                   </a>
                   <a
-                    href="https://www.linkedin.com/company/"
+                    href="https://www.linkedin.com/company/zantexa/"
                     target="_blank"
                     rel="noopener noreferrer"
                     className="hover:text-white transition-colors text-zinc-400 no-underline"

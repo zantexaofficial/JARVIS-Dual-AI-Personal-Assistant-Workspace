@@ -269,6 +269,18 @@ export async function loadUserWorkspace(uid: string): Promise<RemoteWorkspaceSna
       convs.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
       return convs;
     } catch (error) {
+      // Fallback query without cursor pagination if index/query error occurs
+      try {
+        const fallbackQuery = query(collection(db, convPath), where('ownerId', '==', uid), limit(300));
+        const fallbackSnap = await getDocs(fallbackQuery);
+        const fallbackConvs: Conversation[] = [];
+        for (const d of fallbackSnap.docs) {
+          fallbackConvs.push(mapConversationDoc(d));
+        }
+        fallbackConvs.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+        if (fallbackConvs.length > 0) return fallbackConvs;
+      } catch {}
+
       if (convs.length > 0) {
         convs.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
         return convs;
@@ -731,6 +743,7 @@ export async function upsertConversationDoc(
   }
 
   const updatePayload: Record<string, unknown> = {
+    ownerId: uid,
     title: cleanTitle,
     pinned: Boolean(conv.pinned),
     archived: Boolean(conv.archived),
