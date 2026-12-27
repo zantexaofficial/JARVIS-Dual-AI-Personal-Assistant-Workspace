@@ -86,6 +86,11 @@ import {
   isUpdateAvailable,
   sanitizeDownloadUrl,
 } from '../appRelease.ts';
+import {
+  getGoogleWebClientId,
+  getNativeGoogleSignInPlugin,
+  mapNativeGoogleError,
+} from '../nativeGoogleAuth.ts';
 import type { Conversation, Project } from '../../types.ts';
 
 test('assistant profiles share memory and keep distinct voices', () => {
@@ -2367,5 +2372,28 @@ test('appRelease semver comparison, update checks, URL sanitization, and apiUrl'
       (globalThis as Record<string, unknown>).window = prevWindow;
     }
   }
+});
+
+test('nativeGoogleAuth detects Capacitor plugin, resolves Web Client ID, and maps SHA-1/cancel errors', () => {
+  assert.ok(getGoogleWebClientId().endsWith('.apps.googleusercontent.com'));
+  assert.equal(getNativeGoogleSignInPlugin(undefined), null);
+  assert.equal(getNativeGoogleSignInPlugin({ Capacitor: { Plugins: {} } }), null);
+
+  const mockPlugin = {
+    initialize: async () => undefined,
+    signIn: async () => ({ idToken: 'tok' }),
+    signOut: async () => undefined,
+  };
+  assert.equal(
+    getNativeGoogleSignInPlugin({ Capacitor: { Plugins: { GoogleSignIn: mockPlugin } } }),
+    mockPlugin,
+  );
+
+  assert.match(mapNativeGoogleError({ code: 'SIGN_IN_CANCELED' }), /canceled/i);
+  assert.match(mapNativeGoogleError({ code: 'NO_CREDENTIAL_AVAILABLE' }), /No Google account/i);
+  assert.match(
+    mapNativeGoogleError({ message: 'Account reauth failed UNREGISTERED_ON_API_CONSOLE' }),
+    /SHA-1/,
+  );
 });
 

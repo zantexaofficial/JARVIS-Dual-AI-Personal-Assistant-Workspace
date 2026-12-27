@@ -21,6 +21,12 @@ import {
   type VoicePreviewTurn,
 } from '../utils/voicePreview.ts';
 import { usePWAInstall } from '../utils/usePWAInstall.ts';
+import { isCapacitorNative } from '../utils/appRelease.ts';
+import {
+  mapNativeGoogleError,
+  signInWithNativeGoogle,
+  signOutNativeGoogle,
+} from '../utils/nativeGoogleAuth.ts';
 import { AppDownloadModal } from './AppDownloadModal.tsx';
 import { LandingCyberScene, type CyberPersonaMode } from './LandingCyberScene.tsx';
 
@@ -105,6 +111,14 @@ function mapAuthError(err: unknown): string {
       return 'Google sign-in popup was closed before completing.';
     case 'auth/popup-blocked':
       return 'Popup was blocked by the browser. Please allow popups for this site and try again.';
+    case 'auth/unauthorized-domain':
+      return isCapacitorNative()
+        ? 'Google Sign-In is blocked inside the Android APK WebView (unauthorized domain). Please sign in using Email & Password below, or open jarvis-dual-ai.vercel.app in Chrome.'
+        : 'This domain is not authorized in Firebase Authentication yet. Add it under Firebase Console → Authentication → Settings → Authorized domains.';
+    case 'auth/operation-not-supported-in-this-environment':
+      return 'Google popup sign-in is not supported in this app window. Please use Email & Password sign-in instead.';
+    case 'auth/network-request-failed':
+      return 'Network error while contacting Firebase. Please check your internet connection and try again.';
     case 'auth/operation-not-allowed':
       return 'Email/Password sign-in is not enabled yet. Please use Continue with Google.';
     case 'auth/too-many-requests':
@@ -157,6 +171,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState<'google' | 'email' | 'verify' | 'resend' | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [resendNotice, setResendNotice] = useState<string | null>(null);
   const [verifyMessage, setVerifyMessage] = useState(
     'We sent a verification link to your email address. Please confirm to enter your workspace.',
   );
@@ -627,11 +642,16 @@ export const AuthView: React.FC<AuthViewProps> = ({
   // Firebase Auth Handlers
   const handleGoogleAuth = async () => {
     setErrorMsg(null);
+    setResendNotice(null);
     setBusy('google');
     try {
-      await signInWithPopup(auth, googleProvider);
+      if (isCapacitorNative()) {
+        await signInWithNativeGoogle();
+      } else {
+        await signInWithPopup(auth, googleProvider);
+      }
     } catch (err) {
-      setErrorMsg(mapAuthError(err));
+      setErrorMsg(isCapacitorNative() ? mapNativeGoogleError(err) : mapAuthError(err));
     } finally {
       setBusy(null);
     }
@@ -643,6 +663,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   ) => {
     e.preventDefault();
     setErrorMsg(null);
+    setResendNotice(null);
     const trimmedEmail = email.trim();
     if (!trimmedEmail) {
       setErrorMsg('Please enter your email address.');
@@ -666,8 +687,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
         }
         try {
           await sendEmailVerification(cred.user);
-        } catch {
-          // user can resend from verify screen
+          setResendNotice(`Verification link sent to ${trimmedEmail}. Please also check your Spam / Junk folder.`);
+        } catch (verifyErr) {
+          setErrorMsg(`Account created, but could not send verification email: ${mapAuthError(verifyErr)}`);
         }
         setVerifyMessage(
           `Your Zantexa account has been created. We sent a verification link to ${trimmedEmail}.`,
@@ -688,6 +710,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       return;
     }
     setErrorMsg(null);
+    setResendNotice(null);
     setBusy('verify');
     try {
       await unverifiedUser.reload();
@@ -695,7 +718,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       if (auth.currentUser?.emailVerified) {
         await onVerificationComplete();
       } else {
-        setErrorMsg('Email is not verified yet. Please click the verification link sent to your inbox first.');
+        setErrorMsg('Email is not verified yet. Open the verification link from your inbox (check Spam / Junk too), then tap again.');
       }
     } catch (err) {
       setErrorMsg(mapAuthError(err));
@@ -707,16 +730,38 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const handleResendVerification = async () => {
     if (!unverifiedUser) return;
     setErrorMsg(null);
+    setResendNotice(null);
     setBusy('resend');
     try {
       await sendEmailVerification(unverifiedUser);
-      setVerifyMessage(`Verification email resent to ${unverifiedUser.email}. Check your inbox.`);
+      setResendNotice(`Verification email resent to ${unverifiedUser.email}. Check your inbox and Spam / Junk folder.`);
     } catch (err) {
       setErrorMsg(mapAuthError(err));
     } finally {
       setBusy(null);
     }
   };
+
+  // Automatically re-check verification status when returning from Gmail / browser
+  useEffect(() => {
+    if (effectiveView !== 'verify' || !unverifiedUser) return;
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      unverifiedUser
+        .reload()
+        .then(async () => {
+          if (auth.currentUser?.emailVerified) {
+            await auth.currentUser.getIdToken(true);
+            await onVerificationComplete();
+          }
+        })
+        .catch(() => {
+          // User can still tap manually
+        });
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [effectiveView, unverifiedUser, onVerificationComplete]);
 
   const statusText =
     statusOverride ||
@@ -2103,11 +2148,20 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 &#10003;
               </div>
               <h2 className="font-display text-2xl font-bold mb-2 text-white">Check Your Email</h2>
-              <p id="verify-msg" className="text-sm text-zinc-400 mb-6">
+              <p id="verify-msg" className="text-sm text-zinc-400 mb-4">
                 {unverifiedUser?.email
-                  ? `We sent a verification link to ${unverifiedUser.email}. Please confirm to enter your workspace.`
+                  ? `We sent a verification link to ${unverifiedUser.email}. Please confirm to enter your workspace (also check Spam / Junk).`
                   : verifyMessage}
               </p>
+
+              {resendNotice && (
+                <div
+                  role="status"
+                  className="mb-4 rounded-xl bg-emerald-500/15 border border-emerald-500/35 px-3.5 py-2.5 text-xs text-emerald-200 text-left"
+                >
+                  {resendNotice}
+                </div>
+              )}
 
               {errorMsg && (
                 <div
@@ -2143,7 +2197,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   <button
                     type="button"
                     disabled={busy !== null}
-                    onClick={() => void signOut(auth)}
+                    onClick={() => {
+                      void signOutNativeGoogle();
+                      void signOut(auth);
+                    }}
                     className="w-full py-2 rounded-xl bg-transparent border-0 text-zinc-400 hover:text-white text-xs transition-all cursor-pointer"
                   >
                     Return to Sign In

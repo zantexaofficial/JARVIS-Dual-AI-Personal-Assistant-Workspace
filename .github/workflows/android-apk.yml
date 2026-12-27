@@ -42,8 +42,15 @@ jobs:
             npm install --legacy-peer-deps --no-audit --no-fund
           fi
 
-      - name: Install Capacitor 8 Android packages
-        run: npm install --no-save --legacy-peer-deps --no-audit --no-fund @capacitor/core@8 @capacitor/cli@8 @capacitor/android@8 @capacitor/status-bar@8 @capacitor/keyboard@8
+      - name: Install Capacitor 8 Android packages (including Native Google Sign-In)
+        run: |
+          npm install --legacy-peer-deps --no-audit --no-fund \
+            @capacitor/core@8 \
+            @capacitor/cli@8 \
+            @capacitor/android@8 \
+            @capacitor/status-bar@8 \
+            @capacitor/keyboard@8 \
+            @capawesome/capacitor-google-sign-in@0.1.4
 
       - name: Build production web bundle
         env:
@@ -57,6 +64,7 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
+          grep -q "capawesome-capacitor-google-sign-in" android/capacitor.settings.gradle
 
       - name: Enable microphone & internet permissions in AndroidManifest.xml
         run: |
@@ -71,15 +79,61 @@ jobs:
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           fi
 
-      - name: Build Android APK (Debug / Direct Install)
-        working-directory: android
+      - name: Build Android APK (Signed Release if keystore secrets exist, else Debug)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug
+          mkdir -p dist-apk
+          chmod +x android/gradlew
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ]; then
+            echo "Building signed release APK using configured keystore secret..."
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/release.keystore
+            (cd android && ./gradlew assembleRelease)
+            BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+            UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+            ALIGNED_APK="/tmp/app-release-aligned.apk"
+            FINAL_APK="dist-apk/jarvis-hania-release.apk"
+            "$BUILD_TOOLS_DIR/zipalign" -v -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+            EFFECTIVE_KEY_PASS="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+            EFFECTIVE_KEY_PASS="$EFFECTIVE_KEY_PASS" "$BUILD_TOOLS_DIR/apksigner" sign \
+              --ks /tmp/release.keystore \
+              --ks-pass "env:ANDROID_KEYSTORE_PASSWORD" \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --key-pass "env:EFFECTIVE_KEY_PASS" \
+              --out "$FINAL_APK" \
+              "$ALIGNED_APK"
+            "$BUILD_TOOLS_DIR/apksigner" verify "$FINAL_APK"
+            SHA1=$(keytool -list -v -keystore /tmp/release.keystore -alias "$ANDROID_KEY_ALIAS" -storepass "$ANDROID_KEYSTORE_PASSWORD" | grep -m1 "SHA1:" | awk '{print $2}')
+            SHA256=$(keytool -list -v -keystore /tmp/release.keystore -alias "$ANDROID_KEY_ALIAS" -storepass "$ANDROID_KEYSTORE_PASSWORD" | grep -m1 "SHA256:" | awk '{print $2}')
+            rm -f /tmp/release.keystore "$ALIGNED_APK"
+            MODE="Signed Release APK"
+          else
+            echo "Building debug APK (no ANDROID_KEYSTORE_BASE64 secret configured yet)..."
+            (cd android && ./gradlew assembleDebug)
+            cp android/app/build/outputs/apk/debug/app-debug.apk dist-apk/app-debug.apk
+            SHA1=$(keytool -list -v -keystore "$HOME/.android/debug.keystore" -alias androiddebugkey -storepass android -keypass android | grep -m1 "SHA1:" | awk '{print $2}')
+            SHA256=$(keytool -list -v -keystore "$HOME/.android/debug.keystore" -alias androiddebugkey -storepass android -keypass android | grep -m1 "SHA256:" | awk '{print $2}')
+            MODE="Debug APK (ephemeral debug keystore)"
+          fi
+          echo "=== APK SIGNING FINGERPRINTS ==="
+          echo "Mode: $MODE"
+          echo "Package: com.zantexa.jarvishania"
+          echo "SHA-1: $SHA1"
+          echo "SHA-256: $SHA256"
+          {
+            echo "## Android APK Build Info"
+            echo "- **Build mode**: $MODE"
+            echo "- **Package name**: \`com.zantexa.jarvishania\`"
+            echo "- **SHA-1 (Add to Firebase Android App for Native Google Sign-In)**: \`$SHA1\`"
+            echo "- **SHA-256**: \`$SHA256\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: jarvis-hania-android-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: dist-apk/*.apk
           retention-days: 30

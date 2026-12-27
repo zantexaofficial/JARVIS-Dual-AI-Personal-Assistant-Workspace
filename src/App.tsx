@@ -30,6 +30,7 @@ import { Tooltip } from './components/Tooltip.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { AppUpdatePrompt } from './components/AppUpdatePrompt.tsx';
 import { apiUrl } from './utils/appRelease.ts';
+import { signOutNativeGoogle } from './utils/nativeGoogleAuth.ts';
 import { resolvePwaThemeColor } from './utils/usePWAInstall.ts';
 import {
   LiquidNotificationCenter,
@@ -219,6 +220,12 @@ export default function App() {
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
   const [syncNonce, setSyncNonce] = useState(0);
+  const [, setAuthRefreshTick] = useState(0);
+  const isEmailVerified = Boolean(
+    firebaseUser &&
+      (firebaseUser.emailVerified ||
+        (auth.currentUser?.uid === firebaseUser.uid && auth.currentUser?.emailVerified)),
+  );
 
   const [store, setStore] = useState<PersistedState>(() => {
     const savedTheme = loadThemePreference();
@@ -1000,7 +1007,7 @@ export default function App() {
   }, [flushCloudSync]);
 
   // Real-time cross-device Firestore synchronization (conversations, memories, projects)
-  const activeSyncUid = firebaseUser?.emailVerified ? firebaseUser.uid : '';
+  const activeSyncUid = isEmailVerified && firebaseUser ? firebaseUser.uid : '';
   useEffect(() => {
     if (!activeSyncUid) return;
 
@@ -2343,9 +2350,9 @@ export default function App() {
       previewSkeleton ||
       !authReady ||
       workspaceLoading ||
-      Boolean(firebaseUser && firebaseUser.emailVerified);
+      isEmailVerified;
     const showingLiveWorkspace = Boolean(
-      !previewSkeleton && authReady && !workspaceLoading && firebaseUser && firebaseUser.emailVerified,
+      !previewSkeleton && authReady && !workspaceLoading && isEmailVerified,
     );
     const metaTheme = resolvePwaThemeColor({
       isAuthenticatedShell: showingWorkspaceOrSkeleton,
@@ -2646,6 +2653,7 @@ export default function App() {
   const handleSignOut = async () => {
     syncEnabledRef.current = false;
     clearCachedWorkspaceSnapshot(firebaseUser?.uid);
+    await signOutNativeGoogle();
     await signOut(auth);
   };
 
@@ -2683,12 +2691,13 @@ export default function App() {
     );
   }
 
-  if (!firebaseUser || !firebaseUser.emailVerified) {
+  if (!firebaseUser || !isEmailVerified) {
     return (
       <>
         <AuthView
-          unverifiedUser={firebaseUser && !firebaseUser.emailVerified ? firebaseUser : null}
+          unverifiedUser={firebaseUser && !isEmailVerified ? firebaseUser : null}
           onVerificationComplete={async () => {
+            setAuthRefreshTick((t) => t + 1);
             setSyncNonce((n) => n + 1);
           }}
         />
