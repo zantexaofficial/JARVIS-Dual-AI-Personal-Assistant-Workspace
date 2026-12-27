@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AudioLines,
+  Brain,
   ChevronDown,
   ChevronUp,
   Code2,
@@ -32,6 +33,7 @@ import type { AssistantId, Conversation, Project, ScreenId } from '../types.ts';
 import { groupConversationsByDate } from '../utils/memory.ts';
 import { formatAssistantLabel } from '../utils/assistant.ts';
 import {
+  formatChatLocalTime,
   formatChatRelativeTime,
   formatConversationShareText,
   LONG_PRESS_DURATION_MS,
@@ -50,6 +52,7 @@ const NAV_ICONS: Record<ScreenId, React.ComponentType<{ size?: number; strokeWid
   'live-voice': AudioLines,
   settings: Settings,
   brand: Sparkles,
+  memory: Brain,
 };
 
 const StackedProjectsIcon: React.FC<{ size?: number }> = ({ size = 18 }) => (
@@ -122,6 +125,7 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
   userPhotoUrl,
   conversations,
   projects,
+  memoryCount,
   activeConversationId,
   onSelectScreen,
   onOpenSettings,
@@ -157,7 +161,9 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
   >(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const drawerTouchRef = useRef<{ x: number; y: number } | null>(null);
+  const drawerTouchRef = useRef<{ x: number; y: number; active: boolean; lastDx: number } | null>(null);
+  const drawerAsideRef = useRef<HTMLElement>(null);
+  const drawerBackdropRef = useRef<HTMLDivElement>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
   const twoFingerTapRef = useRef<{
@@ -240,6 +246,12 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
       returnFocusEl,
     });
   };
+
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -505,7 +517,7 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
                 onSelectScreen('home');
                 closeOnMobile();
               }}
-              className="jv-focus flex min-h-[42px] min-w-0 flex-1 items-center gap-2.5 border-0 bg-transparent p-0 text-left text-[14.5px] text-inherit select-none"
+              className="jv-focus flex min-h-[44px] min-w-0 flex-1 items-center gap-2.5 border-0 bg-transparent py-1 px-0 text-left text-[14.5px] text-inherit select-none"
               style={{ WebkitTouchCallout: 'none' }}
             >
               {showChatIcon && (
@@ -517,18 +529,34 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
                   )}
                 </span>
               )}
-              <span className="min-w-0 flex-1 truncate">{conv.title}</span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">{conv.title}</span>
+                {(() => {
+                  const lastMsg = conv.messages[conv.messages.length - 1];
+                  const preview = lastMsg?.content?.replace(/\s+/g, ' ').trim();
+                  if (!preview) return null;
+                  return (
+                    <span
+                      className="block truncate text-[11.5px] font-normal opacity-60"
+                      style={{ color: textMuted }}
+                    >
+                      {preview.slice(0, 64)}
+                    </span>
+                  );
+                })()}
+              </span>
               {!showChatIcon && conv.pinned && (
                 <Pin size={12} className="shrink-0 opacity-65" style={{ color: 'var(--accent-strong)' }} />
               )}
-              {formatChatRelativeTime(conv.updatedAt) && (
+              {formatChatRelativeTime(conv.updatedAt, nowTick) && (
                 <span
-                  className={`shrink-0 text-[11px] font-medium tabular-nums transition-opacity ${
+                  title={formatChatLocalTime(conv.updatedAt)}
+                  className={`shrink-0 self-start pt-0.5 text-[11px] font-medium tabular-nums transition-opacity ${
                     isMenuOpen ? 'opacity-0' : 'opacity-60 group-hover:opacity-0 group-focus-within:opacity-0'
                   }`}
                   style={{ color: textFaint }}
                 >
-                  {formatChatRelativeTime(conv.updatedAt)}
+                  {formatChatRelativeTime(conv.updatedAt, nowTick)}
                 </span>
               )}
             </button>
@@ -581,7 +609,8 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
     <>
       {/* Animated Mobile Drawer Backdrop */}
       <div
-        className={`fixed inset-0 z-40 bg-black/30 backdrop-blur-[1px] transition-opacity duration-300 ease-out lg:hidden ${
+        ref={drawerBackdropRef}
+        className={`fixed inset-0 z-40 bg-black/30 backdrop-blur-[1px] transition-opacity duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none lg:hidden ${
           open ? 'opacity-100' : 'pointer-events-none opacity-0'
         }`}
         onClick={onCloseSidebar}
@@ -654,6 +683,7 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
                 ['projects', 'Projects', Folder],
                 ['ide', 'IDE', Code2],
                 ['live-voice', 'Live Voice', AudioLines],
+                ['memory', 'Memories', Brain],
               ] as const
             ).map(([id, label, Icon]) => {
               const isActive = screen === id && !settingsOpen;
@@ -724,27 +754,76 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
 
       {/* Expanded Desktop Sidebar & Mobile Slide-Over Drawer */}
       <aside
+        ref={drawerAsideRef}
         aria-label="Primary sidebar"
         aria-hidden={!open}
         onTouchStart={(e) => {
+          if (typeof window !== 'undefined' && window.innerWidth >= 1024) return;
           const t = e.touches[0];
-          if (t) drawerTouchRef.current = { x: t.clientX, y: t.clientY };
+          if (!t) return;
+          drawerTouchRef.current = { x: t.clientX, y: t.clientY, active: false, lastDx: 0 };
         }}
-        onTouchEnd={(e) => {
-          const start = drawerTouchRef.current;
+        onTouchMove={(e) => {
+          const st = drawerTouchRef.current;
+          if (!st || !open) return;
+          const t = e.touches[0];
+          if (!t) return;
+          const dx = t.clientX - st.x;
+          const dy = t.clientY - st.y;
+          if (!st.active) {
+            if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+            if (Math.abs(dx) > Math.abs(dy) * 1.15 && dx < 0) {
+              st.active = true;
+              if (drawerAsideRef.current) drawerAsideRef.current.style.transition = 'none';
+              if (drawerBackdropRef.current) drawerBackdropRef.current.style.transition = 'none';
+            } else {
+              drawerTouchRef.current = null;
+              return;
+            }
+          }
+          const clamped = Math.min(0, dx);
+          st.lastDx = clamped;
+          if (drawerAsideRef.current) {
+            drawerAsideRef.current.style.transform = `translate3d(${clamped}px, 0, 0)`;
+          }
+          if (drawerBackdropRef.current) {
+            const width = drawerAsideRef.current?.offsetWidth || 300;
+            drawerBackdropRef.current.style.opacity = String(Math.max(0, 1 + clamped / width));
+          }
+        }}
+        onTouchEnd={() => {
+          const st = drawerTouchRef.current;
           drawerTouchRef.current = null;
-          const t = e.changedTouches[0];
-          if (!start || !t) return;
-          const dx = t.clientX - start.x;
-          const dy = t.clientY - start.y;
-          if (dx < -52 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+          if (!st || !st.active) return;
+          const aside = drawerAsideRef.current;
+          const backdrop = drawerBackdropRef.current;
+          if (aside) {
+            aside.style.transition = '';
+            aside.style.transform = '';
+          }
+          if (backdrop) {
+            backdrop.style.transition = '';
+            backdrop.style.opacity = '';
+          }
+          if (st.lastDx < -64) {
             onCloseSidebar();
           }
         }}
-        className={`fixed inset-y-0 left-0 z-50 flex shrink-0 touch-pan-y flex-col overflow-hidden rounded-r-[28px] border-y border-r pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] transition-[transform,width,margin,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] lg:static lg:z-auto lg:my-2.5 lg:rounded-[24px] lg:pt-0 lg:pb-0 lg:pl-0 ${
+        onTouchCancel={() => {
+          drawerTouchRef.current = null;
+          if (drawerAsideRef.current) {
+            drawerAsideRef.current.style.transition = '';
+            drawerAsideRef.current.style.transform = '';
+          }
+          if (drawerBackdropRef.current) {
+            drawerBackdropRef.current.style.transition = '';
+            drawerBackdropRef.current.style.opacity = '';
+          }
+        }}
+        className={`fixed inset-y-0 left-0 z-50 flex w-[86vw] max-w-[336px] shrink-0 touch-pan-y flex-col overflow-hidden rounded-r-[28px] border-y border-r pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] transition-[transform,opacity] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none will-change-transform lg:static lg:z-auto lg:my-2.5 lg:w-[272px] lg:rounded-[24px] lg:pt-0 lg:pb-0 lg:pl-0 ${
           open
-            ? 'w-[86vw] max-w-[336px] translate-x-0 opacity-100 lg:ml-2.5 lg:w-[272px] lg:border'
-            : 'pointer-events-none w-[86vw] max-w-[336px] -translate-x-full border-transparent opacity-0 lg:hidden'
+            ? 'translate-x-0 opacity-100 lg:ml-2.5 lg:border'
+            : 'pointer-events-none -translate-x-full border-transparent opacity-0 lg:hidden'
         }`}
         style={{
           backgroundColor: sidebarBg,
@@ -767,7 +846,7 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
                 onSelectScreen('home');
                 closeOnMobile();
               }}
-              className="jv-focus font-serif-display border-0 bg-transparent px-1 py-0 text-left text-[25px] leading-none font-medium tracking-[-0.02em]"
+              className="jv-focus font-serif-display min-h-[44px] border-0 bg-transparent px-1 py-0 text-left text-[25px] leading-none font-medium tracking-[-0.02em] lg:min-h-0"
               style={{ color: textMain }}
             >
               {formatAssistantLabel(activeAssistant, assistantNames)}
@@ -779,7 +858,7 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
               onClick={onCloseSidebar}
               aria-label="Collapse sidebar"
               title="Collapse sidebar (Ctrl+B)"
-              className="jv-hover jv-focus flex h-10 w-10 items-center justify-center rounded-full border-0 bg-transparent lg:h-8 lg:w-8"
+              className="jv-hover jv-focus flex h-11 w-11 items-center justify-center rounded-full border-0 bg-transparent lg:h-8 lg:w-8"
               style={{ color: textMuted }}
             >
               <PanelLeftClose size={17} className="hidden lg:block" />
@@ -880,6 +959,42 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
               );
             })}
           </nav>
+
+          {/* Direct Memories Page link */}
+          <div className="shrink-0 px-3 pb-1.5">
+            <button
+              type="button"
+              tabIndex={open ? 0 : -1}
+              onClick={() => {
+                onSelectScreen('memory');
+                closeOnMobile();
+              }}
+              aria-current={screen === 'memory' && !settingsOpen ? 'page' : undefined}
+              className="jv-hover jv-press jv-focus flex min-h-[44px] w-full items-center justify-between rounded-xl border-0 px-3 text-[13px] font-medium transition-colors md:min-h-[36px]"
+              style={{
+                backgroundColor:
+                  screen === 'memory' && !settingsOpen
+                    ? isVoiceDark
+                      ? 'rgba(255,169,77,0.16)'
+                      : 'var(--bg-subtle)'
+                    : 'transparent',
+                color:
+                  screen === 'memory' && !settingsOpen
+                    ? isVoiceDark
+                      ? '#FFC24D'
+                      : textMain
+                    : textMuted,
+              }}
+            >
+              <span className="flex items-center gap-2.5">
+                <Brain size={16} strokeWidth={screen === 'memory' ? 2.2 : 1.85} />
+                <span>Memories</span>
+              </span>
+              <span className="text-[11.5px] tabular-nums" style={{ color: textFaint }}>
+                {memoryCount}
+              </span>
+            </button>
+          </div>
 
           {/* Scrollable Pinned & Recents List */}
           <div ref={sidebarListScrollRef} className="min-h-0 flex-1 overflow-y-auto pt-1 pb-2">

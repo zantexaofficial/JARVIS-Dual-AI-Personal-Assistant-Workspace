@@ -39,7 +39,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     haniaVoice: 'Kore',
     speechSpeed: 1.0,
     volume: 0.9,
-    voiceOutputEnabled: false,
+    voiceOutputEnabled: true,
     listeningLanguage: 'Auto-detect',
     preferredMicLabel: 'Default microphone',
     preferredSpeakerLabel: 'Default speakers',
@@ -103,6 +103,7 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
       ...(raw.voice ?? {}),
       speechSpeed: Number.isFinite(speed) ? Math.min(1.5, Math.max(0.75, speed)) : 1.0,
       volume: Number.isFinite(vol) ? Math.min(1, Math.max(0, vol)) : 0.9,
+      voiceOutputEnabled: raw.voice?.voiceOutputEnabled !== false,
     },
   };
 }

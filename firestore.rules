@@ -18,19 +18,98 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isTimestampOrIso(val) {
+      return val is timestamp || (val is string && val.size() <= 64);
+    }
+
+    function isValidMemoryCreate(userId, memoryId) {
+      let d = request.resource.data;
+      return isValidId(memoryId)
+        && d.ownerId == userId
+        && d.id == memoryId
+        && d.content is string && d.content.size() >= 1 && d.content.size() <= 320
+        && d.category in ['preference', 'project', 'fact', 'workflow']
+        && d.sourceAssistant in ['jarvis', 'hania']
+        && (!('title' in d) || (d.title is string && d.title.size() <= 60))
+        && (!('scope' in d) || d.scope in ['shared', 'personal'])
+        && (!('ownerPersona' in d) || d.ownerPersona in ['jarvis', 'hania'])
+        && (!('section' in d) || d.section in ['you', 'area'])
+        && isTimestampOrIso(d.createdAt)
+        && isTimestampOrIso(d.updatedAt);
+    }
+
+    function isValidMemoryUpdate(userId) {
+      let d = request.resource.data;
+      return (!('ownerId' in d) || d.ownerId == userId)
+        && (!('content' in d) || (d.content is string && d.content.size() >= 1 && d.content.size() <= 320))
+        && (!('category' in d) || d.category in ['preference', 'project', 'fact', 'workflow'])
+        && (!('title' in d) || (d.title is string && d.title.size() <= 60))
+        && (!('scope' in d) || d.scope in ['shared', 'personal'])
+        && (!('ownerPersona' in d) || d.ownerPersona in ['jarvis', 'hania'])
+        && (!('section' in d) || d.section in ['you', 'area'])
+        && (!('updatedAt' in d) || isTimestampOrIso(d.updatedAt));
+    }
+
+    function isValidConversationData(userId, conversationId) {
+      let d = request.resource.data;
+      return isValidId(conversationId)
+        && d.ownerId == userId
+        && (!('id' in d) || d.id == conversationId)
+        && d.title is string && d.title.size() >= 1 && d.title.size() <= 160
+        && (!('pinned' in d) || d.pinned is bool)
+        && (!('archived' in d) || d.archived is bool)
+        && (!('projectId' in d) || (d.projectId is string && d.projectId.size() <= 128))
+        && d.messages is list && d.messages.size() <= 200
+        && (!('tasks' in d) || (d.tasks is list && d.tasks.size() <= 100))
+        && (!('createdAt' in d) || isTimestampOrIso(d.createdAt))
+        && (!('updatedAt' in d) || isTimestampOrIso(d.updatedAt));
+    }
+
+    function isValidProjectData(userId, projectId) {
+      let d = request.resource.data;
+      return isValidId(projectId)
+        && d.ownerId == userId
+        && (!('id' in d) || d.id == projectId)
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 100
+        && (!('description' in d) || (d.description is string && d.description.size() <= 500))
+        && (!('kind' in d) || d.kind in ['product', 'client', 'personal'])
+        && (!('status' in d) || d.status in ['active', 'review', 'completed'])
+        && (!('stack' in d) || d.stack is list)
+        && (!('files' in d) || d.files is list)
+        && (!('createdAt' in d) || isTimestampOrIso(d.createdAt))
+        && (!('updatedAt' in d) || isTimestampOrIso(d.updatedAt));
+    }
+
     match /users/{userId} {
-      allow get, create, update, delete: if isOwner(userId);
+      allow get: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && request.resource.data.uid == userId
+        && request.resource.data.email is string
+        && request.resource.data.onboardingCompleted is bool
+        && request.resource.data.activeAssistant in ['jarvis', 'hania'];
+      allow update: if isOwner(userId)
+        && (!('uid' in request.resource.data) || request.resource.data.uid == userId)
+        && (!('activeAssistant' in request.resource.data) || request.resource.data.activeAssistant in ['jarvis', 'hania'])
+        && (!('photoDataUrl' in request.resource.data) || (request.resource.data.photoDataUrl is string && request.resource.data.photoDataUrl.size() <= 45000));
+      allow delete: if isOwner(userId);
 
       match /memories/{memoryId} {
-        allow read, write, delete: if isOwner(userId);
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidMemoryCreate(userId, memoryId);
+        allow update: if isOwner(userId) && isValidMemoryUpdate(userId);
+        allow delete: if isOwner(userId);
       }
 
       match /conversations/{conversationId} {
-        allow read, write, delete: if isOwner(userId);
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidConversationData(userId, conversationId);
+        allow delete: if isOwner(userId);
       }
 
       match /projects/{projectId} {
-        allow read, write, delete: if isOwner(userId);
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidProjectData(userId, projectId);
+        allow delete: if isOwner(userId);
       }
     }
   }

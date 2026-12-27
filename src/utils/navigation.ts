@@ -249,3 +249,40 @@ export function formatChatRelativeTime(iso: string, nowMs: number = Date.now()):
   return new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 
+export function formatChatLocalTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+export const AUTO_SCROLL_BOTTOM_THRESHOLD_PX = 80;
+
+export function getDistanceFromBottom(
+  scrollTop: number,
+  clientHeight: number,
+  scrollHeight: number,
+): number {
+  return Math.max(0, scrollHeight - clientHeight - scrollTop);
+}
+
+export function isWithinBottomThreshold(
+  scrollTop: number,
+  clientHeight: number,
+  scrollHeight: number,
+  thresholdPx: number = AUTO_SCROLL_BOTTOM_THRESHOLD_PX,
+): boolean {
+  return getDistanceFromBottom(scrollTop, clientHeight, scrollHeight) <= thresholdPx;
+}
+
+export function sortConversationsByUpdatedAt<T extends { updatedAt: string }>(list: T[]): T[] {
+  return [...list].sort((a, b) => {
+    const bt = new Date(b.updatedAt).getTime();
+    const at = new Date(a.updatedAt).getTime();
+    return (Number.isNaN(bt) ? 0 : bt) - (Number.isNaN(at) ? 0 : at);
+  });
+}

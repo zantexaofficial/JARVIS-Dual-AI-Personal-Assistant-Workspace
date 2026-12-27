@@ -1,6 +1,6 @@
 export type AssistantId = 'jarvis' | 'hania';
 
-export type ScreenId = 'home' | 'projects' | 'ide' | 'live-voice' | 'settings' | 'brand';
+export type ScreenId = 'home' | 'projects' | 'ide' | 'live-voice' | 'settings' | 'brand' | 'memory';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
@@ -37,6 +37,20 @@ export interface MessageSource {
   snippet?: string;
 }
 
+export interface AiActivityEvent {
+  id: string;
+  type: 'thought' | 'search' | 'memory_read' | 'memory_save' | 'memory_delete' | 'tool_call';
+  status: 'running' | 'done' | 'error';
+  title: string;
+  detail: string;
+  results?: MessageSource[];
+  memoryContent?: string;
+  memoryTopic?: string;
+  searchSuggestionsHtml?: string;
+  startedAt: string;
+  endedAt?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
@@ -52,6 +66,8 @@ export interface ChatMessage {
   sources?: MessageSource[];
   searching?: boolean;
   searchNotice?: string;
+  activityEvents?: AiActivityEvent[];
+  searchSuggestionsHtml?: string;
 }
 
 export type TaskRepeat = 'none' | 'daily' | 'weekdays' | 'weekly';

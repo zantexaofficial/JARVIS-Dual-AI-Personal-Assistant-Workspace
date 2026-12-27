@@ -545,7 +545,8 @@ export const MobileSourcesBottomSheet: React.FC<MobileSourcesBottomSheetProps> =
   highlightedIndex = null,
   title = 'Sources & References',
 }) => {
-  const [sheetDragY, setSheetDragY] = useState(0);
+  const sheetPanelRef = useRef<HTMLDivElement>(null);
+  const backdropRef = useRef<HTMLDivElement>(null);
   const dragStartYRef = useRef<number | null>(null);
   const dragCurrentYRef = useRef<number>(0);
   const dragMovedRef = useRef(false);
@@ -556,10 +557,17 @@ export const MobileSourcesBottomSheet: React.FC<MobileSourcesBottomSheetProps> =
   useEffect(() => {
     if (open) {
       openedAtRef.current = Date.now();
-      setSheetDragY(0);
       dragStartYRef.current = null;
       dragCurrentYRef.current = 0;
       dragMovedRef.current = false;
+      if (sheetPanelRef.current) {
+        sheetPanelRef.current.style.transform = '';
+        sheetPanelRef.current.style.transition = '';
+      }
+      if (backdropRef.current) {
+        backdropRef.current.style.opacity = '';
+        backdropRef.current.style.transition = '';
+      }
       const prevOverflow = document.body.style.overflow;
       document.body.style.overflow = 'hidden';
       return () => {
@@ -581,21 +589,32 @@ export const MobileSourcesBottomSheet: React.FC<MobileSourcesBottomSheetProps> =
 
   if (!open) return null;
 
+  const prefersReducedMotion = () =>
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+
   const startDrag = (clientY: number, fromHandle: boolean) => {
     const scroller = scrollRef.current;
     if (!fromHandle && scroller && scroller.scrollTop > 2) return;
     dragStartYRef.current = clientY;
     dragCurrentYRef.current = 0;
     dragMovedRef.current = false;
+    if (sheetPanelRef.current) sheetPanelRef.current.style.transition = 'none';
+    if (backdropRef.current) backdropRef.current.style.transition = 'none';
   };
 
   const moveDrag = (clientY: number) => {
     if (dragStartYRef.current === null) return;
     const dy = clientY - dragStartYRef.current;
     if (Math.abs(dy) > 8) dragMovedRef.current = true;
-    if (dy > 0) {
-      dragCurrentYRef.current = dy;
-      setSheetDragY(dy);
+    const clamped = Math.max(0, dy);
+    dragCurrentYRef.current = clamped;
+    if (sheetPanelRef.current) {
+      sheetPanelRef.current.style.transform = clamped > 0 ? `translate3d(0, ${clamped}px, 0)` : '';
+    }
+    if (backdropRef.current) {
+      const ratio = Math.max(0.15, 1 - clamped / 340);
+      backdropRef.current.style.opacity = String(ratio);
     }
   };
 
@@ -603,11 +622,28 @@ export const MobileSourcesBottomSheet: React.FC<MobileSourcesBottomSheetProps> =
     const finalDy = dragCurrentYRef.current;
     dragStartYRef.current = null;
     dragCurrentYRef.current = 0;
+    const panel = sheetPanelRef.current;
+    const backdrop = backdropRef.current;
+    const reduced = prefersReducedMotion();
     if (finalDy > 68) {
-      setSheetDragY(0);
-      onClose();
+      if (panel && !reduced) {
+        panel.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+        panel.style.transform = 'translate3d(0, 100%, 0)';
+      }
+      if (backdrop && !reduced) {
+        backdrop.style.transition = 'opacity 220ms ease-out';
+        backdrop.style.opacity = '0';
+      }
+      window.setTimeout(() => onClose(), reduced ? 0 : 180);
     } else {
-      setSheetDragY(0);
+      if (panel) {
+        panel.style.transition = reduced ? 'none' : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+        panel.style.transform = '';
+      }
+      if (backdrop) {
+        backdrop.style.transition = reduced ? 'none' : 'opacity 220ms ease-out';
+        backdrop.style.opacity = '';
+      }
     }
     window.setTimeout(() => {
       dragMovedRef.current = false;
@@ -619,11 +655,12 @@ export const MobileSourcesBottomSheet: React.FC<MobileSourcesBottomSheetProps> =
   return (
     <FloatingPortal>
       <div
+        ref={backdropRef}
         role="dialog"
         aria-modal="true"
         aria-label={title}
         data-testid="mobile-sources-bottom-sheet"
-        className="fixed inset-0 z-[140] flex items-end justify-center bg-black/40 px-2 pt-10 pb-[calc(10px+env(safe-area-inset-bottom))] backdrop-blur-[3px]"
+        className="fixed inset-0 z-[140] flex items-end justify-center bg-black/40 px-2 pt-10 pb-[calc(10px+env(safe-area-inset-bottom))] backdrop-blur-[3px] jv-backdrop-fade-in"
         onClick={() => {
           if (Date.now() - openedAtRef.current < 240) return;
           onClose();
@@ -631,6 +668,7 @@ export const MobileSourcesBottomSheet: React.FC<MobileSourcesBottomSheetProps> =
       >
         {/* Outer drag container */}
         <div
+          ref={sheetPanelRef}
           onClick={(e) => e.stopPropagation()}
           onTouchStart={(e) => {
             const target = e.target as HTMLElement | null;
@@ -645,11 +683,7 @@ export const MobileSourcesBottomSheet: React.FC<MobileSourcesBottomSheetProps> =
           }}
           onTouchEnd={endDrag}
           onTouchCancel={endDrag}
-          style={{
-            transform: sheetDragY > 0 ? `translate3d(0, ${sheetDragY}px, 0)` : undefined,
-            transition: sheetDragY > 0 ? 'none' : 'transform 200ms ease-out',
-          }}
-          className="w-full max-w-[540px]"
+          className="w-full max-w-[540px] will-change-transform"
         >
           {/* Inner styled panel */}
           <div

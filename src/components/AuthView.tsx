@@ -1108,13 +1108,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
               id="top"
               className="min-h-[100dvh] flex flex-col items-center justify-center px-4 pt-[calc(6rem+env(safe-area-inset-top))] pb-[calc(4rem+env(safe-area-inset-bottom))] text-center"
             >
-              <div className="max-w-4xl mx-auto">
-                <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/5 border border-white/10 backdrop-blur-md text-xs font-medium text-zinc-300 mb-6">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  Dual AI Workspace &bull; Built by Zantexa
+              <div className="w-full max-w-4xl min-w-0 mx-auto">
+                <div className="inline-flex max-w-full items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/5 border border-white/10 backdrop-blur-md text-xs font-medium text-zinc-300 mb-6">
+                  <span className="w-1.5 h-1.5 shrink-0 rounded-full bg-emerald-400 animate-pulse" />
+                  <span className="truncate">Dual AI Workspace &bull; Built by Zantexa</span>
                 </div>
 
-                <h1 className="font-display text-5xl sm:text-7xl lg:text-8xl font-bold tracking-tight leading-[1.03] mb-6 text-white">
+                <h1 className="font-display text-[34px] min-[400px]:text-5xl sm:text-7xl lg:text-8xl font-bold tracking-tight leading-[1.05] mb-6 text-white break-words">
                   Two Minds.
                   <br />
                   <span className="gradient-text">One Intelligent Workspace.</span>
@@ -1238,7 +1238,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                       {statusText}
                     </span>
                   </div>
-                  <div className="flex items-center justify-center gap-2 w-full sm:w-auto shrink-0">
+                  <div className="flex flex-wrap items-center justify-center gap-2 w-full sm:w-auto">
                     <button
                       type="button"
                       onClick={toggleVoicePreview}

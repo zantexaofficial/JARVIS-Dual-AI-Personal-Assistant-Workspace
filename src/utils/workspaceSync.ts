@@ -57,6 +57,29 @@ export function fitMessagesWithinByteBudget(
         .slice(0, 10)
         .map((s) => (typeof s.snippet === 'string' ? { ...s, snippet: s.snippet.slice(0, 160) } : s));
     }
+    if (Array.isArray(copy.activityEvents)) {
+      copy.activityEvents = (copy.activityEvents as Array<Record<string, unknown>>)
+        .slice(-20)
+        .map((ev) => ({
+          ...ev,
+          ...(typeof ev.detail === 'string' && ev.detail.length > 400
+            ? { detail: ev.detail.slice(0, 400) }
+            : {}),
+          ...(typeof ev.memoryContent === 'string' && ev.memoryContent.length > 400
+            ? { memoryContent: ev.memoryContent.slice(0, 400) }
+            : {}),
+          ...(Array.isArray(ev.results)
+            ? {
+                results: (ev.results as Array<Record<string, unknown>>)
+                  .slice(0, 8)
+                  .map((r) => (typeof r.snippet === 'string' ? { ...r, snippet: r.snippet.slice(0, 140) } : r)),
+              }
+            : {}),
+        }));
+    }
+    if (typeof copy.searchSuggestionsHtml === 'string' && copy.searchSuggestionsHtml.length > 6000) {
+      copy.searchSuggestionsHtml = copy.searchSuggestionsHtml.slice(0, 6000);
+    }
     return copy;
   });
 
@@ -215,13 +238,36 @@ export function isFirestorePermissionDeniedError(err: unknown): boolean {
   );
 }
 
+function canonicalizeForSignature(value: unknown): unknown {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    // Normalize ISO date strings so .000Z vs Z never triggers a false dirty write
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(value)) {
+      const ms = new Date(value).getTime();
+      if (!Number.isNaN(ms)) return new Date(ms).toISOString();
+    }
+    return value;
+  }
+  if (typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(canonicalizeForSignature);
+  const record = value as Record<string, unknown>;
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(record).sort()) {
+    const prop = record[key];
+    if (prop !== undefined) {
+      sorted[key] = canonicalizeForSignature(prop);
+    }
+  }
+  return sorted;
+}
+
 /**
- * Produces a lightweight deterministic change signature for an entity so sync skips no-op writes
- * while catching in-place mutations and nested updates reliably.
+ * Produces a deterministic change signature for an entity so sync skips no-op writes
+ * regardless of object key ordering or ISO millisecond formatting.
  */
 export function computeEntitySyncSignature(entity: unknown): string {
   try {
-    return JSON.stringify(entity);
+    return JSON.stringify(canonicalizeForSignature(entity));
   } catch {
     return String(Date.now());
   }

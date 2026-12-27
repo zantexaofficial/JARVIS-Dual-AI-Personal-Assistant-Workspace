@@ -43,13 +43,16 @@ import {
   groupConversationsByDate,
 } from '../memory.ts';
 import {
+  AUTO_SCROLL_BOTTOM_THRESHOLD_PX,
   filterSettingsCategories,
   getActiveComposerToolCount,
+  isWithinBottomThreshold,
   MOBILE_FOOTER_ITEMS,
   PRIMARY_NAV_ITEMS,
   resolveHorizontalSwipeAction,
   searchSettingsItems,
   shouldHideMobileFooter,
+  sortConversationsByUpdatedAt,
 } from '../navigation.ts';
 import {
   computeAudioSpectrumEnergy,
@@ -2152,7 +2155,7 @@ test('voicePreview sequences real Hania Kore and Jarvis Charon voices, caches au
   assert.equal(r2.audioBase64, 'UklGRCoalesced');
 });
 
-test('PWA manifest and display-mode helpers configure fullscreen with standalone fallback', () => {
+test('PWA manifest and display-mode helpers configure standalone layout with minimal-ui fallback', () => {
   const manifestPath = path.resolve(process.cwd(), 'public/manifest.json');
   const manifestRaw = fs.readFileSync(manifestPath, 'utf8');
   const manifest = JSON.parse(manifestRaw) as {
@@ -2164,8 +2167,8 @@ test('PWA manifest and display-mode helpers configure fullscreen with standalone
     icons?: Array<{ src: string; sizes: string; purpose?: string }>;
   };
 
-  assert.equal(manifest.display, 'fullscreen');
-  assert.deepEqual(manifest.display_override, ['fullscreen', 'standalone', 'minimal-ui']);
+  assert.equal(manifest.display, 'standalone');
+  assert.deepEqual(manifest.display_override, ['standalone', 'minimal-ui']);
   assert.ok((manifest.short_name || '').length <= 12);
   assert.equal(manifest.start_url, '/');
   assert.equal(manifest.scope, '/');
@@ -2233,6 +2236,57 @@ test('PWA manifest and display-mode helpers configure fullscreen with standalone
   );
 });
 
+test('scroll threshold (80px), deterministic sync signatures, conversation sort, and activityEvents budget trimming', () => {
+  assert.equal(AUTO_SCROLL_BOTTOM_THRESHOLD_PX, 80);
+  // distance = 1000 - 500 - 420 = 80 -> inside threshold
+  assert.equal(isWithinBottomThreshold(420, 500, 1000), true);
+  // distance = 1000 - 500 - 419 = 81 -> outside threshold
+  assert.equal(isWithinBottomThreshold(419, 500, 1000), false);
 
+  // Deterministic signature ignores key order and .000Z vs Z
+  const sigA = computeEntitySyncSignature({
+    b: 2,
+    a: 1,
+    updatedAt: '2026-12-27T10:00:00.000Z',
+  });
+  const sigB = computeEntitySyncSignature({
+    a: 1,
+    updatedAt: '2026-12-27T10:00:00Z',
+    b: 2,
+  });
+  assert.equal(sigA, sigB);
 
+  // Sort conversations newest-first and handle invalid/empty timestamps gracefully
+  const sorted = sortConversationsByUpdatedAt([
+    { id: 'old', updatedAt: '2026-12-20T00:00:00Z' },
+    { id: 'empty', updatedAt: '' },
+    { id: 'new', updatedAt: '2026-12-27T12:00:00Z' },
+  ]);
+  assert.deepEqual(sorted.map((c) => c.id), ['new', 'old', 'empty']);
 
+  // Oversized activityEvents get trimmed within Firestore byte budget
+  const bigActivity = Array.from({ length: 30 }, (_, i) => ({
+    id: `ev_${i}`,
+    type: 'search' as const,
+    status: 'done' as const,
+    title: 'Searched the web',
+    detail: `Query ${i} ${'x'.repeat(600)}`,
+    startedAt: '2026-12-27T12:00:00Z',
+    endedAt: '2026-12-27T12:00:01Z',
+  }));
+  const fitted = fitMessagesWithinByteBudget(
+    [
+      {
+        id: 'm1',
+        role: 'assistant' as const,
+        content: 'Done',
+        timestamp: '2026-12-27T12:00:02Z',
+        activityEvents: bigActivity,
+        searchSuggestionsHtml: '<div>' + 'a'.repeat(10000) + '</div>',
+      },
+    ],
+    20_000,
+  );
+  assert.equal(fitted.length, 1);
+  assert.ok(estimateJsonByteSize(fitted) <= 20_000);
+});

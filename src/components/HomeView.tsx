@@ -2,6 +2,7 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertCircle,
+  ArrowDown,
   ArrowUp,
   AudioLines,
   Bell,
@@ -38,6 +39,7 @@ import {
   Wind,
   X,
 } from 'lucide-react';
+import { ActivityTimeline } from './ActivityTimeline.tsx';
 import type {
   AppSettings,
   AssistantId,
@@ -91,6 +93,10 @@ import {
   isScrollAtBottom,
   PULL_NEW_CHAT_THRESHOLD_PX,
 } from '../utils/pullNewChat.ts';
+import {
+  AUTO_SCROLL_BOTTOM_THRESHOLD_PX,
+  isWithinBottomThreshold,
+} from '../utils/navigation.ts';
 import {
   uploadDataUrlToCloudStorage,
   uploadFileToCloudStorage,
@@ -493,6 +499,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const fileInputId = useId();
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const isNearBottomRef = useRef<boolean>(true);
+  const prevConvIdRef = useRef<string>('');
+  const prevMsgCountRef = useRef<number>(0);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [ttsNotice, setTtsNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
@@ -546,7 +557,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const lastPasteRef = useRef<{ sig: string; at: number } | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
-  const rightTouchRef = useRef<{ x: number; y: number } | null>(null);
+  const rightTouchRef = useRef<{ x: number; y: number; active: boolean; lastDx: number } | null>(null);
+  const rightDrawerRef = useRef<HTMLElement>(null);
+  const rightBackdropRef = useRef<HTMLDivElement>(null);
   const stageMainRef = useRef<HTMLElement>(null);
   const snowHandleRef = useRef<WinterSnowHandle>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
@@ -737,10 +750,87 @@ export const HomeView: React.FC<HomeViewProps> = ({
     }, 240);
   };
 
+  // ONE scroll controller: track whether user is within 80px of bottom via passive listener
   useEffect(() => {
-    if (!hasMessages) return;
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [activeConv?.id, activeConv?.messages.length, isStreaming, hasMessages]);
+    const scroller = chatScrollRef.current;
+    if (!scroller) return;
+    const syncBottomState = () => {
+      const near = isWithinBottomThreshold(
+        scroller.scrollTop,
+        scroller.clientHeight,
+        scroller.scrollHeight,
+        AUTO_SCROLL_BOTTOM_THRESHOLD_PX,
+      );
+      isNearBottomRef.current = near;
+      const hasOverflow = scroller.scrollHeight - scroller.clientHeight > AUTO_SCROLL_BOTTOM_THRESHOLD_PX;
+      setShowScrollBottom(hasOverflow && !near);
+    };
+    syncBottomState();
+    scroller.addEventListener('scroll', syncBottomState, { passive: true });
+    window.addEventListener('resize', syncBottomState, { passive: true });
+    return () => {
+      scroller.removeEventListener('scroll', syncBottomState);
+      window.removeEventListener('resize', syncBottomState);
+    };
+  }, [hasMessages, activeConv?.id]);
+
+  // Auto-scroll instantaneously (no smooth-scroll jitter per chunk) ONLY when within 80px of bottom or switching/sending
+  const activeMessagesLen = activeConv?.messages.length ?? 0;
+  const lastMsgContentLen =
+    activeMessagesLen > 0
+      ? (activeConv?.messages[activeMessagesLen - 1]?.content?.length ?? 0) +
+        (activeConv?.messages[activeMessagesLen - 1]?.activityEvents?.length ?? 0) * 16
+      : 0;
+  const lastMsgRole =
+    activeMessagesLen > 0 ? activeConv?.messages[activeMessagesLen - 1]?.role : undefined;
+
+  useEffect(() => {
+    const scroller = chatScrollRef.current;
+    const currConvId = activeConv?.id ?? '';
+    const switchedConv = currConvId !== prevConvIdRef.current;
+    const userSentNew = activeMessagesLen > prevMsgCountRef.current && lastMsgRole === 'user';
+    prevConvIdRef.current = currConvId;
+    prevMsgCountRef.current = activeMessagesLen;
+
+    if (!hasMessages || !scroller) {
+      isNearBottomRef.current = true;
+      setShowScrollBottom(false);
+      return;
+    }
+
+    if (switchedConv || userSentNew || isNearBottomRef.current) {
+      // Snap via scrollTop without smooth animation to eliminate chunk-by-chunk oscillation
+      const raf = window.requestAnimationFrame(() => {
+        if (!chatScrollRef.current) return;
+        chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+        isNearBottomRef.current = true;
+        setShowScrollBottom(false);
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+
+    const near = isWithinBottomThreshold(
+      scroller.scrollTop,
+      scroller.clientHeight,
+      scroller.scrollHeight,
+      AUTO_SCROLL_BOTTOM_THRESHOLD_PX,
+    );
+    setShowScrollBottom(!near);
+  }, [activeConv?.id, activeMessagesLen, lastMsgContentLen, lastMsgRole, hasMessages]);
+
+  const handleScrollToBottom = () => {
+    const scroller = chatScrollRef.current;
+    if (!scroller) return;
+    isNearBottomRef.current = true;
+    setShowScrollBottom(false);
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    scroller.scrollTo({
+      top: scroller.scrollHeight,
+      behavior: prefersReduced ? 'auto' : 'smooth',
+    });
+  };
 
   useEffect(() => {
     resetPullGesture();
@@ -754,9 +844,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
-    el.style.height = 'auto';
+    const minH = hasMessages ? 26 : 44;
+    if (!draft) {
+      el.style.height = `${minH}px`;
+      el.style.overflowY = 'hidden';
+      return;
+    }
+    el.style.height = `${minH}px`;
     const nextHeight = Math.min(el.scrollHeight, 180);
-    el.style.height = `${Math.max(nextHeight, hasMessages ? 26 : 44)}px`;
+    el.style.height = `${Math.max(nextHeight, minH)}px`;
+    el.style.overflowY = el.scrollHeight > 180 ? 'auto' : 'hidden';
   }, [draft, hasMessages]);
 
   useEffect(() => {
@@ -1126,6 +1223,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
     const voice = getVoiceForAssistant(msgAssistant, settings);
     setSpeakingId(msg.id);
 
+    setTtsNotice(null);
     try {
       const resp = await fetch('/api/tts', {
         method: 'POST',
@@ -1136,29 +1234,38 @@ export const HomeView: React.FC<HomeViewProps> = ({
           voice,
         }),
       });
-      if (!resp.ok) throw new Error('TTS unavailable');
-      const data = (await resp.json()) as { audioBase64?: string };
-      if (!data.audioBase64) throw new Error('Empty audio');
+      if (!resp.ok) throw new Error(`Voice service returned ${resp.status}`);
+      const data = (await resp.json()) as { audioBase64?: string; error?: string };
+      if (!data.audioBase64) throw new Error(data.error || 'Voice audio unavailable');
       const audio = new Audio(`data:audio/wav;base64,${data.audioBase64}`);
       audio.volume = settings.voice.volume;
       audio.playbackRate = settings.voice.speechSpeed;
       audioRef.current?.pause();
       audioRef.current = audio;
       audio.onended = () => setSpeakingId(null);
-      audio.onerror = () => setSpeakingId(null);
+      audio.onerror = () => {
+        setSpeakingId(null);
+        setTtsNotice('Audio playback failed. Please try Speak again.');
+      };
       await audio.play();
-    } catch {
-      // Fallback to local SpeechSynthesis if Gemini TTS is unavailable
+    } catch (err) {
+      const errText = err instanceof Error ? err.message : 'Voice playback unavailable';
+      // Fallback to local SpeechSynthesis if Gemini TTS is unavailable, and notify clearly
       if ('speechSynthesis' in window) {
+        setTtsNotice(`Cloud voice unavailable (${errText}). Using device voice.`);
         window.speechSynthesis.cancel();
         const utter = new SpeechSynthesisUtterance(msg.content.replace(/[`#*]/g, ''));
         utter.rate = settings.voice.speechSpeed;
         utter.volume = settings.voice.volume;
         utter.onend = () => setSpeakingId(null);
-        utter.onerror = () => setSpeakingId(null);
+        utter.onerror = () => {
+          setSpeakingId(null);
+          setTtsNotice('Device voice playback failed.');
+        };
         window.speechSynthesis.speak(utter);
       } else {
         setSpeakingId(null);
+        setTtsNotice(`Voice playback failed: ${errText}`);
       }
     }
   };
@@ -1261,9 +1368,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
           onWheel={handleChatWheel}
           className={`relative z-[12] flex min-h-0 w-full flex-col items-center overscroll-y-contain px-4 sm:px-6 ${
             !hasMessages
-              ? 'flex-1 overflow-y-auto md:mt-auto md:shrink md:overflow-y-auto [@media(min-height:660px)]:md:flex-none [@media(min-height:660px)]:md:overflow-visible'
+              ? 'flex-1 overflow-y-auto md:mt-auto md:shrink md:overflow-y-auto'
               : 'flex-1 overflow-y-auto'
           }`}
+          style={{ overflowAnchor: 'auto' }}
         >
           <div
             className={`flex w-full max-w-[720px] flex-1 flex-col pt-3 md:pt-3 ${
@@ -1377,17 +1485,21 @@ export const HomeView: React.FC<HomeViewProps> = ({
             ) : (
               /* Open Editorial Conversation Stream */
               <div className="flex flex-1 flex-col gap-6 pt-2 pb-2">
-                {(activeConv?.messages ?? []).map((msg, idx) => {
+                {(() => {
+                  const msgs = activeConv?.messages ?? [];
+                  let lastAssistantIdx = -1;
+                  for (let i = msgs.length - 1; i >= 0; i--) {
+                    if (msgs[i].role === 'assistant') {
+                      lastAssistantIdx = i;
+                      break;
+                    }
+                  }
+                  return msgs.map((msg, idx) => {
                   const isUser = msg.role === 'user';
                   const msgAssistantId = msg.assistantId ?? 'jarvis';
                   const msgProfile = ASSISTANT_PROFILES[msgAssistantId];
                   const msgDisplayName = resolveAssistantDisplayName(msgAssistantId, settings);
-                  const isLastAssistant =
-                    !isUser &&
-                    idx ===
-                      (activeConv?.messages ?? [])
-                        .map((m, i) => (m.role === 'assistant' ? i : -1))
-                        .reduce((a, b) => Math.max(a, b), -1);
+                  const isLastAssistant = !isUser && idx === lastAssistantIdx;
 
                   if (isUser) {
                     const parsed = splitLegacyAttachmentText(msg.content || '');
@@ -1496,39 +1608,51 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       </div>
 
                       <div className="min-w-0 pl-8" style={{ color: 'var(--text-primary)' }}>
+                        {(msg.activityEvents && msg.activityEvents.length > 0) ||
+                        (msg.status === 'streaming' && !msg.content) ? (
+                          <ActivityTimeline
+                            events={msg.activityEvents || []}
+                            isStreaming={msg.status === 'streaming'}
+                            searchSuggestionsHtml={msg.searchSuggestionsHtml}
+                            isMobile={isNarrowSheet}
+                          />
+                        ) : null}
+
                         {msg.status === 'streaming' && !msg.content ? (
-                          <div
-                            className="flex items-center gap-2 py-1.5 text-[14px] font-medium"
-                            style={{ color: 'var(--text-muted)' }}
-                          >
-                            {msg.searching ? (
-                              <>
-                                <Globe
-                                  size={14}
-                                  className="shrink-0 animate-spin"
-                                  style={{ color: msgProfile.accentHex }}
-                                  aria-hidden="true"
-                                />
-                                <span>Searching the web…</span>
-                              </>
-                            ) : (
-                              <>
-                                <span className="flex items-center gap-1" aria-hidden="true">
-                                  {[0, 150, 300].map((delay) => (
-                                    <span
-                                      key={delay}
-                                      className="dot-bounce h-1.5 w-1.5 rounded-full"
-                                      style={{
-                                        backgroundColor: msgProfile.accentHex,
-                                        animationDelay: `${delay}ms`,
-                                      }}
-                                    />
-                                  ))}
-                                </span>
-                                <span>Thinking…</span>
-                              </>
-                            )}
-                          </div>
+                          !(msg.activityEvents && msg.activityEvents.length > 0) ? (
+                            <div
+                              className="flex items-center gap-2 py-1.5 text-[14px] font-medium"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              {msg.searching ? (
+                                <>
+                                  <Globe
+                                    size={14}
+                                    className="shrink-0 animate-spin"
+                                    style={{ color: msgProfile.accentHex }}
+                                    aria-hidden="true"
+                                  />
+                                  <span>Searching the web…</span>
+                                </>
+                              ) : (
+                                <>
+                                  <span className="flex items-center gap-1" aria-hidden="true">
+                                    {[0, 150, 300].map((delay) => (
+                                      <span
+                                        key={delay}
+                                        className="dot-bounce h-1.5 w-1.5 rounded-full"
+                                        style={{
+                                          backgroundColor: msgProfile.accentHex,
+                                          animationDelay: `${delay}ms`,
+                                        }}
+                                      />
+                                    ))}
+                                  </span>
+                                  <span>Thinking…</span>
+                                </>
+                              )}
+                            </div>
+                          ) : null
                         ) : (
                           <MarkdownRenderer
                             content={msg.content}
@@ -1661,7 +1785,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                               type="button"
                               onClick={() => handleCopy(msg)}
                               aria-label={copiedId === msg.id ? 'Copied' : 'Copy response'}
-                              className="jv-hover jv-focus flex h-7 items-center gap-1.5 rounded-lg border-0 bg-transparent px-2 text-[12px] font-medium transition-colors"
+                              className="jv-hover jv-focus flex min-h-[44px] items-center gap-1.5 rounded-lg border-0 bg-transparent px-2.5 text-[12px] font-medium transition-colors md:h-7 md:min-h-0 md:px-2"
                               style={{
                                 color:
                                   copiedId === msg.id
@@ -1676,7 +1800,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                               type="button"
                               onClick={() => handleSpeak(msg)}
                               aria-label={speakingId === msg.id ? 'Stop speaking' : 'Read aloud'}
-                              className="jv-hover jv-focus flex h-7 items-center gap-1.5 rounded-lg border-0 bg-transparent px-2 text-[12px] font-medium transition-colors"
+                              className="jv-hover jv-focus flex min-h-[44px] items-center gap-1.5 rounded-lg border-0 bg-transparent px-2.5 text-[12px] font-medium transition-colors md:h-7 md:min-h-0 md:px-2"
                               style={{
                                 color:
                                   speakingId === msg.id
@@ -1692,7 +1816,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                                 type="button"
                                 onClick={onRegenerateLast}
                                 aria-label="Regenerate response"
-                                className="jv-hover jv-focus flex h-7 items-center gap-1.5 rounded-lg border-0 bg-transparent px-2 text-[12px] font-medium transition-colors"
+                                className="jv-hover jv-focus flex min-h-[44px] items-center gap-1.5 rounded-lg border-0 bg-transparent px-2.5 text-[12px] font-medium transition-colors md:h-7 md:min-h-0 md:px-2"
                                 style={{ color: 'var(--text-muted)' }}
                               >
                                 <RefreshCw size={13} />
@@ -1731,8 +1855,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       </div>
                     </article>
                   );
-                })}
-                <div ref={messagesEndRef} />
+                });
+                })()}
+                <div ref={messagesEndRef} className="h-px w-full shrink-0" />
               </div>
             )}
           </div>
@@ -1803,6 +1928,53 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </div>
           )}
         </div>
+
+        {/* Floating Scroll to Bottom button (appears only when user scrolls > 80px above bottom) */}
+        {hasMessages && showScrollBottom && (
+          <div className="pointer-events-none relative z-[26] flex w-full max-w-[720px] shrink-0 justify-center">
+            <button
+              type="button"
+              onClick={handleScrollToBottom}
+              data-testid="scroll-to-bottom-btn"
+              aria-label="Scroll to bottom"
+              className="pointer-events-auto jv-focus absolute bottom-2 flex h-11 w-11 items-center justify-center rounded-full border shadow-md transition-transform active:scale-95"
+              style={{
+                backgroundColor: 'var(--bg-card-solid)',
+                borderColor: 'var(--border-card)',
+                color: 'var(--text-primary)',
+                boxShadow: 'var(--shadow-card)',
+              }}
+            >
+              <ArrowDown size={18} strokeWidth={2.2} />
+            </button>
+          </div>
+        )}
+
+        {/* TTS voice fallback notice */}
+        {ttsNotice && (
+          <div className="w-full max-w-[720px] shrink-0 px-4 pb-2 sm:px-6">
+            <div
+              role="status"
+              className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px]"
+              style={{
+                backgroundColor: 'var(--bg-card)',
+                borderColor: 'var(--border-card)',
+                color: 'var(--text-muted)',
+              }}
+            >
+              <span className="truncate">{ttsNotice}</span>
+              <button
+                type="button"
+                onClick={() => setTtsNotice(null)}
+                aria-label="Dismiss voice notice"
+                className="jv-hover jv-focus flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border-0 bg-transparent"
+                style={{ color: 'var(--text-faint)' }}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Error notice (only shown when no inline failed turn already displays it) */}
         {errorBanner && !activeConv?.messages.some((m) => m.status === 'error' && m.error) && (
@@ -2287,7 +2459,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   aria-haspopup="menu"
                   aria-label="More options"
                   title="Photos, camera, web search, and memory"
-                  className="jv-press jv-focus relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full border transition-all"
+                  className="jv-press jv-focus relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full border transition-all md:h-9 md:w-9"
                   style={{
                     backgroundColor: plusMenuOpen ? 'var(--bg-active)' : 'var(--bg-card-solid)',
                     borderColor: plusMenuOpen ? 'var(--border-composer)' : 'var(--border-card)',
@@ -2308,7 +2480,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     onClick={() => onUpdateAiSetting('webSearchEnabled', false)}
                     aria-label="Disable web search"
                     title="Web search is active — click to turn off"
-                    className="jv-press jv-focus flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-semibold transition-all"
+                    className="jv-press jv-focus flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition-all md:h-8 md:px-2.5"
                     style={{
                       backgroundColor: 'var(--bg-active-soft)',
                       borderColor: 'var(--border-composer)',
@@ -2328,7 +2500,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   onClick={toggleDictation}
                   aria-label={dictating ? 'Stop voice dictation' : 'Voice dictation'}
                   title="Dictate message"
-                  className="jv-press jv-focus flex h-9 w-9 items-center justify-center rounded-full border-0 transition-colors"
+                  className="jv-press jv-focus flex h-11 w-11 items-center justify-center rounded-full border-0 transition-colors md:h-9 md:w-9"
                   style={{
                     backgroundColor: dictating ? 'var(--status-danger-bg)' : 'var(--bg-subtle)',
                     color: dictating ? 'var(--status-danger)' : 'var(--text-icon)',
@@ -2342,7 +2514,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     type="button"
                     onClick={onStopGeneration}
                     aria-label="Stop generation"
-                    className="jv-press jv-focus flex h-9 w-9 items-center justify-center rounded-full border-0 text-white"
+                    className="jv-press jv-focus flex h-11 w-11 items-center justify-center rounded-full border-0 text-white md:h-9 md:w-9"
                     style={{
                       backgroundColor: '#B3261E',
                       boxShadow: '0 4px 12px rgba(179,38,30,0.34)',
@@ -2355,7 +2527,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     type="button"
                     onClick={() => handleSubmit()}
                     aria-label="Send message"
-                    className="jv-press jv-focus flex h-9 w-9 items-center justify-center rounded-full border-0 transition-all"
+                    className="jv-press jv-focus flex h-11 w-11 items-center justify-center rounded-full border-0 transition-all md:h-9 md:w-9"
                     style={{
                       backgroundColor: profile.accentHex,
                       color: '#FFFFFF',
@@ -2370,7 +2542,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     onClick={onOpenLiveVoice}
                     aria-label="Open live voice"
                     title="Live voice call"
-                    className="jv-press jv-focus flex h-9 w-9 items-center justify-center rounded-full border-0 transition-all"
+                    className="jv-press jv-focus flex h-11 w-11 items-center justify-center rounded-full border-0 transition-all md:h-9 md:w-9"
                     style={{
                       backgroundColor: 'var(--text-primary)',
                       color: 'var(--bg-card-solid)',
@@ -2427,32 +2599,80 @@ export const HomeView: React.FC<HomeViewProps> = ({
       {(() => {
         const drawerContent = (
           <aside
+            ref={rightDrawerRef}
             aria-label="Workspace panel"
             aria-hidden={!rightOpen}
             onTouchStart={(e) => {
+              if (isLgScreen) return;
               const t = e.touches[0];
-              if (t) rightTouchRef.current = { x: t.clientX, y: t.clientY };
+              if (t) rightTouchRef.current = { x: t.clientX, y: t.clientY, active: false, lastDx: 0 };
             }}
-            onTouchEnd={(e) => {
-              const start = rightTouchRef.current;
+            onTouchMove={(e) => {
+              const st = rightTouchRef.current;
+              if (!st || isLgScreen) return;
+              const t = e.touches[0];
+              if (!t) return;
+              const dx = t.clientX - st.x;
+              const dy = t.clientY - st.y;
+              if (!st.active) {
+                if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+                if (Math.abs(dx) > Math.abs(dy) * 1.15 && dx > 0) {
+                  st.active = true;
+                  if (rightDrawerRef.current) rightDrawerRef.current.style.transition = 'none';
+                  if (rightBackdropRef.current) rightBackdropRef.current.style.transition = 'none';
+                } else {
+                  rightTouchRef.current = null;
+                  return;
+                }
+              }
+              const clamped = Math.max(0, dx);
+              st.lastDx = clamped;
+              if (rightDrawerRef.current) {
+                rightDrawerRef.current.style.transform = `translate3d(${clamped}px, 0, 0)`;
+              }
+              if (rightBackdropRef.current) {
+                const w = rightDrawerRef.current?.offsetWidth || 320;
+                rightBackdropRef.current.style.opacity = String(Math.max(0, 1 - clamped / w));
+              }
+            }}
+            onTouchEnd={() => {
+              const st = rightTouchRef.current;
               rightTouchRef.current = null;
-              const t = e.changedTouches[0];
-              if (!start || !t) return;
-              const dx = t.clientX - start.x;
-              const dy = t.clientY - start.y;
-              if (dx > 52 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+              if (!st || !st.active) return;
+              const drawer = rightDrawerRef.current;
+              const backdrop = rightBackdropRef.current;
+              if (drawer) {
+                drawer.style.transition = '';
+                drawer.style.transform = '';
+              }
+              if (backdrop) {
+                backdrop.style.transition = '';
+                backdrop.style.opacity = '';
+              }
+              if (st.lastDx > 64) {
                 onCloseRightPanel();
+              }
+            }}
+            onTouchCancel={() => {
+              rightTouchRef.current = null;
+              if (rightDrawerRef.current) {
+                rightDrawerRef.current.style.transition = '';
+                rightDrawerRef.current.style.transform = '';
+              }
+              if (rightBackdropRef.current) {
+                rightBackdropRef.current.style.transition = '';
+                rightBackdropRef.current.style.opacity = '';
               }
             }}
             className={
               isLgScreen
-                ? `hidden lg:flex shrink-0 touch-pan-y flex-col overflow-hidden border-l transition-[width,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] h-full ${
+                ? `hidden lg:flex shrink-0 touch-pan-y flex-col overflow-hidden border-l transition-[width,opacity] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none h-full ${
                     rightOpen
                       ? 'w-[324px] opacity-100 border-l'
                       : 'pointer-events-none w-0 border-0 opacity-0'
                   }`
-                : `relative z-10 flex h-[100dvh] w-[88vw] max-w-[344px] flex-col overflow-hidden rounded-l-[28px] border-l shadow-2xl transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] jv-drawer-slide-in ${
-                    rightOpen ? 'translate-x-0' : 'translate-x-full pointer-events-none'
+                : `relative z-10 flex h-[100dvh] w-[88vw] max-w-[344px] flex-col overflow-hidden rounded-l-[28px] border-l shadow-2xl transition-[transform,opacity] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none will-change-transform jv-drawer-slide-in ${
+                    rightOpen ? 'translate-x-0 opacity-100' : 'translate-x-full opacity-0 pointer-events-none'
                   }`
             }
             style={{
@@ -2484,7 +2704,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   onClick={onCloseRightPanel}
                   aria-label="Close details panel"
                   title="Hide workspace panel (Ctrl+Alt+B)"
-                  className="jv-hover jv-press jv-focus flex h-9 w-9 items-center justify-center rounded-full border-0 transition-colors hover:bg-black/5 dark:hover:bg-white/10 lg:h-8 lg:w-8"
+                  className="jv-hover jv-press jv-focus flex h-11 w-11 items-center justify-center rounded-full border-0 transition-colors hover:bg-black/5 dark:hover:bg-white/10 lg:h-8 lg:w-8"
                   style={{ color: 'var(--text-muted)' }}
                 >
                   <PanelRightClose size={17} className="hidden lg:block" />
@@ -3699,7 +3919,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
           >
             {/* Animated Backdrop covering full viewport including header & footer */}
             <div
-              className="fixed inset-0 bg-black/45 backdrop-blur-[2px] transition-opacity duration-300 ease-out jv-backdrop-fade-in"
+              ref={rightBackdropRef}
+              className="fixed inset-0 bg-black/45 backdrop-blur-[2px] transition-opacity duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none jv-backdrop-fade-in"
               onClick={onCloseRightPanel}
               aria-hidden="true"
             />

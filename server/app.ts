@@ -38,7 +38,15 @@ import {
   isImageKitConfigured,
   uploadToStorage,
 } from './imagekit.ts';
+import {
+  deleteMemoryRest,
+  listMemoriesRest,
+  readMemoryRest,
+  saveMemoryRest,
+  verifyFirebaseIdToken,
+} from './firestoreRest.ts';
 import type {
+  AiActivityEvent,
   AssistantAccessMode,
   AssistantId,
   IdeAssistAction,
@@ -304,11 +312,17 @@ export async function createInteractionWithFallback(params: {
         requestPayload.tools = params.tools;
       }
       if (cand.model === 'gemini-helium' && !isTts && !params.generation_config) {
-        requestPayload.generation_config = { thinking_level: 'minimal' };
+        requestPayload.generation_config = { thinking_level: 'minimal', thinking_summaries: 'auto' };
       }
-      // gemini-3.5-flash-lite does not accept thinking_level from gemini-helium payloads
+      // gemini-3.5-flash-lite does not accept thinking_level from gemini-helium payloads,
+      // but accepts thinking_summaries: 'auto'
       if (cand.model === 'gemini-3.5-flash-lite' && !isTts) {
-        delete requestPayload.generation_config;
+        const gc = params.generation_config && typeof params.generation_config === 'object'
+          ? { ...(params.generation_config as Record<string, unknown>) }
+          : {};
+        delete gc.thinking_level;
+        if (!gc.thinking_summaries) gc.thinking_summaries = 'auto';
+        requestPayload.generation_config = gc;
       }
 
       const result = await runInteractionAttempt({
@@ -627,6 +641,9 @@ export function extractReadableError(err: unknown): string {
     if (/free tier is not available|billing/i.test(rawMsg)) {
       return 'The Gemini API free tier is unavailable for the current API project. Enable billing or check API keys in Vercel environment settings.';
     }
+    if (/tavily/i.test(rawMsg)) {
+      return rawMsg.slice(0, 260);
+    }
     if (/API key|API_KEY_INVALID|401|403|PERMISSION_DENIED/i.test(rawMsg)) {
       return 'The Gemini API key is missing, invalid, or lacks permission. Check keys in Vercel environment settings.';
     }
@@ -785,7 +802,77 @@ app.post('/api/search/tavily', async (req, res) => {
   }
 });
 
-// Streaming dual-assistant chat endpoint
+// Streaming dual-assistant chat endpoint with real-event AI Activity Timeline & memory agent loop
+const MEMORY_TOOL_DECLARATIONS = [
+  {
+    type: 'function',
+    name: 'list_memories',
+    description:
+      'List all saved long-term memory topics for the current user. Call when the user asks what you remember or when checking stored preferences/facts.',
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    type: 'function',
+    name: 'read_memory',
+    description:
+      'Read a specific saved user memory by topic name or search keyword. Only call when looking up a personal fact, preference, or project detail the user previously shared.',
+    parameters: {
+      type: 'object',
+      properties: {
+        topic: {
+          type: 'string',
+          description: 'Topic name or keyword to search for in saved memories.',
+        },
+      },
+      required: ['topic'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'save_memory',
+    description:
+      'Save or update a durable named memory topic for the user in their private database. Call when the user explicitly asks to remember something (e.g. favourite colour, preference, project fact, workflow). Never save passwords, tokens, or financial secrets.',
+    parameters: {
+      type: 'object',
+      properties: {
+        topic: {
+          type: 'string',
+          description: 'Short clear topic title (2-5 words), e.g. "Favourite Colour".',
+        },
+        content: {
+          type: 'string',
+          description: 'The exact durable fact or preference to remember.',
+        },
+        category: {
+          type: 'string',
+          enum: ['preference', 'project', 'fact', 'workflow'],
+          description: 'Category of memory.',
+        },
+      },
+      required: ['topic', 'content'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'delete_memory',
+    description:
+      'Delete a saved memory topic from the user database when the user explicitly asks to forget or remove it.',
+    parameters: {
+      type: 'object',
+      properties: {
+        topic: {
+          type: 'string',
+          description: 'Topic title, keyword, or memory ID to delete.',
+        },
+      },
+      required: ['topic'],
+    },
+  },
+] as const;
+
 app.post('/api/chat', async (req, res) => {
   if (getApiKeys().length === 0) {
     res.status(503).json({ error: 'Server AI credentials are not configured yet. Please add GEMINI_API_KEY in Vercel environment variables.' });
@@ -811,6 +898,7 @@ app.post('/api/chat', async (req, res) => {
     return;
   }
 
+  const verifiedUser = await verifyFirebaseIdToken(req.headers.authorization);
   const assistantId = safeAssistantId(body.assistantId);
   const assistantAccess = safeAssistantAccess(body.assistantAccess);
   const customNames = safeCustomNames(body);
@@ -883,9 +971,28 @@ app.post('/api/chat', async (req, res) => {
     ? `${baseSystemInstruction}\n\n${skillAddendum}`
     : baseSystemInstruction;
 
+  const memoryToolPolicy = useMemory
+    ? [
+        'MEMORY TOOLS POLICY (internal):',
+        '- You have real database tools: list_memories, read_memory, save_memory, delete_memory.',
+        '- Only call save_memory when the user asks you to remember a preference/fact/project detail (or clearly shares a lasting personal preference to remember). Wait for the tool result before confirming you saved it.',
+        '- Only call read_memory / list_memories when the user asks about something they previously asked you to remember, or asks what you know about them.',
+        '- Only call delete_memory when the user asks you to forget or remove a saved memory.',
+        '- For casual greetings like "hi" or general questions, do NOT call memory tools unnecessarily.',
+        '- If a memory tool returns an error, tell the user honestly that the memory operation failed — NEVER pretend it succeeded.',
+      ].join('\n')
+    : '';
+  if (memoryToolPolicy) {
+    systemInstruction = `${systemInstruction}\n\n${memoryToolPolicy}`;
+  }
+
   if (needsLiveSearch) {
     systemInstruction = `${systemInstruction}\n\n${buildWebSearchSystemPolicy(currentDateLabel)}`;
   }
+
+  console.info(
+    `[AI-TIMELINE] /api/chat start | msg="${message.slice(0, 120)}" | auth=${verifiedUser ? verifiedUser.uid : 'anon'} | needsLiveSearch=${needsLiveSearch} (${searchDecision.reason || 'none'}) | useMemory=${useMemory}`,
+  );
 
   const inputPayload = buildChatInteractionInput(history, message, validImages);
 
@@ -907,34 +1014,60 @@ app.post('/api/chat', async (req, res) => {
     }
   });
 
+  const emitSse = (payload: Record<string, unknown>) => {
+    if (clientClosed || res.writableEnded) return;
+    try {
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    } catch {
+      clientClosed = true;
+    }
+  };
+
+  const emitActivity = (ev: AiActivityEvent) => {
+    console.info(
+      `[AI-TIMELINE] event | id=${ev.id} | type=${ev.type} | status=${ev.status} | title="${ev.title}" | detail="${ev.detail.slice(0, 160)}"${ev.results ? ` | results=${ev.results.length}` : ''}`,
+    );
+    emitSse({ type: 'activity_event', event: ev });
+  };
+
   let sentAnyText = false;
   const collectedSources: MessageSource[] = [];
   let usedTavilyGrounding = false;
   let emittedSourceCount = 0;
-
   let searchUnavailableNotice: string | undefined;
+  let latestSearchSuggestionsHtml = '';
+  let hasGoogleSearchActivity = false;
+
+  const hasTavily = Boolean(getTavilyApiKey());
 
   if (needsLiveSearch && message) {
-    const hasTavily = Boolean(getTavilyApiKey());
-    if (!clientClosed) {
-      res.write(
-        `data: ${JSON.stringify({
-          type: 'search_status',
-          active: true,
-          provider: hasTavily ? 'tavily' : 'gemini_google_search',
-          reason: searchDecision.reason,
-          topic: searchDecision.topic,
-        })}\n\n`,
-      );
-    }
+    emitSse({
+      type: 'search_status',
+      active: true,
+      provider: hasTavily ? 'tavily' : 'gemini_google_search',
+      reason: searchDecision.reason,
+      topic: searchDecision.topic,
+    });
 
     if (hasTavily) {
+      const searchEventId = `search_tavily_${Date.now().toString(36)}`;
+      const startedAt = new Date().toISOString();
+      emitActivity({
+        id: searchEventId,
+        type: 'search',
+        status: 'running',
+        title: 'Searching the web',
+        detail: message.slice(0, 200),
+        startedAt,
+      });
+
       try {
         const tavilyRes = await searchTavilySmart(message, {
           currentDateLabel,
           deepResearch: activeSkill?.id === 'research',
         });
         const tavilyContext = formatTavilyContextForPrompt(tavilyRes);
+        const endedAt = new Date().toISOString();
         if (tavilyContext) {
           systemInstruction = `${systemInstruction}\n\n${tavilyContext}`;
           usedTavilyGrounding = true;
@@ -942,79 +1075,647 @@ app.post('/api/chat', async (req, res) => {
             collectedSources.push(src);
           }
           const earlySources = dedupeSources(collectedSources);
-          if (earlySources.length > 0 && !clientClosed) {
+          console.info(
+            `[AI-TIMELINE] Tavily OK | query="${tavilyRes.query}" | urls=${JSON.stringify(earlySources.map((s) => s.url))}`,
+          );
+          emitActivity({
+            id: searchEventId,
+            type: 'search',
+            status: 'done',
+            title: 'Searched the web',
+            detail: tavilyRes.query,
+            results: earlySources,
+            startedAt,
+            endedAt,
+          });
+          if (earlySources.length > 0) {
             emittedSourceCount = earlySources.length;
-            res.write(`data: ${JSON.stringify({ type: 'sources', sources: earlySources })}\n\n`);
+            emitSse({ type: 'sources', sources: earlySources });
           }
-          if (!clientClosed) {
-            res.write(
-              `data: ${JSON.stringify({
-                type: 'search_status',
-                active: false,
-                used: true,
-                provider: 'tavily',
-              })}\n\n`,
-            );
-          }
+          emitSse({
+            type: 'search_status',
+            active: false,
+            used: true,
+            provider: 'tavily',
+          });
         } else {
+          console.info(`[AI-TIMELINE] Tavily empty | query="${tavilyRes.query}"`);
+          emitActivity({
+            id: searchEventId,
+            type: 'search',
+            status: 'error',
+            title: 'Web search returned no results',
+            detail: tavilyRes.query,
+            startedAt,
+            endedAt,
+          });
           systemInstruction = `${systemInstruction}\n\nSEARCH STATUS: Live Tavily search ran for "${tavilyRes.query}" but returned no usable results. Tell the user honestly and suggest narrowing the query — do not fill gaps from memory.`;
-          if (!clientClosed) {
-            res.write(
-              `data: ${JSON.stringify({
-                type: 'search_status',
-                active: false,
-                used: false,
-                provider: 'tavily',
-              })}\n\n`,
-            );
-          }
+          emitSse({
+            type: 'search_status',
+            active: false,
+            used: false,
+            provider: 'tavily',
+          });
         }
       } catch (err) {
         const reason = extractReadableError(err);
         searchUnavailableNotice = reason;
-        console.warn('[api/chat] Tavily search unavailable, falling back to Gemini grounding:', reason);
-        systemInstruction = `${systemInstruction}\n\nSEARCH STATUS: Primary Tavily search was unavailable (${reason}). Only cite facts if the fallback web search tool returns verified sources.`;
+        const endedAt = new Date().toISOString();
+        console.warn('[AI-TIMELINE] Tavily search FAILED:', reason);
+        emitActivity({
+          id: searchEventId,
+          type: 'search',
+          status: 'error',
+          title: 'Web search failed',
+          detail: reason,
+          startedAt,
+          endedAt,
+        });
+        systemInstruction = `${systemInstruction}\n\nSEARCH STATUS: Primary Tavily search failed (${reason}). Only cite facts if the fallback web search tool returns verified sources.`;
       }
     }
   }
 
+  // Decide which tools to expose for the agent loop
+  const wantsGoogleSearchTool = needsLiveSearch && !usedTavilyGrounding;
+  const allowMemoryTools = useMemory;
+  const buildToolsForAttempt = (includeSearch: boolean, includeMemory: boolean): unknown[] => {
+    const list: unknown[] = [];
+    if (includeSearch) list.push({ type: 'google_search' });
+    if (includeMemory) list.push(...MEMORY_TOOL_DECLARATIONS);
+    return list;
+  };
+
+  // Detect if prompt clearly asks for a memory action so we know whether memory tools are essential
+  const likelyMemoryPrompt = /\b(remember|memorize|save that|don't forget|dont forget|forget that|forget my|delete .*memory|what do you remember|my memories|favourite|favorite|recall|what is my)\b/i.test(
+    message,
+  );
+
+  // Convert inputPayload into a step array if we need multi-iteration function calling
+  const toStepList = (raw: unknown): Array<Record<string, unknown>> => {
+    if (Array.isArray(raw)) {
+      if (raw.length > 0 && typeof (raw[0] as Record<string, unknown>)?.type === 'string') {
+        const firstType = (raw[0] as Record<string, unknown>).type;
+        if (firstType === 'user_input' || firstType === 'model_output') {
+          return raw.map((item) => ({ ...(item as Record<string, unknown>) }));
+        }
+        return [{ type: 'user_input', content: raw }];
+      }
+    }
+    return [{ type: 'user_input', content: [{ type: 'text', text: String(raw ?? '') }] }];
+  };
+
+  const executeMemoryTool = async (
+    callId: string,
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<{ isError: boolean; output: string }> => {
+    const startedAt = new Date().toISOString();
+    const evId = `tool_${callId || Date.now().toString(36)}`;
+
+    let eventType: AiActivityEvent['type'] = 'tool_call';
+    let runningTitle = 'Running tool';
+    let doneTitle = 'Completed';
+    let failTitle = 'Tool failed';
+    let topicLabel = '';
+
+    if (name === 'list_memories') {
+      eventType = 'memory_read';
+      runningTitle = 'Checking memories';
+      doneTitle = 'Listed memories';
+      failTitle = 'Memory lookup failed';
+      topicLabel = 'All saved memories';
+    } else if (name === 'read_memory') {
+      eventType = 'memory_read';
+      runningTitle = 'Reading memory';
+      doneTitle = 'Read memory';
+      failTitle = 'Memory read failed';
+      topicLabel = typeof args.topic === 'string' ? args.topic.trim().slice(0, 80) : 'memory';
+    } else if (name === 'save_memory') {
+      eventType = 'memory_save';
+      runningTitle = 'Saving memory';
+      doneTitle = 'Saved memory';
+      failTitle = 'Could not save memory';
+      topicLabel = typeof args.topic === 'string' ? args.topic.trim().slice(0, 60) : 'Memory';
+    } else if (name === 'delete_memory') {
+      eventType = 'memory_delete';
+      runningTitle = 'Deleting memory';
+      doneTitle = 'Deleted memory';
+      failTitle = 'Could not delete memory';
+      topicLabel = typeof args.topic === 'string' ? args.topic.trim().slice(0, 80) : 'memory';
+    }
+
+    emitActivity({
+      id: evId,
+      type: eventType,
+      status: 'running',
+      title: runningTitle,
+      detail: topicLabel,
+      memoryTopic: topicLabel,
+      startedAt,
+    });
+
+    if (!verifiedUser) {
+      const errMsg = 'Sign in with a verified account to access private saved memories.';
+      emitActivity({
+        id: evId,
+        type: eventType,
+        status: 'error',
+        title: failTitle,
+        detail: errMsg,
+        memoryTopic: topicLabel,
+        startedAt,
+        endedAt: new Date().toISOString(),
+      });
+      return { isError: true, output: JSON.stringify({ error: errMsg }) };
+    }
+
+    if (name === 'list_memories') {
+      const r = await listMemoriesRest(verifiedUser.idToken, verifiedUser.uid);
+      const endedAt = new Date().toISOString();
+      console.info(`[AI-TIMELINE] list_memories HTTP ${r.status} | ok=${r.ok} | count=${r.memories.length}`);
+      if (!r.ok) {
+        emitActivity({
+          id: evId,
+          type: eventType,
+          status: 'error',
+          title: failTitle,
+          detail: r.error || `HTTP ${r.status}`,
+          startedAt,
+          endedAt,
+        });
+        return { isError: true, output: JSON.stringify({ error: r.error }) };
+      }
+      const summary =
+        r.memories.length > 0
+          ? r.memories.map((m) => `${m.title || 'Note'}: ${m.content}`).join('\n')
+          : 'No saved memories yet.';
+      emitActivity({
+        id: evId,
+        type: eventType,
+        status: 'done',
+        title: doneTitle,
+        detail: `${r.memories.length} ${r.memories.length === 1 ? 'topic' : 'topics'}`,
+        memoryTopic: 'All saved memories',
+        memoryContent: summary.slice(0, 600),
+        startedAt,
+        endedAt,
+      });
+      return {
+        isError: false,
+        output: JSON.stringify({
+          count: r.memories.length,
+          memories: r.memories.map((m) => ({
+            id: m.id,
+            topic: m.title,
+            content: m.content,
+            category: m.category,
+          })),
+        }),
+      };
+    }
+
+    if (name === 'read_memory') {
+      const query = typeof args.topic === 'string' ? args.topic : '';
+      const r = await readMemoryRest(verifiedUser.idToken, verifiedUser.uid, query);
+      const endedAt = new Date().toISOString();
+      console.info(`[AI-TIMELINE] read_memory("${query}") HTTP ${r.status} | ok=${r.ok} | found=${Boolean(r.memory)}`);
+      if (!r.ok) {
+        emitActivity({
+          id: evId,
+          type: eventType,
+          status: 'error',
+          title: failTitle,
+          detail: r.error || `HTTP ${r.status}`,
+          memoryTopic: query,
+          startedAt,
+          endedAt,
+        });
+        return { isError: true, output: JSON.stringify({ error: r.error }) };
+      }
+      if (!r.memory) {
+        emitActivity({
+          id: evId,
+          type: eventType,
+          status: 'done',
+          title: 'Checked memory',
+          detail: `No match for "${query}"`,
+          memoryTopic: query,
+          startedAt,
+          endedAt,
+        });
+        return { isError: false, output: JSON.stringify({ found: false, matches: [] }) };
+      }
+      emitActivity({
+        id: evId,
+        type: eventType,
+        status: 'done',
+        title: doneTitle,
+        detail: r.memory.title || query,
+        memoryTopic: r.memory.title || query,
+        memoryContent: r.memory.content,
+        startedAt,
+        endedAt,
+      });
+      return {
+        isError: false,
+        output: JSON.stringify({
+          found: true,
+          memory: {
+            id: r.memory.id,
+            topic: r.memory.title,
+            content: r.memory.content,
+            category: r.memory.category,
+          },
+          matches: r.matches.map((m) => ({
+            id: m.id,
+            topic: m.title,
+            content: m.content,
+          })),
+        }),
+      };
+    }
+
+    if (name === 'save_memory') {
+      const topic = typeof args.topic === 'string' ? args.topic : '';
+      const content = typeof args.content === 'string' ? args.content : '';
+      const category =
+        args.category === 'preference' ||
+        args.category === 'project' ||
+        args.category === 'workflow' ||
+        args.category === 'fact'
+          ? args.category
+          : 'fact';
+      const r = await saveMemoryRest(verifiedUser.idToken, verifiedUser.uid, {
+        topic,
+        content,
+        category,
+        assistantId,
+      });
+      const endedAt = new Date().toISOString();
+      console.info(
+        `[AI-TIMELINE] save_memory("${topic}") HTTP ${r.status} | ok=${r.ok} | action=${r.action} | id=${r.memory?.id || 'none'}`,
+      );
+      if (!r.ok || !r.memory) {
+        emitActivity({
+          id: evId,
+          type: eventType,
+          status: 'error',
+          title: failTitle,
+          detail: r.error || `HTTP ${r.status}`,
+          memoryTopic: topic,
+          startedAt,
+          endedAt,
+        });
+        return { isError: true, output: JSON.stringify({ error: r.error || 'Save failed' }) };
+      }
+      emitActivity({
+        id: evId,
+        type: eventType,
+        status: 'done',
+        title: r.action === 'updated' ? 'Updated memory' : doneTitle,
+        detail: `${r.memory.title || topic}: ${r.memory.content}`,
+        memoryTopic: r.memory.title || topic,
+        memoryContent: r.memory.content,
+        startedAt,
+        endedAt,
+      });
+      emitSse({ type: 'memory_sync', action: r.action, id: r.memory.id });
+      return {
+        isError: false,
+        output: JSON.stringify({
+          saved: true,
+          action: r.action,
+          id: r.memory.id,
+          topic: r.memory.title,
+          content: r.memory.content,
+        }),
+      };
+    }
+
+    if (name === 'delete_memory') {
+      const topic = typeof args.topic === 'string' ? args.topic : '';
+      const r = await deleteMemoryRest(verifiedUser.idToken, verifiedUser.uid, topic);
+      const endedAt = new Date().toISOString();
+      console.info(
+        `[AI-TIMELINE] delete_memory("${topic}") HTTP ${r.status} | ok=${r.ok} | deletedId=${r.deletedId || 'none'}`,
+      );
+      if (!r.ok) {
+        emitActivity({
+          id: evId,
+          type: eventType,
+          status: 'error',
+          title: failTitle,
+          detail: r.error || `HTTP ${r.status}`,
+          memoryTopic: topic,
+          startedAt,
+          endedAt,
+        });
+        return { isError: true, output: JSON.stringify({ error: r.error }) };
+      }
+      emitActivity({
+        id: evId,
+        type: eventType,
+        status: 'done',
+        title: doneTitle,
+        detail: r.deletedTopic || topic,
+        memoryTopic: r.deletedTopic || topic,
+        startedAt,
+        endedAt,
+      });
+      emitSse({ type: 'memory_sync', action: 'deleted', id: r.deletedId });
+      return {
+        isError: false,
+        output: JSON.stringify({ deleted: true, id: r.deletedId, topic: r.deletedTopic }),
+      };
+    }
+
+    emitActivity({
+      id: evId,
+      type: 'tool_call',
+      status: 'error',
+      title: 'Unknown tool',
+      detail: name,
+      startedAt,
+      endedAt: new Date().toISOString(),
+    });
+    return { isError: true, output: JSON.stringify({ error: `Unknown tool: ${name}` }) };
+  };
+
   try {
     let streamRetried = false;
-    const runStream = async (preferFallback: boolean) => {
-      const stream = await createInteractionWithFallback({
-        model: 'gemini-3.5-flash-lite',
-        input: inputPayload,
-        system_instruction: systemInstruction,
-        ...(needsLiveSearch && !usedTavilyGrounding ? { tools: [{ type: 'google_search' }] } : {}),
-        stream: true,
-        store: false,
-        preferFallback,
-      });
+    let currentInput: unknown = inputPayload;
+    let combineSearchAndMemory = wantsGoogleSearchTool && allowMemoryTools && likelyMemoryPrompt;
+    let activeGoogleSearchEventId: string | null = null;
+    let activeGoogleSearchStartedAt = '';
+    let activeGoogleSearchQueries: string[] = [];
+
+    const maxIterations = 4;
+    for (let iter = 0; iter < maxIterations; iter++) {
+      if (clientClosed) break;
+
+      const includeSearch = wantsGoogleSearchTool && iter === 0;
+      const includeMemory = allowMemoryTools && (!includeSearch || combineSearchAndMemory);
+      const tools = buildToolsForAttempt(includeSearch, includeMemory);
+
+      let stream: unknown;
+      try {
+        stream = await createInteractionWithFallback({
+          model: 'gemini-3.5-flash-lite',
+          input: currentInput,
+          system_instruction: systemInstruction,
+          ...(tools.length > 0 ? { tools } : {}),
+          generation_config: { thinking_summaries: 'auto' },
+          stream: true,
+          store: false,
+          preferFallback: body.preferFallback === true || streamRetried,
+        });
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err ?? '');
+        if (combineSearchAndMemory && /400|not supported|invalid tool|cannot combine|tool/i.test(errMsg)) {
+          console.warn('[AI-TIMELINE] Combined search + function tools unsupported; retrying with search only.');
+          combineSearchAndMemory = false;
+          stream = await createInteractionWithFallback({
+            model: 'gemini-3.5-flash-lite',
+            input: currentInput,
+            system_instruction: systemInstruction,
+            tools: [{ type: 'google_search' }],
+            generation_config: { thinking_summaries: 'auto' },
+            stream: true,
+            store: false,
+            preferFallback: body.preferFallback === true,
+          });
+        } else {
+          throw err;
+        }
+      }
+
+      const pendingFunctionCalls: Array<{
+        id: string;
+        name: string;
+        arguments: Record<string, unknown>;
+      }> = [];
+      const activeFuncCallsByIndex = new Map<
+        number,
+        { id: string; name: string; rawArgs: string; parsedArgs: Record<string, unknown> }
+      >();
+      let lastThoughtSignature: string | undefined;
+      let thoughtTextBuffer = '';
+      let thoughtEventId = `thought_${iter}_${Date.now().toString(36)}`;
+      let thoughtStartedAt = '';
+      let sawThoughtSummary = false;
+      let sawThoughtSignatureOnly = false;
+      let iterAssistantText = '';
 
       for await (const event of stream as any) {
         if (clientClosed) break;
-        if (
-          event.event_type === 'step.delta' &&
-          event.delta &&
-          'type' in event.delta &&
-          event.delta.type === 'text' &&
-          typeof event.delta.text === 'string' &&
-          event.delta.text.length > 0
-        ) {
-          sentAnyText = true;
-          res.write(`data: ${JSON.stringify({ type: 'delta', text: event.delta.text })}\n\n`);
-        } else if (
-          event.event_type === 'step.delta' &&
-          Array.isArray(event.delta?.annotations)
-        ) {
-          for (const ann of event.delta.annotations) {
-            if (ann?.type === 'url_citation' && typeof ann.url === 'string') {
-              collectedSources.push({ url: ann.url, title: typeof ann.title === 'string' ? ann.title : undefined });
+
+        if (event.event_type === 'step.start') {
+          const st = event.step?.type;
+          const idx = typeof event.index === 'number' ? event.index : -1;
+          if (st === 'thought') {
+            thoughtTextBuffer = '';
+            thoughtEventId = `thought_${iter}_${Date.now().toString(36)}`;
+            thoughtStartedAt = new Date().toISOString();
+          } else if (st === 'google_search_call') {
+            hasGoogleSearchActivity = true;
+            activeGoogleSearchEventId = `gsearch_${iter}_${Date.now().toString(36)}`;
+            activeGoogleSearchStartedAt = new Date().toISOString();
+            activeGoogleSearchQueries = [];
+          } else if (st === 'function_call' && typeof event.step?.name === 'string') {
+            const fcId =
+              typeof event.step.id === 'string' && event.step.id
+                ? event.step.id
+                : `call_${iter}_${idx}_${Date.now().toString(36)}`;
+            const initialArgs =
+              event.step.arguments && typeof event.step.arguments === 'object'
+                ? (event.step.arguments as Record<string, unknown>)
+                : {};
+            activeFuncCallsByIndex.set(idx, {
+              id: fcId,
+              name: event.step.name,
+              rawArgs: '',
+              parsedArgs: initialArgs,
+            });
+          }
+        } else if (event.event_type === 'step.delta' && event.delta) {
+          const d = event.delta;
+          const idx = typeof event.index === 'number' ? event.index : -1;
+          if (d.type === 'text' && typeof d.text === 'string' && d.text.length > 0) {
+            sentAnyText = true;
+            iterAssistantText += d.text;
+            emitSse({ type: 'delta', text: d.text });
+          } else if (d.type === 'arguments_delta' && typeof d.arguments === 'string') {
+            const entry = activeFuncCallsByIndex.get(idx);
+            if (entry) {
+              entry.rawArgs += d.arguments;
+            }
+          } else if (d.type === 'thought_summary' && d.content?.type === 'text' && typeof d.content.text === 'string') {
+            const chunk = d.content.text;
+            if (chunk.trim()) {
+              sawThoughtSummary = true;
+              thoughtTextBuffer += chunk;
+              const headline = thoughtTextBuffer.split('\n')[0].replace(/^\*+|\*+$/g, '').trim().slice(0, 72) || 'Thinking';
+              emitActivity({
+                id: thoughtEventId,
+                type: 'thought',
+                status: 'running',
+                title: headline,
+                detail: thoughtTextBuffer.trim().slice(0, 1200),
+                startedAt: thoughtStartedAt || new Date().toISOString(),
+              });
+            }
+          } else if (d.type === 'thought_signature') {
+            sawThoughtSignatureOnly = true;
+            if (typeof d.signature === 'string' && d.signature) {
+              lastThoughtSignature = d.signature;
+            }
+          } else if (d.type === 'google_search_call' && Array.isArray(d.arguments?.queries)) {
+            hasGoogleSearchActivity = true;
+            const qs = d.arguments.queries.filter((q: unknown): q is string => typeof q === 'string' && q.trim().length > 0);
+            if (qs.length > 0) {
+              activeGoogleSearchQueries = Array.from(new Set([...activeGoogleSearchQueries, ...qs]));
+              if (!activeGoogleSearchEventId) {
+                activeGoogleSearchEventId = `gsearch_${iter}_${Date.now().toString(36)}`;
+                activeGoogleSearchStartedAt = new Date().toISOString();
+              }
+              emitActivity({
+                id: activeGoogleSearchEventId,
+                type: 'search',
+                status: 'running',
+                title: 'Searching the web',
+                detail: activeGoogleSearchQueries.join(' · ').slice(0, 240),
+                startedAt: activeGoogleSearchStartedAt,
+              });
+            }
+          } else if (d.type === 'google_search_result') {
+            hasGoogleSearchActivity = true;
+            if (Array.isArray(d.result)) {
+              for (const r of d.result) {
+                if (typeof r?.search_suggestions === 'string' && r.search_suggestions.trim()) {
+                  latestSearchSuggestionsHtml = r.search_suggestions.trim().slice(0, 12000);
+                  emitSse({ type: 'search_suggestions', html: latestSearchSuggestionsHtml });
+                }
+              }
+            }
+            if (d.is_error === true && activeGoogleSearchEventId) {
+              emitActivity({
+                id: activeGoogleSearchEventId,
+                type: 'search',
+                status: 'error',
+                title: 'Web search failed',
+                detail: activeGoogleSearchQueries.join(' · ') || 'Google Search returned an error.',
+                startedAt: activeGoogleSearchStartedAt || new Date().toISOString(),
+                endedAt: new Date().toISOString(),
+              });
+            }
+          } else if (Array.isArray(d.annotations)) {
+            for (const ann of d.annotations) {
+              if (ann?.type === 'url_citation' && typeof ann.url === 'string') {
+                collectedSources.push({
+                  url: ann.url,
+                  title: typeof ann.title === 'string' ? ann.title : undefined,
+                });
+              }
             }
           }
+        } else if (event.event_type === 'step.stop') {
+          const idx = typeof event.index === 'number' ? event.index : -1;
+          const activeFc = activeFuncCallsByIndex.get(idx);
+          if (activeFc) {
+            let finalArgs = activeFc.parsedArgs;
+            if (activeFc.rawArgs.trim()) {
+              try {
+                const parsed = JSON.parse(activeFc.rawArgs);
+                if (parsed && typeof parsed === 'object') {
+                  finalArgs = parsed as Record<string, unknown>;
+                }
+              } catch {
+                // Keep initialArgs if delta JSON was malformed
+              }
+            }
+            if (!pendingFunctionCalls.some((p) => p.id === activeFc.id)) {
+              pendingFunctionCalls.push({
+                id: activeFc.id,
+                name: activeFc.name,
+                arguments: finalArgs,
+              });
+            }
+            activeFuncCallsByIndex.delete(idx);
+          } else if (thoughtTextBuffer.trim()) {
+            const headline = thoughtTextBuffer.split('\n')[0].replace(/^\*+|\*+$/g, '').trim().slice(0, 72) || 'Thought process';
+            emitActivity({
+              id: thoughtEventId,
+              type: 'thought',
+              status: 'done',
+              title: headline,
+              detail: thoughtTextBuffer.trim().slice(0, 1200),
+              startedAt: thoughtStartedAt || new Date().toISOString(),
+              endedAt: new Date().toISOString(),
+            });
+          }
         } else if (event.event_type === 'step.completed' && event.step) {
-          for (const src of extractSourcesFromInteraction({ steps: [event.step] })) {
-            collectedSources.push(src);
+          const step = event.step;
+          if (step.type === 'thought' && Array.isArray(step.summary)) {
+            const text = step.summary
+              .map((s: any) => (s?.type === 'text' && typeof s.text === 'string' ? s.text : ''))
+              .join('')
+              .trim();
+            if (text) {
+              sawThoughtSummary = true;
+              const headline = text.split('\n')[0].replace(/^\*+|\*+$/g, '').trim().slice(0, 72) || 'Thought process';
+              emitActivity({
+                id: thoughtEventId,
+                type: 'thought',
+                status: 'done',
+                title: headline,
+                detail: text.slice(0, 1200),
+                startedAt: thoughtStartedAt || new Date().toISOString(),
+                endedAt: new Date().toISOString(),
+              });
+            }
+          } else if (step.type === 'google_search_call' && Array.isArray(step.arguments?.queries)) {
+            hasGoogleSearchActivity = true;
+            const qs = step.arguments.queries.filter((q: unknown): q is string => typeof q === 'string' && q.trim().length > 0);
+            if (qs.length > 0) {
+              activeGoogleSearchQueries = Array.from(new Set([...activeGoogleSearchQueries, ...qs]));
+              if (!activeGoogleSearchEventId) {
+                activeGoogleSearchEventId = `gsearch_${iter}_${Date.now().toString(36)}`;
+                activeGoogleSearchStartedAt = new Date().toISOString();
+              }
+            }
+          } else if (step.type === 'google_search_result') {
+            hasGoogleSearchActivity = true;
+            if (Array.isArray(step.result)) {
+              for (const r of step.result) {
+                if (typeof r?.search_suggestions === 'string' && r.search_suggestions.trim()) {
+                  latestSearchSuggestionsHtml = r.search_suggestions.trim().slice(0, 12000);
+                  emitSse({ type: 'search_suggestions', html: latestSearchSuggestionsHtml });
+                }
+              }
+            }
+            if (step.is_error === true) {
+              emitActivity({
+                id: activeGoogleSearchEventId || `gsearch_err_${Date.now().toString(36)}`,
+                type: 'search',
+                status: 'error',
+                title: 'Web search failed',
+                detail: activeGoogleSearchQueries.join(' · ') || 'Google Search returned an error.',
+                startedAt: activeGoogleSearchStartedAt || new Date().toISOString(),
+                endedAt: new Date().toISOString(),
+              });
+              activeGoogleSearchEventId = null;
+            }
+          } else if (step.type === 'function_call' && typeof step.name === 'string') {
+            pendingFunctionCalls.push({
+              id: typeof step.id === 'string' && step.id ? step.id : `call_${Date.now().toString(36)}_${pendingFunctionCalls.length}`,
+              name: step.name,
+              arguments: step.arguments && typeof step.arguments === 'object' ? step.arguments : {},
+            });
+          } else {
+            for (const src of extractSourcesFromInteraction({ steps: [step] })) {
+              collectedSources.push(src);
+            }
           }
         } else if (event.event_type === 'interaction.completed') {
           if (
@@ -1023,11 +1724,27 @@ app.post('/api/chat', async (req, res) => {
             event.interaction.output_text.trim().length > 0
           ) {
             sentAnyText = true;
-            res.write(`data: ${JSON.stringify({ type: 'delta', text: event.interaction.output_text })}\n\n`);
+            iterAssistantText += event.interaction.output_text;
+            emitSse({ type: 'delta', text: event.interaction.output_text });
           }
           if (event.interaction) {
             for (const src of extractSourcesFromInteraction(event.interaction)) {
               collectedSources.push(src);
+            }
+            // Also pick up any function_call steps surfaced only in interaction.completed
+            if (Array.isArray(event.interaction.steps)) {
+              for (const s of event.interaction.steps) {
+                if (s?.type === 'function_call' && typeof s.name === 'string') {
+                  const cid = typeof s.id === 'string' && s.id ? s.id : `call_${pendingFunctionCalls.length}`;
+                  if (!pendingFunctionCalls.some((p) => p.id === cid)) {
+                    pendingFunctionCalls.push({
+                      id: cid,
+                      name: s.name,
+                      arguments: s.arguments && typeof s.arguments === 'object' ? s.arguments : {},
+                    });
+                  }
+                }
+              }
             }
           }
         } else if (event.event_type === 'error') {
@@ -1040,56 +1757,116 @@ app.post('/api/chat', async (req, res) => {
           );
           if (!sentAnyText && !streamRetried && !clientClosed) {
             streamRetried = true;
-            console.warn('[api/chat] transient pre-text stream error, retrying with fallback:', errText);
-            await runStream(true);
-            return;
+            console.warn('[AI-TIMELINE] transient pre-text stream error, retrying with fallback:', errText);
+            break;
           }
-          console.error('[api/chat] stream error:', errText);
-          if (!clientClosed) {
-            res.write(`data: ${JSON.stringify({ type: 'error', error: errText })}\n\n`);
-            res.end();
-          }
+          console.error('[AI-TIMELINE] stream error:', errText);
+          emitSse({ type: 'error', error: errText });
+          if (!clientClosed) res.end();
           return;
         }
       }
-    };
 
-    await runStream(body.preferFallback === true);
+      if (!sawThoughtSummary && sawThoughtSignatureOnly) {
+        console.info('[AI-TIMELINE] thought step received (signature only — no text summary returned by model)');
+      }
+
+      // Finalize Google Search activity event if it ran during this iteration
+      if (wantsGoogleSearchTool && !usedTavilyGrounding && activeGoogleSearchEventId) {
+        const currentSources = dedupeSources(collectedSources);
+        console.info(
+          `[AI-TIMELINE] Google Search done | queries=${JSON.stringify(activeGoogleSearchQueries)} | urls=${JSON.stringify(currentSources.map((s) => s.url))}`,
+        );
+        emitActivity({
+          id: activeGoogleSearchEventId,
+          type: 'search',
+          status: currentSources.length > 0 ? 'done' : 'error',
+          title: currentSources.length > 0 ? 'Searched the web' : 'Web search returned no sources',
+          detail: activeGoogleSearchQueries.join(' · ') || message.slice(0, 160),
+          ...(currentSources.length > 0 ? { results: currentSources } : {}),
+          ...(latestSearchSuggestionsHtml ? { searchSuggestionsHtml: latestSearchSuggestionsHtml } : {}),
+          startedAt: activeGoogleSearchStartedAt || new Date().toISOString(),
+          endedAt: new Date().toISOString(),
+        });
+        activeGoogleSearchEventId = null;
+      }
+
+      // If no function calls were requested and we got text (or hit retry), stop looping
+      if (pendingFunctionCalls.length === 0) {
+        if (streamRetried && !sentAnyText && iter === 0) {
+          continue;
+        }
+        break;
+      }
+
+      // Execute every requested memory tool call for real and feed results back to the model
+      const steps = toStepList(currentInput);
+      if (lastThoughtSignature) {
+        steps.push({ type: 'thought', signature: lastThoughtSignature });
+      }
+      if (iterAssistantText.trim()) {
+        steps.push({ type: 'model_output', content: [{ type: 'text', text: iterAssistantText }] });
+      }
+      for (const fc of pendingFunctionCalls) {
+        steps.push({
+          type: 'function_call',
+          id: fc.id,
+          name: fc.name,
+          arguments: fc.arguments,
+        });
+      }
+      for (const fc of pendingFunctionCalls) {
+        const result = await executeMemoryTool(fc.id, fc.name, fc.arguments);
+        steps.push({
+          type: 'function_result',
+          call_id: fc.id,
+          name: fc.name,
+          is_error: result.isError,
+          result: result.output,
+        });
+      }
+      currentInput = steps;
+    }
 
     if (!clientClosed) {
       if (!sentAnyText) {
-        res.write(
-          `data: ${JSON.stringify({ type: 'error', error: 'No response was returned by the AI service. Please try again.' })}\n\n`,
-        );
+        emitSse({ type: 'error', error: 'No response was returned by the AI service. Please try again.' });
       } else {
         const finalSources = dedupeSources(collectedSources);
         if (needsLiveSearch && !usedTavilyGrounding) {
-          res.write(
-            `data: ${JSON.stringify({
-              type: 'search_status',
-              active: false,
-              used: finalSources.length > 0,
-              provider: 'gemini_google_search',
-              ...(finalSources.length === 0 && searchUnavailableNotice
-                ? { error: searchUnavailableNotice }
-                : {}),
-            })}\n\n`,
-          );
+          if (!hasGoogleSearchActivity && finalSources.length === 0 && searchUnavailableNotice) {
+            emitActivity({
+              id: `gsearch_unavailable_${Date.now().toString(36)}`,
+              type: 'search',
+              status: 'error',
+              title: 'Web search failed',
+              detail: searchUnavailableNotice,
+              startedAt: new Date().toISOString(),
+              endedAt: new Date().toISOString(),
+            });
+          }
+          emitSse({
+            type: 'search_status',
+            active: false,
+            used: finalSources.length > 0,
+            provider: 'gemini_google_search',
+            ...(finalSources.length === 0 && searchUnavailableNotice
+              ? { error: searchUnavailableNotice }
+              : {}),
+          });
         }
         if (finalSources.length > 0 && finalSources.length !== emittedSourceCount) {
-          res.write(`data: ${JSON.stringify({ type: 'sources', sources: finalSources })}\n\n`);
+          emitSse({ type: 'sources', sources: finalSources });
         }
-        res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);
+        emitSse({ type: 'done' });
       }
       res.end();
     }
   } catch (err) {
     const errorText = extractReadableError(err);
-    console.error('[api/chat] error:', err);
-    if (!clientClosed) {
-      res.write(`data: ${JSON.stringify({ type: 'error', error: errorText })}\n\n`);
-      res.end();
-    }
+    console.error('[AI-TIMELINE] /api/chat error:', err);
+    emitSse({ type: 'error', error: errorText });
+    if (!clientClosed) res.end();
   }
 });
 

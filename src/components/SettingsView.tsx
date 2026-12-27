@@ -259,6 +259,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [query, setQuery] = useState('');
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(
+    () => typeof document !== 'undefined' && Boolean(document.fullscreenElement),
+  );
+  useEffect(() => {
+    const syncFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', syncFs);
+    return () => document.removeEventListener('fullscreenchange', syncFs);
+  }, []);
   const [showAddMemForm, setShowAddMemForm] = useState(false);
   const [newMemTitle, setNewMemTitle] = useState('');
   const [newMemText, setNewMemText] = useState('');
@@ -3288,6 +3296,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       })
                     }
                   />
+
+                  {typeof document !== 'undefined' && Boolean(document.fullscreenEnabled) && (
+                    <ToggleRow
+                      label="Fullscreen mode"
+                      desc="Optional immersive toggle — keeps your scroll position and typed draft intact."
+                      checked={isFullscreen}
+                      onChange={(wantFull) => {
+                        if (wantFull && !document.fullscreenElement) {
+                          document.documentElement.requestFullscreen?.().catch(() => {});
+                        } else if (!wantFull && document.fullscreenElement) {
+                          document.exitFullscreen?.().catch(() => {});
+                        }
+                      }}
+                    />
+                  )}
                 </div>
               )}
 

@@ -44,6 +44,7 @@ import {
 import { AuthView } from './components/AuthView.tsx';
 import { OnboardingView } from './components/OnboardingView.tsx';
 import type {
+  AiActivityEvent,
   AppSettings,
   AssistantId,
   ChatAttachment,
@@ -120,6 +121,7 @@ import {
   getInitialSidebarState,
   resolveHorizontalSwipeAction,
   shouldHideMobileFooter,
+  sortConversationsByUpdatedAt,
 } from './utils/navigation.ts';
 import {
   generateSmartChatTitle,
@@ -135,6 +137,7 @@ import { IdeView } from './components/IdeView.tsx';
 import { LiveVoiceView } from './components/LiveVoiceView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
 import { BrandView } from './components/BrandView.tsx';
+import { MemoryView } from './components/MemoryView.tsx';
 import { WorkspaceSkeleton } from './components/WorkspaceSkeleton.tsx';
 import { CommandSearchModal } from './components/CommandSearchModal.tsx';
 import { InlineSearchSheet } from './components/InlineSearchSheet.tsx';
@@ -345,6 +348,7 @@ export default function App() {
   }, [firebaseUser]);
   const isStreamingRef = useRef(false);
   const streamingConvIdRef = useRef<string>('');
+  const streamRunIdRef = useRef<number>(0);
   useEffect(() => {
     isStreamingRef.current = isStreaming;
   }, [isStreaming]);
@@ -743,7 +747,7 @@ export default function App() {
           saveCachedWorkspaceSnapshot(user.uid, profile, mergedState);
         }
 
-        syncEnabledRef.current = Boolean(user?.uid);
+        syncEnabledRef.current = Boolean(user?.uid && user.emailVerified);
       } catch (err) {
         if (!hasWarmCache) {
           const cleanMsg = cleanErrorMessage(err);
@@ -802,6 +806,7 @@ export default function App() {
             console.info(`Firestore ${label} queued offline:`, msg);
           } else {
             console.error(`Firestore ${label} sync error:`, err);
+            setErrorBanner((prev) => prev || `Cloud sync error (${label}): ${msg}`);
           }
         };
 
@@ -993,7 +998,7 @@ export default function App() {
   }, [flushCloudSync]);
 
   // Real-time cross-device Firestore synchronization (conversations, memories, projects)
-  const activeSyncUid = firebaseUser?.uid || '';
+  const activeSyncUid = firebaseUser?.emailVerified ? firebaseUser.uid : '';
   useEffect(() => {
     if (!activeSyncUid) return;
 
@@ -1063,10 +1068,7 @@ export default function App() {
         }
 
         if (!changed) return prev;
-        const sorted = Array.from(nextMap.values()).sort(
-          (a, b) => getTimeMs(b.updatedAt) - getTimeMs(a.updatedAt),
-        );
-        return { ...prev, conversations: sorted };
+        return { ...prev, conversations: sortConversationsByUpdatedAt(Array.from(nextMap.values())) };
       });
 
       if (removedSet.size > 0 && !event.hasPendingWrites) {
@@ -1594,6 +1596,9 @@ export default function App() {
       options?: { preferFallback?: boolean; skillId?: string },
     ) => {
       abortRef.current?.abort();
+      const myRunId = streamRunIdRef.current + 1;
+      streamRunIdRef.current = myRunId;
+      const isCurrentRun = () => streamRunIdRef.current === myRunId;
       const controller = new AbortController();
       abortRef.current = controller;
 
@@ -1638,26 +1643,29 @@ export default function App() {
 
       setStore((prev) => ({
         ...prev,
-        conversations: prev.conversations.map((c) =>
-          c.id === convId
-            ? {
-                ...c,
-                updatedAt: now,
-                messages: [
-                  ...c.messages,
-                  {
-                    id: assistantMsgId,
-                    role: 'assistant',
-                    assistantId,
-                    content: '',
-                    timestamp: now,
-                    via,
-                    status: 'streaming',
-                    ...(options?.skillId ? { activeSkillId: options.skillId } : {}),
-                  },
-                ],
-              }
-            : c,
+        conversations: sortConversationsByUpdatedAt(
+          prev.conversations.map((c) =>
+            c.id === convId
+              ? {
+                  ...c,
+                  updatedAt: now,
+                  messages: [
+                    ...c.messages,
+                    {
+                      id: assistantMsgId,
+                      role: 'assistant',
+                      assistantId,
+                      content: '',
+                      timestamp: now,
+                      via,
+                      status: 'streaming',
+                      activityEvents: [],
+                      ...(options?.skillId ? { activeSkillId: options.skillId } : {}),
+                    },
+                  ],
+                }
+              : c,
+          ),
         ),
       }));
 
@@ -1666,6 +1674,8 @@ export default function App() {
       setErrorBanner(null);
       lastFailedRequestRef.current = null;
       let accumulated = '';
+      let activityEventsList: AiActivityEvent[] = [];
+      let searchSuggestionsHtml = '';
       let groundedSources: Array<{
         url: string;
         title?: string;
@@ -1688,9 +1698,21 @@ export default function App() {
             repeat: t.repeat && t.repeat !== 'none' ? t.repeat : undefined,
           }));
 
+        const reqHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+        const currentUser = firebaseUserRef.current;
+        if (currentUser) {
+          try {
+            const idToken = await currentUser.getIdToken();
+            if (idToken) reqHeaders.Authorization = `Bearer ${idToken}`;
+          } catch (tokenErr) {
+            console.warn('Could not fetch Firebase ID token for chat tools:', tokenErr);
+          }
+        }
+        if (!isCurrentRun() || controller.signal.aborted) return;
+
         const resp = await fetch('/api/chat', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: reqHeaders,
           signal: controller.signal,
           body: JSON.stringify({
             message: promptText,
@@ -1733,6 +1755,8 @@ export default function App() {
             text?: string;
             error?: string;
             active?: boolean;
+            html?: string;
+            event?: AiActivityEvent;
             sources?: Array<{
               url: string;
               title?: string;
@@ -1747,7 +1771,50 @@ export default function App() {
           } catch {
             return;
           }
-          if (payload.type === 'search_status') {
+          if (!isCurrentRun()) return;
+          if (payload.type === 'activity_event' && payload.event && payload.event.id) {
+            const incoming = payload.event;
+            const existingIdx = activityEventsList.findIndex((e) => e.id === incoming.id);
+            if (existingIdx >= 0) {
+              activityEventsList = activityEventsList.map((e, i) =>
+                i === existingIdx ? { ...e, ...incoming } : e,
+              );
+            } else {
+              activityEventsList = [...activityEventsList, incoming];
+            }
+            const evSnap = activityEventsList;
+            setStore((prev) => ({
+              ...prev,
+              conversations: prev.conversations.map((c) =>
+                c.id === convId
+                  ? {
+                      ...c,
+                      messages: c.messages.map((m) =>
+                        m.id === assistantMsgId ? { ...m, activityEvents: evSnap } : m,
+                      ),
+                    }
+                  : c,
+              ),
+            }));
+          } else if (payload.type === 'search_suggestions' && typeof payload.html === 'string') {
+            searchSuggestionsHtml = payload.html;
+            const htmlSnap = searchSuggestionsHtml;
+            setStore((prev) => ({
+              ...prev,
+              conversations: prev.conversations.map((c) =>
+                c.id === convId
+                  ? {
+                      ...c,
+                      messages: c.messages.map((m) =>
+                        m.id === assistantMsgId ? { ...m, searchSuggestionsHtml: htmlSnap } : m,
+                      ),
+                    }
+                  : c,
+              ),
+            }));
+          } else if (payload.type === 'memory_sync') {
+            // Firestore real-time listener auto-updates memories saved/deleted by server tool loop
+          } else if (payload.type === 'search_status') {
             const isActive = payload.active === true;
             const searchNotice = !isActive && payload.error ? payload.error : undefined;
             setStore((prev) => ({
@@ -1819,7 +1886,7 @@ export default function App() {
 
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
+          if (done || !isCurrentRun()) break;
           buffer += decoder.decode(value, { stream: true });
           const events = buffer.split('\n\n');
           buffer = events.pop() ?? '';
@@ -1827,9 +1894,10 @@ export default function App() {
             processEventBlock(rawEv);
           }
         }
-        if (buffer.trim()) {
+        if (buffer.trim() && isCurrentRun()) {
           processEventBlock(buffer);
         }
+        if (!isCurrentRun()) return;
 
         if (!accumulated.trim()) {
           throw new Error('No response was returned by the AI service.');
@@ -1846,26 +1914,30 @@ export default function App() {
         const doneIso = new Date().toISOString();
         setStore((prev) => ({
           ...prev,
-          conversations: prev.conversations.map((c) =>
-            c.id === convId
-              ? {
-                  ...c,
-                  updatedAt: doneIso,
-                  messages: c.messages.map((m) =>
-                    m.id === assistantMsgId
-                      ? {
-                          ...m,
-                          content: accumulated,
-                          status: 'done',
-                          searching: false,
-                          skillsUsed: turnSkills,
-                          ...(options?.skillId ? { activeSkillId: options.skillId } : {}),
-                          ...(groundedSources.length > 0 ? { sources: groundedSources } : {}),
-                        }
-                      : m,
-                  ),
-                }
-              : c,
+          conversations: sortConversationsByUpdatedAt(
+            prev.conversations.map((c) =>
+              c.id === convId
+                ? {
+                    ...c,
+                    updatedAt: doneIso,
+                    messages: c.messages.map((m) =>
+                      m.id === assistantMsgId
+                        ? {
+                            ...m,
+                            content: accumulated,
+                            status: 'done',
+                            searching: false,
+                            skillsUsed: turnSkills,
+                            activityEvents: activityEventsList,
+                            ...(searchSuggestionsHtml ? { searchSuggestionsHtml } : {}),
+                            ...(options?.skillId ? { activeSkillId: options.skillId } : {}),
+                            ...(groundedSources.length > 0 ? { sources: groundedSources } : {}),
+                          }
+                        : m,
+                    ),
+                  }
+                : c,
+            ),
           ),
         }));
 
@@ -1892,7 +1964,9 @@ export default function App() {
                 const audio = new Audio(`data:audio/wav;base64,${data.audioBase64}`);
                 audio.volume = snapshot.settings.voice.volume;
                 audio.playbackRate = snapshot.settings.voice.speechSpeed;
-                audio.play().catch(() => {});
+                audio.play().catch((playErr) => {
+                  console.warn('Auto-speak audio playback blocked/failed:', playErr);
+                });
               } else if (data?.fallback === 'browser' && 'speechSynthesis' in window) {
                 window.speechSynthesis.cancel();
                 const utter = new SpeechSynthesisUtterance(
@@ -1903,7 +1977,9 @@ export default function App() {
                 window.speechSynthesis.speak(utter);
               }
             })
-            .catch(() => {});
+            .catch((ttsErr) => {
+              console.warn('Auto-speak TTS request failed:', ttsErr);
+            });
         }
       } catch (err) {
         if (controller.signal.aborted) {
@@ -1920,7 +1996,7 @@ export default function App() {
                 : c,
             ),
           }));
-        } else {
+        } else if (isCurrentRun()) {
           const msg = cleanErrorMessage(err);
           lastFailedRequestRef.current = {
             convId,
@@ -1953,9 +2029,11 @@ export default function App() {
           }));
         }
       } finally {
-        streamingConvIdRef.current = '';
-        setIsStreaming(false);
-        abortRef.current = null;
+        if (isCurrentRun()) {
+          streamingConvIdRef.current = '';
+          setIsStreaming(false);
+          abortRef.current = null;
+        }
       }
     },
     [analyzeWorkspaceTurn],
@@ -1972,13 +2050,15 @@ export default function App() {
     if (!trimmed && !validAttachments) return;
     const promptForModel = buildModelPromptWithAttachments(trimmed, validAttachments);
 
-    let targetConvId = activeConv?.id;
+    const snap = storeRef.current;
+    const convExists = snap.conversations.find((c) => c.id === activeConversationId);
+    let targetConvId = convExists?.id;
     const now = new Date().toISOString();
     const turnSkills = deriveTurnSkills({
-      settings: store.settings,
+      settings: snap.settings,
       hasImages: (validAttachments ?? []).some((a) => a.kind === 'image'),
       via,
-      memoryCount: store.memories.length,
+      memoryCount: snap.memories.length,
     });
     const userMsg = {
       id: `msg_${Date.now().toString(36)}_u`,
@@ -1996,30 +2076,32 @@ export default function App() {
     const immediateForgetIds = new Set<string>();
     if (forgetIntent) {
       if (forgetIntent.isForgetAll) {
-        for (const m of store.memories) immediateForgetIds.add(m.id);
+        for (const m of snap.memories) immediateForgetIds.add(m.id);
       } else {
         const matches = findMemoriesToForget(
-          store.memories,
+          snap.memories,
           [forgetIntent.topicQuery],
           true,
         );
         for (const m of matches) immediateForgetIds.add(m.id);
       }
-      if (immediateForgetIds.size > 0 && firebaseUser?.uid) {
+      if (immediateForgetIds.size > 0 && firebaseUserRef.current?.uid) {
         const idsToDelete = Array.from(immediateForgetIds);
-        void deleteMemoryDocsBatch(firebaseUser.uid, idsToDelete)
+        void deleteMemoryDocsBatch(firebaseUserRef.current.uid, idsToDelete)
           .then(() => {
             for (const id of idsToDelete) {
               remoteMemoryIdsRef.current.delete(id);
               lastSyncedMemSigRef.current.delete(id);
             }
           })
-          .catch(() => {});
+          .catch((err) => {
+            setErrorBanner(`Could not delete memory: ${cleanErrorMessage(err)}`);
+          });
       }
     }
 
     const memCandidate =
-      !forgetIntent && store.settings.ai.memoryEnabled && trimmed
+      !forgetIntent && snap.settings.ai.memoryEnabled && trimmed
         ? extractMemoryCandidateFromMessage(trimmed)
         : null;
 
@@ -2040,78 +2122,82 @@ export default function App() {
       });
     };
 
+    let nextStore: PersistedState;
     if (!targetConvId) {
       const created = createEmptyConversation();
       created.title = deriveConversationTitle(
         trimmed || validAttachments?.[0]?.name || 'Photo message',
       );
       created.messages = [userMsg];
+      created.updatedAt = now;
       targetConvId = created.id;
-      setStore((prev) => ({
-        ...prev,
-        conversations: [created, ...prev.conversations],
-        memories: applyMemoryTransform(prev.memories, prev),
-      }));
+      nextStore = {
+        ...snap,
+        conversations: sortConversationsByUpdatedAt([created, ...snap.conversations]),
+        memories: applyMemoryTransform(snap.memories, snap),
+      };
+      setStore(nextStore);
       setActiveConversationId(created.id);
     } else {
-      setStore((prev) => ({
-        ...prev,
-        memories: applyMemoryTransform(prev.memories, prev),
-        conversations: prev.conversations.map((c) =>
-          c.id === targetConvId
-            ? {
-                ...c,
-                title:
-                  c.messages.length === 0
-                    ? deriveConversationTitle(
-                        trimmed || validAttachments?.[0]?.name || 'Photo message',
-                      )
-                    : c.title,
-                updatedAt: now,
-                messages: [...c.messages, userMsg],
-              }
-            : c,
+      nextStore = {
+        ...snap,
+        memories: applyMemoryTransform(snap.memories, snap),
+        conversations: sortConversationsByUpdatedAt(
+          snap.conversations.map((c) =>
+            c.id === targetConvId
+              ? {
+                  ...c,
+                  title:
+                    c.messages.length === 0
+                      ? deriveConversationTitle(
+                          trimmed || validAttachments?.[0]?.name || 'Photo message',
+                        )
+                      : c.title,
+                  updatedAt: now,
+                  messages: [...c.messages, userMsg],
+                }
+              : c,
+          ),
         ),
-      }));
+      };
+      setStore(nextStore);
     }
+    storeRef.current = nextStore;
 
-    setTimeout(() => {
-      const snap = storeRef.current;
-      streamAssistantReply(
-        targetConvId!,
-        promptForModel,
-        resolveAllowedAssistant(snap.activeAssistant, snap.settings.ai.assistantAccess),
-        via,
-        validAttachments,
-        skillId ? { skillId } : undefined,
-      );
-    }, 0);
+    void streamAssistantReply(
+      targetConvId,
+      promptForModel,
+      resolveAllowedAssistant(nextStore.activeAssistant, nextStore.settings.ai.assistantAccess),
+      via,
+      validAttachments,
+      skillId ? { skillId } : undefined,
+    );
   };
 
   const handleRegenerateLast = () => {
-    if (!activeConv || isStreaming) return;
-    const lastUser = [...activeConv.messages].reverse().find((m) => m.role === 'user');
+    const snap = storeRef.current;
+    const conv = snap.conversations.find((c) => c.id === activeConversationId);
+    if (!conv || isStreaming) return;
+    const lastUser = [...conv.messages].reverse().find((m) => m.role === 'user');
     if (!lastUser) return;
-    // Remove trailing assistant message(s) after that last user message
-    const lastUserIdx = activeConv.messages.map((m) => m.id).lastIndexOf(lastUser.id);
-    const trimmedMsgs = activeConv.messages.slice(0, lastUserIdx + 1);
+    const lastUserIdx = conv.messages.map((m) => m.id).lastIndexOf(lastUser.id);
+    const trimmedMsgs = conv.messages.slice(0, lastUserIdx + 1);
     setErrorBanner(null);
-    setStore((prev) => ({
-      ...prev,
-      conversations: prev.conversations.map((c) =>
-        c.id === activeConv.id ? { ...c, messages: trimmedMsgs } : c,
+    const nextStore: PersistedState = {
+      ...snap,
+      conversations: snap.conversations.map((c) =>
+        c.id === conv.id ? { ...c, messages: trimmedMsgs } : c,
       ),
-    }));
-    setTimeout(() => {
-      const snap = storeRef.current;
-      streamAssistantReply(
-        activeConv.id,
-        buildModelPromptWithAttachments(lastUser.content, lastUser.attachments),
-        resolveAllowedAssistant(snap.activeAssistant, snap.settings.ai.assistantAccess),
-        lastUser.via ?? 'typed',
-        lastUser.attachments,
-      );
-    }, 0);
+    };
+    setStore(nextStore);
+    storeRef.current = nextStore;
+    void streamAssistantReply(
+      conv.id,
+      buildModelPromptWithAttachments(lastUser.content, lastUser.attachments),
+      resolveAllowedAssistant(nextStore.activeAssistant, nextStore.settings.ai.assistantAccess),
+      lastUser.via ?? 'typed',
+      lastUser.attachments,
+    );
   };
 
   const handleRetryWithFallback = (failedAssistantMsgId?: string) => {
@@ -2119,16 +2205,16 @@ export default function App() {
     const snap = storeRef.current;
     const target = resolveRetryTarget(
       snap.conversations,
-      activeConv?.id || '',
+      activeConversationId || '',
       failedAssistantMsgId,
       lastFailedRequestRef.current,
     );
     if (!target) return;
 
     setErrorBanner(null);
-    setStore((prev) => ({
-      ...prev,
-      conversations: prev.conversations.map((c) =>
+    const nextStore: PersistedState = {
+      ...snap,
+      conversations: snap.conversations.map((c) =>
         c.id === target.convId
           ? {
               ...c,
@@ -2136,19 +2222,18 @@ export default function App() {
             }
           : c,
       ),
-    }));
+    };
+    setStore(nextStore);
+    storeRef.current = nextStore;
 
-    setTimeout(() => {
-      const latest = storeRef.current;
-      streamAssistantReply(
-        target.convId,
-        target.promptText,
-        resolveAllowedAssistant(latest.activeAssistant, latest.settings.ai.assistantAccess),
-        target.via,
-        target.attachments,
-        { preferFallback: true },
-      );
-    }, 0);
+    void streamAssistantReply(
+      target.convId,
+      target.promptText,
+      resolveAllowedAssistant(nextStore.activeAssistant, nextStore.settings.ai.assistantAccess),
+      target.via,
+      target.attachments,
+      { preferFallback: true },
+    );
   };
 
   const handleExportConversation = (convId: string) => {
@@ -2501,7 +2586,7 @@ export default function App() {
               type="button"
               aria-pressed={on}
               onClick={() => switchAssistant(id)}
-              className={`jv-press jv-focus relative z-10 flex h-full min-w-[66px] items-center justify-center gap-1.5 rounded-full border-0 bg-transparent px-3 text-[12px] tracking-[-0.01em] whitespace-nowrap transition-colors duration-200 sm:min-w-[78px] sm:px-3.5 sm:text-[12.5px] ${
+              className={`jv-press jv-focus relative z-10 flex h-full min-w-[54px] items-center justify-center gap-1 rounded-full border-0 bg-transparent px-2.5 text-[12px] tracking-[-0.01em] whitespace-nowrap transition-colors duration-200 sm:min-w-[78px] sm:gap-1.5 sm:px-3.5 sm:text-[12.5px] ${
                 on ? 'font-bold' : 'font-semibold'
               }`}
               style={{
@@ -2698,41 +2783,55 @@ export default function App() {
         onRenameConversation={(id, title) =>
           setStore((prev) => ({
             ...prev,
-            conversations: prev.conversations.map((c) =>
-              c.id === id ? { ...c, title, updatedAt: new Date().toISOString() } : c,
+            conversations: sortConversationsByUpdatedAt(
+              prev.conversations.map((c) =>
+                c.id === id ? { ...c, title, updatedAt: new Date().toISOString() } : c,
+              ),
             ),
           }))
         }
         onTogglePinConversation={(id) =>
           setStore((prev) => ({
             ...prev,
-            conversations: prev.conversations.map((c) =>
-              c.id === id ? { ...c, pinned: !c.pinned, updatedAt: new Date().toISOString() } : c,
+            conversations: sortConversationsByUpdatedAt(
+              prev.conversations.map((c) =>
+                c.id === id ? { ...c, pinned: !c.pinned } : c,
+              ),
             ),
           }))
         }
         onDuplicateConversation={(id) => {
-          const orig = store.conversations.find((c) => c.id === id);
+          const orig = storeRef.current.conversations.find((c) => c.id === id);
           if (!orig) return;
+          const nowIso = new Date().toISOString();
           const copy: Conversation = {
             ...orig,
             id: `conv_${Date.now().toString(36)}`,
             title: `${orig.title} (Copy)`,
             pinned: false,
-            updatedAt: new Date().toISOString(),
+            createdAt: nowIso,
+            updatedAt: nowIso,
           };
-          setStore((prev) => ({ ...prev, conversations: [copy, ...prev.conversations] }));
+          setStore((prev) => ({
+            ...prev,
+            conversations: sortConversationsByUpdatedAt([copy, ...prev.conversations]),
+          }));
           setActiveConversationId(copy.id);
         }}
         onClearConversation={(id) =>
           setStore((prev) => ({
             ...prev,
-            conversations: prev.conversations.map((c) =>
-              c.id === id ? { ...c, messages: [], updatedAt: new Date().toISOString() } : c,
+            conversations: sortConversationsByUpdatedAt(
+              prev.conversations.map((c) =>
+                c.id === id ? { ...c, messages: [], updatedAt: new Date().toISOString() } : c,
+              ),
             ),
           }))
         }
         onDeleteConversation={(id) => {
+          if (streamingConvIdRef.current === id) {
+            abortRef.current?.abort();
+          }
           const uid = firebaseUserRef.current?.uid;
           const profile = userProfileRef.current;
           const nextState: PersistedState = {
@@ -2750,7 +2849,15 @@ export default function App() {
               );
             }
           }
-          if (activeConversationId === id) setActiveConversationId('');
+          setActiveConversationIdRaw((curr) => {
+            if (curr === id) {
+              try {
+                window.sessionStorage.removeItem(SESSION_CONV_STORAGE_KEY);
+              } catch {}
+              return '';
+            }
+            return curr;
+          });
           setStore((prev) => ({
             ...prev,
             conversations: prev.conversations.filter((c) => c.id !== id),
@@ -2764,7 +2871,9 @@ export default function App() {
                 savePendingDeletedConvIds(uid, pendingDeletedConvIdsRef.current);
               })
               .catch((err) => {
+                const msg = cleanErrorMessage(err);
                 console.error('Immediate Firestore conversation delete error (queued for retry):', err);
+                setErrorBanner(`Could not sync delete: ${msg}`);
               });
           }
         }}
@@ -2784,7 +2893,7 @@ export default function App() {
       >
         {/* Claude-Style Realistic Top Navigation Bar */}
         <header
-          className="relative flex min-h-[56px] h-[calc(56px+env(safe-area-inset-top))] shrink-0 items-center justify-between gap-2 px-3 pt-[env(safe-area-inset-top)] sm:px-3.5 md:h-[calc(52px+env(safe-area-inset-top))] md:px-4"
+          className="relative flex min-h-[60px] h-[calc(60px+env(safe-area-inset-top))] shrink-0 items-center justify-between gap-1.5 px-2.5 pt-[env(safe-area-inset-top)] sm:gap-2 sm:px-3.5 md:h-[calc(52px+env(safe-area-inset-top))] md:min-h-[52px] md:px-4"
           style={{
             backgroundColor: 'transparent',
             color: isVoiceDark ? '#FFE9D2' : 'var(--text-primary)',
@@ -2801,7 +2910,7 @@ export default function App() {
                 }}
                 aria-label="Back from search"
                 data-testid="inline-search-back"
-                className="jv-press jv-focus jv-search-back-in flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-0 transition-all sm:h-10 sm:w-10 md:h-9 md:w-9"
+                className="jv-press jv-focus jv-search-back-in flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-0 transition-all md:h-9 md:w-9"
                 style={{
                   backgroundColor: topButtonBg,
                   color: isVoiceDark ? '#FFE9D2' : 'var(--text-primary)',
@@ -2868,14 +2977,14 @@ export default function App() {
           ) : (
             <>
               {/* Left slot: circular 2-line sidebar button + back + active title */}
-              <div className="flex min-w-0 flex-1 items-center gap-2 pr-14 sm:pr-20">
+              <div className="flex min-w-0 shrink-0 items-center gap-2 sm:flex-1 sm:pr-20">
                 <Tooltip content="Open sidebar (Ctrl+B)" side="bottom">
                   <button
                     type="button"
                     onClick={() => setLeftOpen(true)}
                     aria-label="Open sidebar"
                     title="Open sidebar (Ctrl+B)"
-                    className="jv-press jv-focus flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-0 transition-all hover:scale-[1.03] sm:h-[38px] sm:w-[38px] lg:hidden"
+                    className="jv-press jv-focus flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-0 transition-all hover:scale-[1.03] lg:hidden"
                     style={{
                       backgroundColor: topButtonBg,
                       color: isVoiceDark ? '#FFE9D2' : 'var(--text-primary)',
@@ -2910,7 +3019,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setScreen('home')}
-                    className="jv-press jv-focus flex h-9 shrink-0 items-center gap-1.5 rounded-full border-0 px-3.5 text-[13px] font-semibold transition-all sm:h-10 md:h-9"
+                    className="jv-press jv-focus flex h-11 shrink-0 items-center gap-1.5 rounded-full border-0 px-3.5 text-[13px] font-semibold transition-all md:h-9"
                     style={{
                       backgroundColor: topButtonBg,
                       color: 'var(--text-secondary)',
@@ -2933,19 +3042,19 @@ export default function App() {
                 )}
               </div>
 
-              {/* Center slot: Jarvis / Hania switcher (always mathematically dead-center) */}
-              <div className="pointer-events-none absolute top-1/2 left-1/2 z-10 flex -translate-x-1/2 -translate-y-1/2 justify-center">
+              {/* Center slot: Flex-centered on small mobile (<640px) so it NEVER collides at 320/360px, mathematically dead-center on sm+ */}
+              <div className="pointer-events-none z-10 flex min-w-0 flex-1 justify-center sm:absolute sm:top-1/2 sm:left-1/2 sm:flex-none sm:-translate-x-1/2 sm:-translate-y-1/2">
                 <div className="pointer-events-auto">{renderAssistantSwitch()}</div>
               </div>
 
-              {/* Right slot: Three separate rounded cards [ Search ] [ Snowflake ] [ Panel / Transcript ] */}
-              <div className="relative z-20 flex shrink-0 items-center justify-end gap-1.5">
+              {/* Right slot: Compact 44px touch target pill */}
+              <div className="relative z-20 flex shrink-0 items-center justify-end gap-1 sm:gap-1.5">
                 <PWAInstallButton />
 
                 <div
                   role="group"
                   aria-label="Workspace actions"
-                  className="flex shrink-0 items-center gap-[3px] rounded-full p-[3px]"
+                  className="flex shrink-0 items-center gap-0.5 rounded-full p-0.5 md:gap-[3px] md:p-[3px]"
                   style={{
                     backgroundColor: topButtonBg,
                     boxShadow: topButtonShadow,
@@ -2959,12 +3068,12 @@ export default function App() {
                       aria-label="Search chats"
                       title="Search chats (Ctrl+K)"
                       data-testid="header-search-button"
-                      className="jv-press jv-focus flex h-[30px] w-[32px] items-center justify-center rounded-full border-0 bg-transparent transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] sm:h-[30px] sm:w-[34px]"
+                      className="jv-press jv-focus flex h-11 w-11 items-center justify-center rounded-full border-0 bg-transparent transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] md:h-[30px] md:w-[34px]"
                       style={{
                         color: isVoiceDark ? '#FFE9D2' : 'var(--text-primary)',
                       }}
                     >
-                      <Search size={15.5} strokeWidth={2} />
+                      <Search size={16} strokeWidth={2} />
                     </button>
                   </Tooltip>
 
@@ -2979,7 +3088,7 @@ export default function App() {
                         aria-label={winterEnabled ? 'Turn off snowfall' : 'Turn on snowfall'}
                         aria-pressed={winterEnabled}
                         data-testid="snow-toggle-button"
-                        className="jv-press jv-focus flex h-[30px] w-[32px] shrink-0 items-center justify-center rounded-full border-0 transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] sm:h-[30px] sm:w-[34px]"
+                        className="jv-press jv-focus hidden h-11 w-11 shrink-0 items-center justify-center rounded-full border-0 transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] min-[405px]:flex md:h-[30px] md:w-[34px]"
                         style={{
                           backgroundColor: winterEnabled
                             ? isDarkUi || isVoiceDark
@@ -3010,7 +3119,7 @@ export default function App() {
                         aria-label={rightOpen ? 'Close panel' : 'Open panel'}
                         aria-pressed={rightOpen}
                         title={rightOpen ? 'Hide panel (Ctrl+Alt+B)' : 'Show panel (Ctrl+Alt+B)'}
-                        className="jv-press jv-focus flex h-[30px] w-[32px] items-center justify-center rounded-full border-0 transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] sm:h-[30px] sm:w-[34px]"
+                        className="jv-press jv-focus flex h-11 w-11 items-center justify-center rounded-full border-0 transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] md:h-[30px] md:w-[34px]"
                         style={{
                           backgroundColor: rightOpen
                             ? isDarkUi
@@ -3025,7 +3134,7 @@ export default function App() {
                             : 'none',
                         }}
                       >
-                        <PanelRight size={15.5} strokeWidth={2} />
+                        <PanelRight size={16} strokeWidth={2} />
                       </button>
                     </Tooltip>
                   )}
@@ -3041,7 +3150,7 @@ export default function App() {
                         aria-label={liveTranscriptOpen ? 'Close transcript' : 'Open transcript'}
                         aria-pressed={liveTranscriptOpen}
                         title="Transcript"
-                        className="jv-press jv-focus flex h-[30px] w-[32px] items-center justify-center rounded-full border-0 transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] sm:h-[30px] sm:w-[34px]"
+                        className="jv-press jv-focus flex h-11 w-11 items-center justify-center rounded-full border-0 transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] md:h-[30px] md:w-[34px]"
                         style={{
                           backgroundColor: liveTranscriptOpen
                             ? isVoiceDark
@@ -3060,7 +3169,7 @@ export default function App() {
                             : 'none',
                         }}
                       >
-                        <MessageSquare size={15.5} strokeWidth={2} />
+                        <MessageSquare size={16} strokeWidth={2} />
                       </button>
                     </Tooltip>
                   )}
@@ -3400,13 +3509,14 @@ export default function App() {
                   ),
                 }))
               }
-              onDeleteProject={(id) =>
-                setStore((prev) => {
-                  const rest = prev.projects.filter((p) => p.id !== id);
-                  if (activeProjectId === id) setActiveProjectId(rest[0]?.id || '');
-                  return { ...prev, projects: rest };
-                })
-              }
+              onDeleteProject={(id) => {
+                const rest = storeRef.current.projects.filter((p) => p.id !== id);
+                setStore((prev) => ({
+                  ...prev,
+                  projects: prev.projects.filter((p) => p.id !== id),
+                }));
+                setActiveProjectId((curr) => (curr === id ? rest[0]?.id || '' : curr));
+              }}
             />
           )}
 
@@ -3546,6 +3656,50 @@ export default function App() {
               assistantAccess={store.settings.ai.assistantAccess}
               assistantNames={assistantNames}
               onSelectAssistant={switchAssistant}
+            />
+          )}
+
+          {screen === 'memory' && (
+            <MemoryView
+              memories={store.memories}
+              activeAssistant={effectiveAssistant}
+              onAddMemory={(content, category, options?: AddMemoryOptions) => {
+                const defaultPersona = resolveAllowedAssistant(
+                  storeRef.current.activeAssistant,
+                  storeRef.current.settings.ai.assistantAccess,
+                );
+                setStore((prev) => ({
+                  ...prev,
+                  memories: addMemoryItem(
+                    prev.memories,
+                    content,
+                    category,
+                    options?.ownerPersona || defaultPersona,
+                    options,
+                  ),
+                }));
+                if (storeRef.current.settings.general.soundEffectsEnabled !== false) {
+                  playAppSound('memory_saved', {
+                    enabled: true,
+                    volume: (storeRef.current.settings.general.soundVolume ?? 0.85) * 0.75,
+                  });
+                }
+              }}
+              onUpdateMemory={(id, patch) => {
+                const nowIso = new Date().toISOString();
+                setStore((prev) => ({
+                  ...prev,
+                  memories: prev.memories.map((m) =>
+                    m.id === id ? { ...m, ...patch, updatedAt: nowIso } : m,
+                  ),
+                }));
+              }}
+              onDeleteMemory={(id) => {
+                setStore((prev) => ({
+                  ...prev,
+                  memories: prev.memories.filter((m) => m.id !== id),
+                }));
+              }}
             />
           )}
         </div>
@@ -3826,11 +3980,38 @@ export default function App() {
           }))
         }
         onDeleteSession={(convId) => {
-          setStore((prev) => {
-            const rest = prev.conversations.filter((c) => c.id !== convId);
-            if (activeConversationId === convId) setActiveConversationId('');
-            return { ...prev, conversations: rest };
+          if (streamingConvIdRef.current === convId) {
+            abortRef.current?.abort();
+          }
+          const uid = firebaseUserRef.current?.uid;
+          const profile = userProfileRef.current;
+          pendingDeletedConvIdsRef.current.add(convId);
+          if (uid) savePendingDeletedConvIds(uid, pendingDeletedConvIdsRef.current);
+          setActiveConversationIdRaw((curr) => {
+            if (curr === convId) {
+              try {
+                window.sessionStorage.removeItem(SESSION_CONV_STORAGE_KEY);
+              } catch {}
+              return '';
+            }
+            return curr;
           });
+          setStore((prev) => ({
+            ...prev,
+            conversations: prev.conversations.filter((c) => c.id !== convId),
+          }));
+          if (uid && firebaseUserRef.current?.emailVerified && profile?.onboardingCompleted) {
+            void deleteConversationDoc(uid, convId)
+              .then(() => {
+                remoteConvIdsRef.current.delete(convId);
+                lastSyncedConvSigRef.current.delete(convId);
+                pendingDeletedConvIdsRef.current.delete(convId);
+                savePendingDeletedConvIds(uid, pendingDeletedConvIdsRef.current);
+              })
+              .catch((err) => {
+                setErrorBanner(`Could not sync delete: ${cleanErrorMessage(err)}`);
+              });
+          }
         }}
         onShowNotice={showLiquidToast}
       />

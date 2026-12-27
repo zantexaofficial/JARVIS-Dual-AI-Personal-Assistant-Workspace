@@ -64,7 +64,7 @@ function resolveExistingDocId(raw: string, fallbackPrefix: string): string {
   return sanitizeFirestoreId(raw, fallbackPrefix);
 }
 
-function toIsoString(val: unknown, fallback = new Date().toISOString()): string {
+function toIsoString(val: unknown, fallback = ''): string {
   if (val instanceof Timestamp) return val.toDate().toISOString();
   if (val && typeof val === 'object' && 'toDate' in val && typeof (val as { toDate: unknown }).toDate === 'function') {
     try {
@@ -75,6 +75,16 @@ function toIsoString(val: unknown, fallback = new Date().toISOString()): string 
   }
   if (typeof val === 'string' && val.trim()) return val;
   return fallback;
+}
+
+function deriveMessageFallbackIso(messages: ChatMessage[], createdFallback = ''): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const ts = messages[i]?.timestamp;
+    if (typeof ts === 'string' && ts.trim() && !Number.isNaN(new Date(ts).getTime())) {
+      return ts;
+    }
+  }
+  return createdFallback;
 }
 
 function sanitizeAttachmentsForFirestore(
@@ -137,6 +147,37 @@ function sanitizeMessagesForFirestore(messages: ChatMessage[]): Array<Record<str
         ...(s.publishedDate ? { publishedDate: String(s.publishedDate).slice(0, 50) } : {}),
         ...(s.snippet ? { snippet: String(s.snippet).slice(0, 400) } : {}),
       }));
+    }
+    if (Array.isArray(m.activityEvents) && m.activityEvents.length > 0) {
+      entry.activityEvents = m.activityEvents.slice(-30).map((ev) => ({
+        id: String(ev.id || '').slice(0, 100),
+        type: ev.type,
+        status: ev.status,
+        title: String(ev.title || '').slice(0, 200),
+        detail: String(ev.detail || '').slice(0, 1200),
+        startedAt: typeof ev.startedAt === 'string' ? ev.startedAt : new Date().toISOString(),
+        ...(typeof ev.endedAt === 'string' ? { endedAt: ev.endedAt } : {}),
+        ...(typeof ev.memoryTopic === 'string' && ev.memoryTopic ? { memoryTopic: ev.memoryTopic.slice(0, 160) } : {}),
+        ...(typeof ev.memoryContent === 'string' && ev.memoryContent ? { memoryContent: ev.memoryContent.slice(0, 1200) } : {}),
+        ...(typeof ev.searchSuggestionsHtml === 'string' && ev.searchSuggestionsHtml
+          ? { searchSuggestionsHtml: ev.searchSuggestionsHtml.slice(0, 12000) }
+          : {}),
+        ...(Array.isArray(ev.results) && ev.results.length > 0
+          ? {
+              results: ev.results.slice(0, 12).map((r) => ({
+                url: String(r.url || '').slice(0, 1000),
+                title: String(r.title || '').slice(0, 200),
+                ...(r.domain ? { domain: String(r.domain).slice(0, 100) } : {}),
+                ...(r.faviconUrl ? { faviconUrl: String(r.faviconUrl).slice(0, 1000) } : {}),
+                ...(r.publishedDate ? { publishedDate: String(r.publishedDate).slice(0, 50) } : {}),
+                ...(r.snippet ? { snippet: String(r.snippet).slice(0, 300) } : {}),
+              })),
+            }
+          : {}),
+      }));
+    }
+    if (typeof m.searchSuggestionsHtml === 'string' && m.searchSuggestionsHtml.trim()) {
+      entry.searchSuggestionsHtml = m.searchSuggestionsHtml.slice(0, 12000);
     }
     return entry;
   });
@@ -686,18 +727,29 @@ export async function deleteMemoryDoc(uid: string, memoryId: string): Promise<vo
 
 export async function deleteMemoryDocsBatch(uid: string, memoryIds: string[]): Promise<void> {
   if (memoryIds.length === 0) return;
-  const path = `users/${uid}/memories`;
+  const uniqueIds = Array.from(new Set(memoryIds.map((raw) => sanitizeFirestoreId(raw, 'mem'))));
   try {
-    for (let i = 0; i < memoryIds.length; i += 400) {
+    for (let i = 0; i < uniqueIds.length; i += 400) {
       const batch = writeBatch(db);
-      for (const rawId of memoryIds.slice(i, i + 400)) {
-        const id = sanitizeFirestoreId(rawId, 'mem');
+      for (const id of uniqueIds.slice(i, i + 400)) {
         batch.delete(doc(db, 'users', uid, 'memories', id));
       }
       await batch.commit();
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+  } catch (batchErr) {
+    let firstRealErr: unknown = null;
+    for (const id of uniqueIds) {
+      try {
+        await deleteDoc(doc(db, 'users', uid, 'memories', id));
+      } catch (err) {
+        if (!isFirestoreNotFoundError(err) && !firstRealErr) {
+          firstRealErr = err;
+        }
+      }
+    }
+    if (firstRealErr || (!isFirestoreNotFoundError(batchErr) && uniqueIds.length === 0)) {
+      handleFirestoreError(firstRealErr ?? batchErr, OperationType.DELETE, `users/${uid}/memories`);
+    }
   }
 }
 
@@ -727,6 +779,15 @@ export async function upsertConversationDoc(
   });
 
   const ref = doc(db, 'users', uid, 'conversations', id);
+  const parseValidTimestamp = (iso: string | undefined): Timestamp | null => {
+    if (!iso) return null;
+    const ms = new Date(iso).getTime();
+    if (Number.isNaN(ms) || ms <= 0) return null;
+    return Timestamp.fromMillis(ms);
+  };
+  const preservedCreated = parseValidTimestamp(conv.createdAt);
+  const preservedUpdated = parseValidTimestamp(conv.updatedAt);
+
   const createPayload: Record<string, unknown> = {
     id,
     ownerId: uid,
@@ -735,8 +796,8 @@ export async function upsertConversationDoc(
     archived: Boolean(conv.archived),
     messages: cleanMessages,
     tasks: cleanTasks,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
+    createdAt: preservedCreated ?? serverTimestamp(),
+    updatedAt: preservedUpdated ?? serverTimestamp(),
   };
   if (conv.projectId && VALID_ID_RE.test(conv.projectId)) {
     createPayload.projectId = conv.projectId.slice(0, 128);
@@ -749,7 +810,7 @@ export async function upsertConversationDoc(
     archived: Boolean(conv.archived),
     messages: cleanMessages,
     tasks: cleanTasks,
-    updatedAt: serverTimestamp(),
+    updatedAt: preservedUpdated ?? serverTimestamp(),
     projectId:
       conv.projectId && VALID_ID_RE.test(conv.projectId)
         ? conv.projectId.slice(0, 128)
@@ -798,7 +859,6 @@ export async function deleteConversationDoc(uid: string, convId: string): Promis
 export async function deleteConversationDocsBatch(uid: string, convIds: string[]): Promise<void> {
   if (convIds.length === 0) return;
   const uniqueIds = Array.from(new Set(convIds.map((raw) => resolveExistingDocId(raw, 'conv'))));
-  const path = `users/${uid}/conversations`;
   try {
     for (let i = 0; i < uniqueIds.length; i += 400) {
       const batch = writeBatch(db);
@@ -807,8 +867,22 @@ export async function deleteConversationDocsBatch(uid: string, convIds: string[]
       }
       await batch.commit();
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+  } catch (batchErr) {
+    let firstRealErr: unknown = null;
+    for (const id of uniqueIds) {
+      try {
+        await deleteDoc(doc(db, 'users', uid, 'conversations', id));
+      } catch (err) {
+        if (!isFirestoreNotFoundError(err) && !firstRealErr) {
+          firstRealErr = err;
+        }
+      }
+    }
+    if (firstRealErr) {
+      handleFirestoreError(firstRealErr, OperationType.DELETE, `users/${uid}/conversations`);
+    } else if (!isFirestoreNotFoundError(batchErr)) {
+      console.warn('Batch delete retried individually and succeeded for conversations.');
+    }
   }
 }
 
@@ -918,16 +992,22 @@ export interface RealtimeProjectEvent {
 
 function docToConversation(d: QueryDocumentSnapshot<DocumentData>): Conversation {
   const data = d.data() as Record<string, unknown>;
+  const messages = Array.isArray(data.messages) ? (data.messages as ChatMessage[]) : [];
+  const rawCreated = toIsoString(data.createdAt, '');
+  const rawUpdated = toIsoString(data.updatedAt, '');
+  const msgFallback = deriveMessageFallbackIso(messages, rawCreated);
+  const resolvedCreated = rawCreated || msgFallback || '';
+  const resolvedUpdated = rawUpdated || msgFallback || resolvedCreated;
   return {
     id: d.id,
     title: typeof data.title === 'string' ? data.title : 'New conversation',
     pinned: data.pinned === true,
     archived: data.archived === true,
     projectId: typeof data.projectId === 'string' && data.projectId ? data.projectId : undefined,
-    messages: Array.isArray(data.messages) ? (data.messages as ChatMessage[]) : [],
+    messages,
     tasks: Array.isArray(data.tasks) ? (data.tasks as Conversation['tasks']) : [],
-    createdAt: toIsoString(data.createdAt),
-    updatedAt: toIsoString(data.updatedAt),
+    createdAt: resolvedCreated,
+    updatedAt: resolvedUpdated,
   };
 }
 
@@ -1122,17 +1202,30 @@ export async function deleteProjectDoc(uid: string, projectId: string): Promise<
 
 export async function deleteProjectDocsBatch(uid: string, projectIds: string[]): Promise<void> {
   if (projectIds.length === 0) return;
-  const path = `users/${uid}/projects`;
+  const uniqueIds = Array.from(new Set(projectIds.map((raw) => sanitizeFirestoreId(raw, 'proj'))));
   try {
-    for (let i = 0; i < projectIds.length; i += 400) {
+    for (let i = 0; i < uniqueIds.length; i += 400) {
       const batch = writeBatch(db);
-      for (const rawId of projectIds.slice(i, i + 400)) {
-        const id = sanitizeFirestoreId(rawId, 'proj');
+      for (const id of uniqueIds.slice(i, i + 400)) {
         batch.delete(doc(db, 'users', uid, 'projects', id));
       }
       await batch.commit();
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+  } catch (batchErr) {
+    let firstRealErr: unknown = null;
+    for (const id of uniqueIds) {
+      try {
+        await deleteDoc(doc(db, 'users', uid, 'projects', id));
+      } catch (err) {
+        if (!isFirestoreNotFoundError(err) && !firstRealErr) {
+          firstRealErr = err;
+        }
+      }
+    }
+    if (firstRealErr) {
+      handleFirestoreError(firstRealErr, OperationType.DELETE, `users/${uid}/projects`);
+    } else if (!isFirestoreNotFoundError(batchErr)) {
+      console.warn('Batch delete retried individually and succeeded for projects.');
+    }
   }
 }
