@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       api_base_url:
-        description: 'Live backend URL (e.g. https://your-app.run.app or https://your-app.vercel.app)'
+        description: 'Live backend URL'
         required: false
-        default: ''
+        default: 'https://jarvis-dual-ai.vercel.app'
       android_apk_url:
         description: 'Public APK download URL embedded in the app (optional)'
         required: false
@@ -27,7 +27,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Setup Java 21 (for Gradle)
         uses: actions/setup-java@v4
@@ -36,14 +35,19 @@ jobs:
           java-version: '21'
 
       - name: Install web dependencies
-        run: npm ci
+        run: |
+          if [ -f "package-lock.json" ]; then
+            npm ci --legacy-peer-deps --no-audit --no-fund
+          else
+            npm install --legacy-peer-deps --no-audit --no-fund
+          fi
 
-      - name: Install Capacitor Android packages
-        run: npm install --no-save @capacitor/core @capacitor/cli @capacitor/android @capacitor/status-bar @capacitor/keyboard
+      - name: Install Capacitor 8 Android packages
+        run: npm install --no-save --legacy-peer-deps --no-audit --no-fund @capacitor/core@8 @capacitor/cli@8 @capacitor/android@8 @capacitor/status-bar@8 @capacitor/keyboard@8
 
       - name: Build production web bundle
         env:
-          VITE_API_BASE_URL: ${{ inputs.api_base_url || vars.VITE_API_BASE_URL || '' }}
+          VITE_API_BASE_URL: ${{ inputs.api_base_url || vars.VITE_API_BASE_URL || 'https://jarvis-dual-ai.vercel.app' }}
           VITE_ANDROID_APK_URL: ${{ inputs.android_apk_url || vars.VITE_ANDROID_APK_URL || '' }}
         run: npm run build
 
@@ -58,10 +62,16 @@ jobs:
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           if [ -f "$MANIFEST" ] && ! grep -q "RECORD_AUDIO" "$MANIFEST"; then
-            sed -i 's|<uses-permission android:name="android.permission.INTERNET" />|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />|' "$MANIFEST"
+            perl -0777 -i -pe 's|(<uses-permission\s+android:name="android\.permission\.INTERNET"\s*/>)|$1\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />|' "$MANIFEST"
           fi
 
-      - name: Build Android APK (Debug / Signed Release)
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          fi
+
+      - name: Build Android APK (Debug / Direct Install)
         working-directory: android
         run: |
           chmod +x gradlew

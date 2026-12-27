@@ -80,6 +80,8 @@ import {
 import {
   apiUrl,
   compareSemver,
+  DEFAULT_PRODUCTION_URL,
+  getApiBaseUrl,
   isForceUpdateRequired,
   isUpdateAvailable,
   sanitizeDownloadUrl,
@@ -2344,5 +2346,26 @@ test('appRelease semver comparison, update checks, URL sanitization, and apiUrl'
 
   assert.equal(apiUrl('/api/app-version'), '/api/app-version');
   assert.equal(apiUrl('api/app-version'), '/api/app-version');
+  assert.equal(getApiBaseUrl(), '');
+
+  // Simulate Capacitor native shell: defaults to https://jarvis-dual-ai.vercel.app
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  (globalThis as Record<string, unknown>).window = {
+    Capacitor: { isNativePlatform: () => true },
+  };
+  try {
+    assert.equal(DEFAULT_PRODUCTION_URL, 'https://jarvis-dual-ai.vercel.app');
+    assert.equal(getApiBaseUrl(), 'https://jarvis-dual-ai.vercel.app');
+    assert.equal(
+      apiUrl('/api/app-version'),
+      'https://jarvis-dual-ai.vercel.app/api/app-version',
+    );
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+    }
+  }
 });
 

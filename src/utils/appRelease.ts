@@ -1,4 +1,5 @@
 export const APP_VERSION = '1.0.0';
+export const DEFAULT_PRODUCTION_URL = 'https://jarvis-dual-ai.vercel.app';
 
 export interface AppReleaseInfo {
   version: string;
@@ -10,7 +11,7 @@ export interface AppReleaseInfo {
 }
 
 /**
- * Returns the configured backend base URL (e.g. https://your-app.vercel.app)
+ * Returns the configured backend base URL (e.g. https://jarvis-dual-ai.vercel.app)
  * for Capacitor native Android builds, or '' for same-origin web/PWA requests.
  */
 export function getApiBaseUrl(): string {
@@ -18,7 +19,9 @@ export function getApiBaseUrl(): string {
     typeof import.meta !== 'undefined' && import.meta.env
       ? (import.meta.env.VITE_API_BASE_URL as string | undefined)
       : undefined;
-  return (raw || '').trim().replace(/\/+$/, '');
+  const cleaned = (raw || '').trim().replace(/\/+$/, '');
+  if (cleaned) return cleaned;
+  return isCapacitorNative() ? DEFAULT_PRODUCTION_URL : '';
 }
 
 /**
@@ -118,7 +121,9 @@ export function resolveEffectiveApkUrl(remote?: AppReleaseInfo | null): string {
 export const DISMISSED_UPDATE_KEY = 'jarvis_dismissed_update_version';
 
 export async function fetchLatestAppRelease(): Promise<AppReleaseInfo | null> {
-  const endpoints = [apiUrl('/api/app-version'), '/app-version.json'];
+  const base = getApiBaseUrl();
+  const staticManifestUrl = base ? `${base}/app-version.json` : '/app-version.json';
+  const endpoints = [apiUrl('/api/app-version'), staticManifestUrl];
   for (const url of endpoints) {
     try {
       const resp = await fetch(url, {
