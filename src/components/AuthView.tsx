@@ -1145,17 +1145,19 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   Create Account
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  setDownloadModalOpen(true);
-                }}
-                className="w-full min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 border border-white/15 text-white flex items-center justify-center gap-2 transition-colors cursor-pointer"
-              >
-                <Download size={14} />
-                <span>Download App (Android / PWA)</span>
-              </button>
+              {!(isInstalled || isCapacitorNative()) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setDownloadModalOpen(true);
+                  }}
+                  className="w-full min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 border border-white/15 text-white flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Download size={14} />
+                  <span>Download App (Android / PWA)</span>
+                </button>
+              )}
             </div>
           )}
         </nav>
@@ -1202,15 +1204,17 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   >
                     Create Account
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setDownloadModalOpen(true)}
-                    data-testid="landing-download-app-btn"
-                    className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-full text-sm font-semibold bg-white/5 hover:bg-white/15 border border-white/20 text-white transition-all cursor-pointer"
-                  >
-                    <Download size={15} />
-                    <span>Download App</span>
-                  </button>
+                  {!(isInstalled || isCapacitorNative()) && (
+                    <button
+                      type="button"
+                      onClick={() => setDownloadModalOpen(true)}
+                      data-testid="landing-download-app-btn"
+                      className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-full text-sm font-semibold bg-white/5 hover:bg-white/15 border border-white/20 text-white transition-all cursor-pointer"
+                    >
+                      <Download size={15} />
+                      <span>Download App</span>
+                    </button>
+                  )}
                 </div>
 
                 {/* Interactive Persona Controls */}

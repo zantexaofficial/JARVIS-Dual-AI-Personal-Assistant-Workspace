@@ -1,5 +1,10 @@
 import type { TaskRepeat } from '../types.ts';
-import { apiUrl } from './appRelease.ts';
+import { apiUrl, isCapacitorNative } from './appRelease.ts';
+import {
+  getNativeNotificationStatus,
+  requestNativeNotificationPermissions,
+  sendTestNativeAlarmNotification,
+} from './nativeNotifications.ts';
 
 export type AppSoundId =
   | 'task_created'
@@ -485,9 +490,22 @@ export interface PushStatusResult {
   serverConfigured: boolean;
   subscribed: boolean;
   endpoint?: string;
+  nativeAndroid?: boolean;
+  exactAlarm?: 'granted' | 'denied' | 'prompt' | 'unknown';
 }
 
 export async function getBackgroundPushStatus(): Promise<PushStatusResult> {
+  if (isCapacitorNative()) {
+    const native = await getNativeNotificationStatus();
+    return {
+      supported: native.supported,
+      permission: native.permission,
+      serverConfigured: true,
+      subscribed: native.permission === 'granted',
+      nativeAndroid: true,
+      exactAlarm: native.exactAlarm,
+    };
+  }
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return { supported: false, permission: 'unsupported', serverConfigured: false, subscribed: false };
   }
@@ -529,9 +547,17 @@ export async function getBackgroundPushStatus(): Promise<PushStatusResult> {
 
 export async function subscribeToBackgroundPush(): Promise<{
   ok: boolean;
-  mode: 'web-push' | 'service-worker' | 'denied' | 'unsupported';
+  mode: 'android-native' | 'web-push' | 'service-worker' | 'denied' | 'unsupported';
   message: string;
 }> {
+  if (isCapacitorNative()) {
+    const res = await requestNativeNotificationPermissions();
+    return {
+      ok: res.ok,
+      mode: res.ok ? 'android-native' : res.permission === 'denied' ? 'denied' : 'unsupported',
+      message: res.message,
+    };
+  }
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return { ok: false, mode: 'unsupported', message: 'Notifications are not supported in this browser.' };
   }
@@ -601,9 +627,17 @@ export async function subscribeToBackgroundPush(): Promise<{
 
 export async function sendTestBackgroundNotification(): Promise<{
   ok: boolean;
-  via: 'web-push' | 'service-worker' | 'none';
+  via: 'android-native' | 'web-push' | 'service-worker' | 'none';
   message: string;
 }> {
+  if (isCapacitorNative()) {
+    const res = await sendTestNativeAlarmNotification(2);
+    return {
+      ok: res.ok,
+      via: res.ok ? 'android-native' : 'none',
+      message: res.message,
+    };
+  }
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return { ok: false, via: 'none', message: 'Notifications are not supported in this browser.' };
   }

@@ -51,7 +51,8 @@ import {
   normalizeMemoryItem,
   type AddMemoryOptions,
 } from '../utils/memory.ts';
-import { apiUrl } from '../utils/appRelease.ts';
+import { apiUrl, isCapacitorNative } from '../utils/appRelease.ts';
+import { requestNativeExactAlarmPermission } from '../utils/nativeNotifications.ts';
 import {
   getBackgroundPushStatus,
   playAppSound,
@@ -1149,7 +1150,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   return (
                     <div
                       key={item.id}
-                      className="flex items-start justify-between gap-3.5 rounded-[20px] border px-4 py-4"
+                      className="flex items-center justify-between gap-3.5 rounded-[20px] border px-4 py-3.5"
                       style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
                     >
                       <div className="flex min-w-0 flex-1 items-start gap-3">
@@ -1198,26 +1199,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="space-y-2.5 rounded-[20px] border p-4"
                 style={{ backgroundColor: mobileCardBg, borderColor: mobileBorder }}
               >
-                <div className="text-[15px] font-medium">Background web push</div>
+                <div className="text-[15px] font-medium">
+                  {pushStatus?.nativeAndroid || isCapacitorNative()
+                    ? 'Android background alarms'
+                    : 'Background web push'}
+                </div>
                 <div className="text-[12.5px] leading-snug" style={{ color: 'var(--text-muted)' }}>
                   {pushFeedback
                     ? pushFeedback
-                    : pushStatus?.subscribed
-                      ? 'Subscribed for lock-screen and closed-tab Web Push reminders.'
-                      : notifPerm === 'granted'
-                        ? pushStatus?.serverConfigured
-                          ? 'Browser alerts allowed. Enable push subscription for closed tabs.'
-                          : 'Service worker alerts active for open tabs & backgrounded windows.'
+                    : pushStatus?.nativeAndroid
+                      ? notifPerm === 'granted'
+                        ? pushStatus.exactAlarm === 'denied'
+                          ? 'Notifications allowed. Enable "Alarms & reminders" for exact-time lock-screen alerts.'
+                          : 'Background task alarms active — works even when app is closed or screen is locked.'
                         : notifPerm === 'denied'
-                          ? 'Blocked in browser settings. In-app reminder banners still work.'
-                          : notifPerm === 'unsupported'
-                            ? 'This browser uses in-app reminder banners only.'
-                            : 'Allow background notifications with Done & +5m quick actions.'}
+                          ? 'Notification permission denied. Enable in Android App Info → Notifications.'
+                          : 'Allow notifications so scheduled task alarms ring in the background.'
+                      : pushStatus?.subscribed
+                        ? 'Subscribed for lock-screen and closed-tab Web Push reminders.'
+                        : notifPerm === 'granted'
+                          ? pushStatus?.serverConfigured
+                            ? 'Browser alerts allowed. Enable push subscription for closed tabs.'
+                            : 'Service worker alerts active for open tabs & backgrounded windows.'
+                          : notifPerm === 'denied'
+                            ? 'Blocked in browser settings. In-app reminder banners still work.'
+                            : notifPerm === 'unsupported'
+                              ? 'This browser uses in-app reminder banners only.'
+                              : 'Allow background notifications with Done & +5m quick actions.'}
                 </div>
                 <div className="flex flex-wrap gap-2 pt-1">
                   <button
                     type="button"
-                    disabled={pushBusy || notifPerm === 'unsupported'}
+                    disabled={pushBusy || (!pushStatus?.nativeAndroid && notifPerm === 'unsupported')}
                     onClick={async () => {
                       setPushBusy(true);
                       setPushFeedback(null);
@@ -1244,19 +1257,50 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   >
                     {pushBusy
                       ? 'Working…'
-                      : pushStatus?.subscribed
-                        ? 'Test push'
-                        : notifPerm === 'granted'
-                          ? pushStatus?.serverConfigured
-                            ? 'Enable push'
-                            : 'Alerts active'
+                      : pushStatus?.nativeAndroid
+                        ? notifPerm === 'granted'
+                          ? 'Test alarm (2s)'
                           : notifPerm === 'denied'
-                            ? 'Blocked'
-                            : notifPerm === 'unsupported'
-                              ? 'In-app only'
-                              : 'Enable push'}
+                            ? 'Enable in Android'
+                            : 'Enable alarms'
+                        : pushStatus?.subscribed
+                          ? 'Test push'
+                          : notifPerm === 'granted'
+                            ? pushStatus?.serverConfigured
+                              ? 'Enable push'
+                              : 'Alerts active'
+                            : notifPerm === 'denied'
+                              ? 'Blocked'
+                              : notifPerm === 'unsupported'
+                                ? 'In-app only'
+                                : 'Enable push'}
                   </button>
-                  {notifPerm === 'granted' && !pushStatus?.subscribed && (
+                  {pushStatus?.nativeAndroid && pushStatus.exactAlarm === 'denied' && (
+                    <button
+                      type="button"
+                      disabled={pushBusy}
+                      onClick={async () => {
+                        setPushBusy(true);
+                        try {
+                          await requestNativeExactAlarmPermission();
+                          const next = await getBackgroundPushStatus();
+                          setPushStatus(next);
+                          setNotifPerm(next.permission);
+                        } finally {
+                          setPushBusy(false);
+                        }
+                      }}
+                      className="jv-focus h-9 rounded-full border px-4 text-[13px] font-semibold disabled:opacity-60"
+                      style={{
+                        borderColor: mobileBorder,
+                        backgroundColor: 'transparent',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      Allow exact alarms
+                    </button>
+                  )}
+                  {notifPerm === 'granted' && !pushStatus?.subscribed && !pushStatus?.nativeAndroid && (
                     <button
                       type="button"
                       disabled={pushBusy}
@@ -3049,27 +3093,39 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </FieldRow>
 
                     <FieldRow
-                      label="Background push alerts"
+                      label={
+                        pushStatus?.nativeAndroid || isCapacitorNative()
+                          ? 'Android background alarms'
+                          : 'Background push alerts'
+                      }
                       desc={
                         pushFeedback
                           ? pushFeedback
-                          : pushStatus?.subscribed
-                            ? 'Subscribed for lock-screen and closed-tab Web Push reminders.'
-                            : notifPerm === 'granted'
-                              ? pushStatus?.serverConfigured
-                                ? 'Browser alerts allowed. Enable push subscription for closed tabs.'
-                                : 'Service worker alerts active for open tabs & backgrounded windows.'
+                          : pushStatus?.nativeAndroid
+                            ? notifPerm === 'granted'
+                              ? pushStatus.exactAlarm === 'denied'
+                                ? 'Notifications allowed. Enable "Alarms & reminders" for exact-time lock-screen alerts.'
+                                : 'Background task alarms active — works even when app is closed or screen is locked.'
                               : notifPerm === 'denied'
-                                ? 'Blocked in browser settings. In-app reminder banners still work.'
-                                : notifPerm === 'unsupported'
-                                  ? 'This browser uses in-app reminder banners only.'
-                                  : 'Allow background notifications with Done & +5m quick actions.'
+                                ? 'Notification permission denied. Enable in Android App Info → Notifications.'
+                                : 'Allow notifications so scheduled task alarms ring in the background.'
+                            : pushStatus?.subscribed
+                              ? 'Subscribed for lock-screen and closed-tab Web Push reminders.'
+                              : notifPerm === 'granted'
+                                ? pushStatus?.serverConfigured
+                                  ? 'Browser alerts allowed. Enable push subscription for closed tabs.'
+                                  : 'Service worker alerts active for open tabs & backgrounded windows.'
+                                : notifPerm === 'denied'
+                                  ? 'Blocked in browser settings. In-app reminder banners still work.'
+                                  : notifPerm === 'unsupported'
+                                    ? 'This browser uses in-app reminder banners only.'
+                                    : 'Allow background notifications with Done & +5m quick actions.'
                       }
                     >
                       <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
-                          disabled={pushBusy || notifPerm === 'unsupported'}
+                          disabled={pushBusy || (!pushStatus?.nativeAndroid && notifPerm === 'unsupported')}
                           onClick={async () => {
                             setPushBusy(true);
                             setPushFeedback(null);
@@ -3100,19 +3156,50 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         >
                           {pushBusy
                             ? 'Working...'
-                            : pushStatus?.subscribed
-                              ? 'Test push'
-                              : notifPerm === 'granted'
-                                ? pushStatus?.serverConfigured
-                                  ? 'Enable push'
-                                  : 'Alerts active'
+                            : pushStatus?.nativeAndroid
+                              ? notifPerm === 'granted'
+                                ? 'Test alarm (2s)'
                                 : notifPerm === 'denied'
-                                  ? 'Blocked'
-                                  : notifPerm === 'unsupported'
-                                    ? 'In-app only'
-                                    : 'Enable push'}
+                                  ? 'Enable in Android'
+                                  : 'Enable alarms'
+                              : pushStatus?.subscribed
+                                ? 'Test push'
+                                : notifPerm === 'granted'
+                                  ? pushStatus?.serverConfigured
+                                    ? 'Enable push'
+                                    : 'Alerts active'
+                                  : notifPerm === 'denied'
+                                    ? 'Blocked'
+                                    : notifPerm === 'unsupported'
+                                      ? 'In-app only'
+                                      : 'Enable push'}
                         </button>
-                        {notifPerm === 'granted' && !pushStatus?.subscribed && (
+                        {pushStatus?.nativeAndroid && pushStatus.exactAlarm === 'denied' && (
+                          <button
+                            type="button"
+                            disabled={pushBusy}
+                            onClick={async () => {
+                              setPushBusy(true);
+                              try {
+                                await requestNativeExactAlarmPermission();
+                                const next = await getBackgroundPushStatus();
+                                setPushStatus(next);
+                                setNotifPerm(next.permission);
+                              } finally {
+                                setPushBusy(false);
+                              }
+                            }}
+                            className="jv-focus h-9 rounded-lg border px-3 text-[12.5px] font-semibold disabled:opacity-60"
+                            style={{
+                              borderColor: 'var(--border-card)',
+                              backgroundColor: 'var(--bg-editor)',
+                              color: 'var(--text-primary)',
+                            }}
+                          >
+                            Allow exact alarms
+                          </button>
+                        )}
+                        {notifPerm === 'granted' && !pushStatus?.subscribed && !pushStatus?.nativeAndroid && (
                           <button
                             type="button"
                             disabled={pushBusy}

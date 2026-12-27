@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Download } from 'lucide-react';
+import { isCapacitorNative } from '../utils/appRelease.ts';
 import { usePWAInstall } from '../utils/usePWAInstall.ts';
 import { Tooltip } from './Tooltip.tsx';
 import { AppDownloadModal } from './AppDownloadModal.tsx';
@@ -8,7 +9,7 @@ export const PWAInstallButton: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [modalOpen, setModalOpen] = useState(false);
 
-  if (isInstalled) {
+  if (isInstalled || isCapacitorNative()) {
     return null;
   }
 

@@ -20,6 +20,7 @@ import { MiniOrbDot } from './JarvisLogo.tsx';
 import { HologramCanvas } from './HologramCanvas.tsx';
 import { playAppSound } from '../utils/sounds.ts';
 import { apiUrl } from '../utils/appRelease.ts';
+import type { DrawerDragTargets } from '../utils/navigation.ts';
 
 interface LiveVoiceViewProps {
   activeAssistant: AssistantId;
@@ -32,6 +33,7 @@ interface LiveVoiceViewProps {
   onInputActiveChange?: (active: boolean) => void;
   onSwitchAssistant: (id: AssistantId) => void;
   onAppendSharedMessage: (role: 'user' | 'assistant', text: string, via: 'voice' | 'typed') => void;
+  drawerDragTargetsRef?: React.MutableRefObject<DrawerDragTargets>;
 }
 
 type ConnState = 'idle' | 'connecting' | 'live' | 'error';
@@ -94,6 +96,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
   onInputActiveChange,
   onSwitchAssistant: _onSwitchAssistant,
   onAppendSharedMessage,
+  drawerDragTargetsRef,
 }) => {
   const [conn, setConn] = useState<ConnState>('idle');
   const [mode, setMode] = useState<OrbMode>('listening');
@@ -122,6 +125,17 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
   ]);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const liveTouchRef = useRef<{ x: number; y: number; active: boolean; lastDx: number } | null>(null);
+  const liveAsideRef = useRef<HTMLElement | null>(null);
+  const liveBackdropRef = useRef<HTMLDivElement | null>(null);
+  const setLiveAsideNode = (el: HTMLElement | null) => {
+    liveAsideRef.current = el;
+    if (drawerDragTargetsRef) drawerDragTargetsRef.current.aside = el;
+  };
+  const setLiveBackdropNode = (el: HTMLDivElement | null) => {
+    liveBackdropRef.current = el;
+    if (drawerDragTargetsRef) drawerDragTargetsRef.current.backdrop = el;
+  };
   const wsModeRef = useRef<'direct' | 'proxy'>('direct');
   const wsReadyForAudioRef = useRef(false);
   const inputCtxRef = useRef<AudioContext | null>(null);
@@ -1119,17 +1133,106 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
         </div>
       </main>
 
-      {/* Slide-out Live Conversation Drawer */}
-      {chatOpen && (
-        <aside
-          aria-label="Conversation"
-          className="fixed inset-y-0 right-0 z-40 flex w-full max-w-[380px] shrink-0 flex-col overflow-hidden rounded-l-[28px] border-y border-l pt-[env(safe-area-inset-top)] sm:static sm:z-auto sm:my-2 sm:mr-2 sm:rounded-[22px] sm:border sm:pt-0"
-          style={{
-            backgroundColor: isDark ? (isHania ? '#0B0609' : '#090705') : 'var(--bg-card-solid)',
-            borderColor: isDark ? '#261A10' : 'var(--border-card)',
-            boxShadow: isDark ? '0 12px 36px rgba(0,0,0,0.6)' : 'var(--shadow-panel)',
-          }}
-        >
+      {/* Mobile Backdrop for Live Conversation Drawer */}
+      <div
+        ref={setLiveBackdropNode}
+        data-open={chatOpen}
+        onClick={() => setChatOpen(false)}
+        aria-hidden="true"
+        className={`jv-slide-backdrop fixed inset-0 z-30 bg-black/45 backdrop-blur-[2px] sm:hidden ${
+          chatOpen ? 'visible opacity-100 pointer-events-auto' : 'invisible opacity-0 pointer-events-none'
+        }`}
+      />
+
+      {/* Slide-out Live Conversation Drawer (smooth mobile slide-over + desktop width transition) */}
+      <aside
+        ref={setLiveAsideNode}
+        data-open={chatOpen}
+        aria-label="Conversation"
+        aria-hidden={!chatOpen}
+        inert={!chatOpen ? true : undefined}
+        onTouchStart={(e) => {
+          if (typeof window !== 'undefined' && window.innerWidth >= 640) return;
+          const t = e.touches[0];
+          if (t) liveTouchRef.current = { x: t.clientX, y: t.clientY, active: false, lastDx: 0 };
+        }}
+        onTouchMove={(e) => {
+          const st = liveTouchRef.current;
+          if (!st || !chatOpen) return;
+          const t = e.touches[0];
+          if (!t) return;
+          const dx = t.clientX - st.x;
+          const dy = t.clientY - st.y;
+          if (!st.active) {
+            if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+            if (Math.abs(dx) > Math.abs(dy) * 1.15 && dx > 0) {
+              st.active = true;
+              if (liveAsideRef.current) {
+                liveAsideRef.current.style.transition = 'none';
+                liveAsideRef.current.style.visibility = 'visible';
+              }
+              if (liveBackdropRef.current) {
+                liveBackdropRef.current.style.transition = 'none';
+                liveBackdropRef.current.style.visibility = 'visible';
+              }
+            } else {
+              liveTouchRef.current = null;
+              return;
+            }
+          }
+          const clamped = Math.max(0, dx);
+          st.lastDx = clamped;
+          if (liveAsideRef.current) {
+            liveAsideRef.current.style.transform = `translate3d(${clamped}px, 0, 0)`;
+          }
+          if (liveBackdropRef.current) {
+            const w = liveAsideRef.current?.offsetWidth || 340;
+            liveBackdropRef.current.style.opacity = String(Math.max(0, 1 - clamped / w));
+          }
+        }}
+        onTouchEnd={() => {
+          const st = liveTouchRef.current;
+          liveTouchRef.current = null;
+          if (!st || !st.active) return;
+          if (liveAsideRef.current) {
+            liveAsideRef.current.style.transition = '';
+            liveAsideRef.current.style.transform = '';
+            liveAsideRef.current.style.visibility = '';
+          }
+          if (liveBackdropRef.current) {
+            liveBackdropRef.current.style.transition = '';
+            liveBackdropRef.current.style.opacity = '';
+            liveBackdropRef.current.style.visibility = '';
+          }
+          if (st.lastDx > 52) {
+            setChatOpen(false);
+          }
+        }}
+        onTouchCancel={() => {
+          liveTouchRef.current = null;
+          if (liveAsideRef.current) {
+            liveAsideRef.current.style.transition = '';
+            liveAsideRef.current.style.transform = '';
+            liveAsideRef.current.style.visibility = '';
+          }
+          if (liveBackdropRef.current) {
+            liveBackdropRef.current.style.transition = '';
+            liveBackdropRef.current.style.opacity = '';
+            liveBackdropRef.current.style.visibility = '';
+          }
+        }}
+        className={`jv-slide-drawer fixed inset-y-0 right-0 z-40 flex w-[88vw] max-w-[380px] shrink-0 touch-pan-y flex-col overflow-hidden rounded-l-[28px] border-y border-l pt-[env(safe-area-inset-top)] will-change-transform sm:static sm:z-auto sm:my-2 sm:translate-x-0 sm:rounded-[22px] sm:pt-0 sm:transition-[width,margin,opacity] sm:duration-[260ms] sm:ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          chatOpen
+            ? 'visible translate-x-0 pointer-events-auto sm:mr-2 sm:w-[340px] sm:border sm:opacity-100 md:w-[380px]'
+            : 'invisible translate-x-full pointer-events-none border-transparent sm:mr-0 sm:w-0 sm:border-0 sm:opacity-0'
+        }`}
+        style={{
+          backgroundColor: isDark ? (isHania ? '#0B0609' : '#090705') : 'var(--bg-card-solid)',
+          borderColor: isDark ? '#261A10' : 'var(--border-card)',
+          boxShadow: isDark ? '0 12px 36px rgba(0,0,0,0.6)' : 'var(--shadow-panel)',
+        }}
+      >
+        <div className="flex h-full min-h-0 w-full flex-col sm:w-[340px] md:w-[380px]">
           <div
             className="flex h-[52px] shrink-0 items-center justify-between border-b px-4"
             style={{ borderColor: isDark ? '#261A10' : 'var(--border-soft)' }}
@@ -1151,13 +1254,14 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
             </div>
             <button
               type="button"
+              tabIndex={chatOpen ? 0 : -1}
               onClick={() => setChatOpen(false)}
               aria-label="Close conversation panel"
-              className={`jv-focus flex h-8 w-8 items-center justify-center rounded-lg border-0 bg-transparent ${
+              className={`jv-focus flex h-11 w-11 items-center justify-center rounded-full border-0 bg-transparent sm:h-8 sm:w-8 ${
                 isDark ? 'text-[#FFF3DC] hover:bg-white/10' : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)]'
               }`}
             >
-              <X size={15} />
+              <X size={16} />
             </button>
           </div>
 
@@ -1254,6 +1358,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
               }`}
             >
               <input
+                tabIndex={chatOpen ? 0 : -1}
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 onFocus={() => setTranscriptFocused(true)}
@@ -1265,6 +1370,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
               />
               <button
                 type="submit"
+                tabIndex={chatOpen ? 0 : -1}
                 disabled={!draft.trim()}
                 aria-label="Send message"
                 className="jv-focus flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-0 text-[#120A03]"
@@ -1274,8 +1380,8 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
               </button>
             </form>
           </div>
-        </aside>
-      )}
+        </div>
+      </aside>
     </div>
   );
 };

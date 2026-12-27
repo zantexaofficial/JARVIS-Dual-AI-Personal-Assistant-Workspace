@@ -42,7 +42,7 @@ jobs:
             npm install --legacy-peer-deps --no-audit --no-fund
           fi
 
-      - name: Install Capacitor 8 Android packages (including Native Google Sign-In)
+      - name: Install Capacitor 8 Android packages (including Native Google Sign-In & Local Notifications)
         run: |
           npm install --legacy-peer-deps --no-audit --no-fund \
             @capacitor/core@8 \
@@ -50,6 +50,7 @@ jobs:
             @capacitor/android@8 \
             @capacitor/status-bar@8 \
             @capacitor/keyboard@8 \
+            @capacitor/local-notifications@8 \
             @capawesome/capacitor-google-sign-in@0.1.4
 
       - name: Build production web bundle
@@ -65,12 +66,35 @@ jobs:
           fi
           npx cap sync android
           grep -q "capawesome-capacitor-google-sign-in" android/capacitor.settings.gradle
+          grep -q "capacitor-local-notifications" android/capacitor.settings.gradle
 
-      - name: Enable microphone & internet permissions in AndroidManifest.xml
+      - name: Sync Android app versionCode & versionName from app-version.json
+        run: |
+          GRADLE="android/app/build.gradle"
+          if [ -f "$GRADLE" ] && [ -f "public/app-version.json" ]; then
+            VER_NAME=$(node -e "console.log(require('./public/app-version.json').version || '1.0.1')")
+            VER_CODE=$(node -e "console.log(require('./public/app-version.json').versionCode || 2)")
+            perl -i -pe "s/versionCode\s+\d+/versionCode $VER_CODE/" "$GRADLE"
+            perl -i -pe "s/versionName\s+\"[^\"]+\"/versionName \"$VER_NAME\"/" "$GRADLE"
+            grep -E "versionCode|versionName" "$GRADLE"
+          fi
+
+      - name: Enable microphone, alarm, boot & notification permissions in AndroidManifest.xml
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
-          if [ -f "$MANIFEST" ] && ! grep -q "RECORD_AUDIO" "$MANIFEST"; then
-            perl -0777 -i -pe 's|(<uses-permission\s+android:name="android\.permission\.INTERNET"\s*/>)|$1\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />|' "$MANIFEST"
+          if [ -f "$MANIFEST" ]; then
+            for PERM in \
+              "android.permission.RECORD_AUDIO" \
+              "android.permission.MODIFY_AUDIO_SETTINGS" \
+              "android.permission.POST_NOTIFICATIONS" \
+              "android.permission.SCHEDULE_EXACT_ALARM" \
+              "android.permission.RECEIVE_BOOT_COMPLETED" \
+              "android.permission.WAKE_LOCK" \
+              "android.permission.VIBRATE"; do
+              if ! grep -q "$PERM" "$MANIFEST"; then
+                perl -0777 -i -pe "s|(<uses-permission\s+android:name=\"android\.permission\.INTERNET\"\s*/>)|\$1\n    <uses-permission android:name=\"$PERM\" />|" "$MANIFEST"
+              fi
+            done
           fi
 
       - name: Accept Android SDK licenses

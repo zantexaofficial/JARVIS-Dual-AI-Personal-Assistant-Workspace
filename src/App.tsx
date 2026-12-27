@@ -125,7 +125,14 @@ import {
   resolveHorizontalSwipeAction,
   shouldHideMobileFooter,
   sortConversationsByUpdatedAt,
+  type DrawerDragTargets,
 } from './utils/navigation.ts';
+import {
+  ensureNativeNotificationSetup,
+  subscribeNativeNotificationActions,
+  syncNativeTaskAlarms,
+} from './utils/nativeNotifications.ts';
+import { isCapacitorNative } from './utils/appRelease.ts';
 import {
   generateSmartChatTitle,
   removeFailedAssistantTurn,
@@ -325,7 +332,16 @@ export default function App() {
   const abortRef = useRef<AbortController | null>(null);
   const storeRef = useRef(store);
   storeRef.current = store;
-  const swipeStartRef = useRef<{ x: number; y: number; ignore: boolean } | null>(null);
+  const swipeStartRef = useRef<{
+    x: number;
+    y: number;
+    ignore: boolean;
+    dragMode: 'open-left' | 'open-right' | null;
+    lastDx: number;
+  } | null>(null);
+  const leftDrawerTargetsRef = useRef<DrawerDragTargets>({ aside: null, backdrop: null });
+  const rightDrawerTargetsRef = useRef<DrawerDragTargets>({ aside: null, backdrop: null });
+  const liveDrawerTargetsRef = useRef<DrawerDragTargets>({ aside: null, backdrop: null });
   const lastFailedRequestRef = useRef<FailedRequestSnapshot | null>(null);
   const [activeReminder, setActiveReminder] = useState<{
     convId: string;
@@ -607,6 +623,39 @@ export default function App() {
     lastSyncedRemindersSigRef.current = sig;
     void syncPendingRemindersToPushServer(pending);
   }, [store.conversations]);
+
+  // Native Android APK background task alarms & notification Done/+5m actions
+  useEffect(() => {
+    if (!isCapacitorNative()) return;
+    void ensureNativeNotificationSetup(false);
+    return subscribeNativeNotificationActions(({ action, convId, taskId }) => {
+      if (action === 'complete') {
+        applyTaskCompleteOrAdvance(convId, taskId);
+      } else if (action === 'snooze') {
+        applyTaskSnooze5m(convId, taskId);
+      }
+    });
+  }, [applyTaskCompleteOrAdvance, applyTaskSnooze5m]);
+
+  useEffect(() => {
+    if (!isCapacitorNative() || !authReady || workspaceLoading || !firebaseUser || !isEmailVerified) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void syncNativeTaskAlarms(
+        store.conversations,
+        store.settings.general.notifications !== false,
+      );
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    store.conversations,
+    store.settings.general.notifications,
+    authReady,
+    workspaceLoading,
+    firebaseUser,
+    isEmailVerified,
+  ]);
 
   // Handle ?reminderAction=... query params when the app opens from a background notification button
   useEffect(() => {
@@ -2610,6 +2659,22 @@ export default function App() {
     );
   };
 
+  const resetEdgeDragStyles = () => {
+    for (const ref of [leftDrawerTargetsRef, rightDrawerTargetsRef, liveDrawerTargetsRef]) {
+      const { aside, backdrop } = ref.current;
+      if (aside && aside.style.transition === 'none') {
+        aside.style.transition = '';
+        aside.style.transform = '';
+        aside.style.visibility = '';
+      }
+      if (backdrop && backdrop.style.transition === 'none') {
+        backdrop.style.transition = '';
+        backdrop.style.opacity = '';
+        backdrop.style.visibility = '';
+      }
+    }
+  };
+
   const handleRootTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     if (e.touches.length !== 1 || settingsOpen || quickSearchOpen || inlineSearchOpen) {
       swipeStartRef.current = null;
@@ -2620,13 +2685,101 @@ export default function App() {
       target?.closest('input, textarea, select, pre, code, [data-testid="hologram-canvas"]'),
     );
     const t = e.touches[0];
-    swipeStartRef.current = { x: t.clientX, y: t.clientY, ignore: isInteractiveChild };
+    swipeStartRef.current = {
+      x: t.clientX,
+      y: t.clientY,
+      ignore: isInteractiveChild,
+      dragMode: null,
+      lastDx: 0,
+    };
+  };
+
+  const handleRootTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const start = swipeStartRef.current;
+    if (!start || start.ignore || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    const vw = window.innerWidth;
+    const hasRightPanel = showRightToggle || screen === 'live-voice';
+    const currentRightOpen = screen === 'live-voice' ? liveTranscriptOpen : rightOpen;
+
+    if (!start.dragMode) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (Math.abs(dx) <= Math.abs(dy) * 1.15) {
+        swipeStartRef.current = null;
+        return;
+      }
+      if (!leftOpen && !currentRightOpen) {
+        if (dx > 0 && start.x <= Math.min(84, vw * 0.24) && vw < 1024) {
+          start.dragMode = 'open-left';
+        } else if (
+          hasRightPanel &&
+          dx < 0 &&
+          start.x >= vw - Math.min(84, vw * 0.24) &&
+          (screen === 'live-voice' ? vw < 640 : vw < 1024)
+        ) {
+          start.dragMode = 'open-right';
+        } else {
+          return;
+        }
+      } else {
+        return;
+      }
+    }
+
+    if (start.dragMode === 'open-left') {
+      const { aside, backdrop } = leftDrawerTargetsRef.current;
+      const width = aside?.offsetWidth || Math.min(336, vw * 0.86);
+      const clampedDx = Math.max(0, Math.min(width, dx));
+      start.lastDx = clampedDx;
+      if (aside) {
+        aside.style.transition = 'none';
+        aside.style.visibility = 'visible';
+        aside.style.transform = `translate3d(${-width + clampedDx}px, 0, 0)`;
+      }
+      if (backdrop) {
+        backdrop.style.transition = 'none';
+        backdrop.style.visibility = 'visible';
+        backdrop.style.opacity = String(clampedDx / width);
+      }
+    } else if (start.dragMode === 'open-right') {
+      const { aside, backdrop } =
+        screen === 'live-voice' ? liveDrawerTargetsRef.current : rightDrawerTargetsRef.current;
+      const width = aside?.offsetWidth || Math.min(344, vw * 0.88);
+      const clampedDx = Math.min(0, Math.max(-width, dx));
+      start.lastDx = clampedDx;
+      if (aside) {
+        aside.style.transition = 'none';
+        aside.style.visibility = 'visible';
+        aside.style.transform = `translate3d(${width + clampedDx}px, 0, 0)`;
+      }
+      if (backdrop) {
+        backdrop.style.transition = 'none';
+        backdrop.style.visibility = 'visible';
+        backdrop.style.opacity = String(Math.abs(clampedDx) / width);
+      }
+    }
   };
 
   const handleRootTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
     const start = swipeStartRef.current;
     swipeStartRef.current = null;
+    resetEdgeDragStyles();
     if (!start || start.ignore || e.changedTouches.length !== 1) return;
+
+    if (start.dragMode === 'open-left') {
+      if (start.lastDx > 52) setLeftOpen(true);
+      return;
+    }
+    if (start.dragMode === 'open-right') {
+      if (start.lastDx < -52) {
+        if (screen === 'live-voice') setLiveTranscriptOpen(true);
+        else setRightOpen(true);
+      }
+      return;
+    }
+
     const t = e.changedTouches[0];
     const hasRightPanel = showRightToggle || screen === 'live-voice';
     const currentRightOpen = screen === 'live-voice' ? liveTranscriptOpen : rightOpen;
@@ -2648,6 +2801,11 @@ export default function App() {
       if (screen === 'live-voice') setLiveTranscriptOpen(false);
       else setRightOpen(false);
     }
+  };
+
+  const handleRootTouchCancel = () => {
+    swipeStartRef.current = null;
+    resetEdgeDragStyles();
   };
 
   const handleSignOut = async () => {
@@ -2754,7 +2912,9 @@ export default function App() {
   return (
     <div
       onTouchStart={handleRootTouchStart}
+      onTouchMove={handleRootTouchMove}
       onTouchEnd={handleRootTouchEnd}
+      onTouchCancel={handleRootTouchCancel}
       className={`flex h-[100dvh] max-h-[100dvh] w-full overflow-hidden overscroll-none pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] ${
         effectiveAssistant === 'hania' ? 'assistant-hania' : ''
       }`}
@@ -2892,6 +3052,7 @@ export default function App() {
           }
         }}
         onExportConversation={handleExportConversation}
+        dragTargetsRef={leftDrawerTargetsRef}
       />
 
       {/* Right Workspace Column (Outer Canvas Backdrop + Claude-Style Top Bar + Seamless Rounded Sheet) */}
@@ -3502,6 +3663,7 @@ export default function App() {
               onOpenRightPanel={() => setRightOpen(true)}
               onInputActiveChange={setComposerInputActive}
               onNewConversation={() => handleNewConversation(true)}
+              rightDragTargetsRef={rightDrawerTargetsRef}
             />
           )}
 
@@ -3596,6 +3758,7 @@ export default function App() {
               onChatOpenChange={setLiveTranscriptOpen}
               onInputActiveChange={setComposerInputActive}
               onSwitchAssistant={switchAssistant}
+              drawerDragTargetsRef={liveDrawerTargetsRef}
               onAppendSharedMessage={(role, text, via) => {
                 const now = new Date().toISOString();
                 const voiceSkills = deriveTurnSkills({

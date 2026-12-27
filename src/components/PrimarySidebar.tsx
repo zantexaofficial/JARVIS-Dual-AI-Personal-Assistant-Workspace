@@ -40,6 +40,7 @@ import {
   MOBILE_FOOTER_ITEMS,
   PRIMARY_NAV_ITEMS,
   shouldCancelLongPress,
+  type DrawerDragTargets,
 } from '../utils/navigation.ts';
 import { ConfirmModal } from './ConfirmModal.tsx';
 import { FloatingMenu, type FloatingMenuItem } from './FloatingMenu.tsx';
@@ -112,6 +113,7 @@ export interface PrimarySidebarProps {
   onClearConversation: (id: string) => void;
   onDeleteConversation: (id: string) => void;
   onExportConversation: (id: string) => void;
+  dragTargetsRef?: React.MutableRefObject<DrawerDragTargets>;
 }
 
 export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
@@ -143,6 +145,7 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
   onClearConversation,
   onDeleteConversation,
   onExportConversation,
+  dragTargetsRef,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [pinnedExpanded, setPinnedExpanded] = useState(true);
@@ -162,8 +165,16 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const drawerTouchRef = useRef<{ x: number; y: number; active: boolean; lastDx: number } | null>(null);
-  const drawerAsideRef = useRef<HTMLElement>(null);
-  const drawerBackdropRef = useRef<HTMLDivElement>(null);
+  const drawerAsideRef = useRef<HTMLElement | null>(null);
+  const drawerBackdropRef = useRef<HTMLDivElement | null>(null);
+  const setAsideNode = (el: HTMLElement | null) => {
+    drawerAsideRef.current = el;
+    if (dragTargetsRef) dragTargetsRef.current.aside = el;
+  };
+  const setBackdropNode = (el: HTMLDivElement | null) => {
+    drawerBackdropRef.current = el;
+    if (dragTargetsRef) dragTargetsRef.current.backdrop = el;
+  };
   const longPressTimerRef = useRef<number | null>(null);
   const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
   const twoFingerTapRef = useRef<{
@@ -609,28 +620,34 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
     <>
       {/* Animated Mobile Drawer Backdrop */}
       <div
-        ref={drawerBackdropRef}
-        className={`fixed inset-0 z-40 bg-black/30 backdrop-blur-[1px] transition-opacity duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none lg:hidden ${
-          open ? 'opacity-100' : 'pointer-events-none opacity-0'
+        ref={setBackdropNode}
+        data-open={open}
+        className={`jv-slide-backdrop fixed inset-0 z-40 bg-black/35 backdrop-blur-[1px] lg:hidden ${
+          open ? 'visible opacity-100 pointer-events-auto' : 'invisible opacity-0 pointer-events-none'
         }`}
         onClick={onCloseSidebar}
         aria-hidden="true"
       />
 
-      {/* Desktop Collapsed Mini Icon Rail (visible only on lg+ when sidebar is closed) */}
-      {!open && (
-        <nav
-          aria-label="Sidebar quick rail"
-          className="relative z-20 my-2.5 ml-2.5 hidden w-[58px] shrink-0 flex-col items-center justify-between rounded-[24px] border py-3 transition-all duration-200 lg:flex"
-          style={{
-            backgroundColor: sidebarBg,
-            borderColor: sidebarBorder,
-            color: textMain,
-            boxShadow: isDarkUi
-              ? '0 8px 26px rgba(0, 0, 0, 0.42)'
-              : '0 4px 20px rgba(42, 31, 23, 0.07)',
-          }}
-        >
+      {/* Desktop Collapsed Mini Icon Rail (smooth width/opacity swap with Expanded Sidebar on lg+) */}
+      <nav
+        aria-label="Sidebar quick rail"
+        aria-hidden={open}
+        inert={open ? true : undefined}
+        className={`relative z-20 my-2.5 hidden shrink-0 flex-col items-center justify-between overflow-hidden rounded-[24px] py-3 transition-[width,margin,opacity] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none lg:flex ${
+          open
+            ? 'pointer-events-none ml-0 w-0 border-0 opacity-0'
+            : 'pointer-events-auto ml-2.5 w-[58px] border opacity-100'
+        }`}
+        style={{
+          backgroundColor: sidebarBg,
+          borderColor: sidebarBorder,
+          color: textMain,
+          boxShadow: isDarkUi
+            ? '0 8px 26px rgba(0, 0, 0, 0.42)'
+            : '0 4px 20px rgba(42, 31, 23, 0.07)',
+        }}
+      >
           {/* Top actions */}
           <div className="flex flex-col items-center gap-1.5">
             <Tooltip content="Expand sidebar (Ctrl+B)" side="right">
@@ -750,13 +767,14 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
             </Tooltip>
           </div>
         </nav>
-      )}
 
       {/* Expanded Desktop Sidebar & Mobile Slide-Over Drawer */}
       <aside
-        ref={drawerAsideRef}
+        ref={setAsideNode}
+        data-open={open}
         aria-label="Primary sidebar"
         aria-hidden={!open}
+        inert={!open ? true : undefined}
         onTouchStart={(e) => {
           if (typeof window !== 'undefined' && window.innerWidth >= 1024) return;
           const t = e.touches[0];
@@ -774,8 +792,14 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
             if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
             if (Math.abs(dx) > Math.abs(dy) * 1.15 && dx < 0) {
               st.active = true;
-              if (drawerAsideRef.current) drawerAsideRef.current.style.transition = 'none';
-              if (drawerBackdropRef.current) drawerBackdropRef.current.style.transition = 'none';
+              if (drawerAsideRef.current) {
+                drawerAsideRef.current.style.transition = 'none';
+                drawerAsideRef.current.style.visibility = 'visible';
+              }
+              if (drawerBackdropRef.current) {
+                drawerBackdropRef.current.style.transition = 'none';
+                drawerBackdropRef.current.style.visibility = 'visible';
+              }
             } else {
               drawerTouchRef.current = null;
               return;
@@ -800,12 +824,14 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
           if (aside) {
             aside.style.transition = '';
             aside.style.transform = '';
+            aside.style.visibility = '';
           }
           if (backdrop) {
             backdrop.style.transition = '';
             backdrop.style.opacity = '';
+            backdrop.style.visibility = '';
           }
-          if (st.lastDx < -64) {
+          if (st.lastDx < -52) {
             onCloseSidebar();
           }
         }}
@@ -814,26 +840,26 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
           if (drawerAsideRef.current) {
             drawerAsideRef.current.style.transition = '';
             drawerAsideRef.current.style.transform = '';
+            drawerAsideRef.current.style.visibility = '';
           }
           if (drawerBackdropRef.current) {
             drawerBackdropRef.current.style.transition = '';
             drawerBackdropRef.current.style.opacity = '';
+            drawerBackdropRef.current.style.visibility = '';
           }
         }}
-        className={`fixed inset-y-0 left-0 z-50 flex w-[86vw] max-w-[336px] shrink-0 touch-pan-y flex-col overflow-hidden rounded-r-[28px] border-y border-r pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] transition-[transform,opacity] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none will-change-transform lg:static lg:z-auto lg:my-2.5 lg:w-[272px] lg:rounded-[24px] lg:pt-0 lg:pb-0 lg:pl-0 ${
+        className={`jv-slide-drawer jv-slide-drawer-lg fixed inset-y-0 left-0 z-50 flex w-[86vw] max-w-[336px] shrink-0 touch-pan-y flex-col overflow-hidden rounded-r-[28px] border-y border-r pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] will-change-transform lg:static lg:z-auto lg:my-2.5 lg:translate-x-0 lg:rounded-[24px] lg:pt-0 lg:pb-0 lg:pl-0 ${
           open
-            ? 'translate-x-0 opacity-100 lg:ml-2.5 lg:border'
-            : 'pointer-events-none -translate-x-full border-transparent opacity-0 lg:hidden'
+            ? 'visible translate-x-0 pointer-events-auto lg:ml-2.5 lg:w-[272px] lg:border lg:opacity-100'
+            : 'invisible -translate-x-full pointer-events-none border-transparent lg:ml-0 lg:w-0 lg:border-0 lg:opacity-0'
         }`}
         style={{
           backgroundColor: sidebarBg,
           borderColor: sidebarBorder,
           color: textMain,
-          boxShadow: open
-            ? isDarkUi
-              ? '0 8px 30px rgba(0, 0, 0, 0.45)'
-              : '0 4px 22px rgba(42, 31, 23, 0.08)'
-            : 'none',
+          boxShadow: isDarkUi
+            ? '0 10px 32px rgba(0, 0, 0, 0.48)'
+            : '0 6px 26px rgba(42, 31, 23, 0.12)',
         }}
       >
         <div className="flex h-full w-[86vw] max-w-[336px] shrink-0 flex-col lg:w-[272px]">

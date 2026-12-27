@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { isCapacitorNative } from './appRelease.ts';
 
 export type PwaDisplayMode =
   | 'fullscreen'
@@ -41,6 +42,14 @@ export function isInstalledPwaDisplayMode(mode: PwaDisplayMode): boolean {
   return mode !== 'browser';
 }
 
+export function isAppInstalledShell(
+  mode: PwaDisplayMode,
+  acceptedInstall: boolean,
+  capacitorNative: boolean,
+): boolean {
+  return acceptedInstall || capacitorNative || isInstalledPwaDisplayMode(mode);
+}
+
 export function resolvePwaThemeColor(options: {
   isAuthenticatedShell: boolean;
   isVoiceDark: boolean;
@@ -60,10 +69,12 @@ export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [displayMode, setDisplayMode] = useState<PwaDisplayMode>('browser');
   const [acceptedInstall, setAcceptedInstall] = useState(false);
+  const [isNativeApp, setIsNativeApp] = useState<boolean>(() => isCapacitorNative());
   const [isIOS, setIsIOS] = useState(false);
 
-  const isInstalled = acceptedInstall || isInstalledPwaDisplayMode(displayMode);
-  const isFullscreenPwa = displayMode === 'fullscreen' || displayMode === 'standalone';
+  const isInstalled = isAppInstalledShell(displayMode, acceptedInstall, isNativeApp);
+  const isFullscreenPwa =
+    isNativeApp || displayMode === 'fullscreen' || displayMode === 'standalone';
 
   useEffect(() => {
     const readMode = (): PwaDisplayMode =>
@@ -74,12 +85,14 @@ export function usePWAInstall() {
 
     const syncMode = () => {
       const next = readMode();
+      const native = isCapacitorNative();
       setDisplayMode(next);
-      const installed = isInstalledPwaDisplayMode(next);
+      setIsNativeApp(native);
+      const installed = native || isInstalledPwaDisplayMode(next);
       document.documentElement.classList.toggle('pwa-installed', installed);
       document.documentElement.classList.toggle(
         'pwa-fullscreen',
-        next === 'fullscreen' || next === 'standalone',
+        native || next === 'fullscreen' || next === 'standalone',
       );
     };
 

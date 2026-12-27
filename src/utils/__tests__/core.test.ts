@@ -74,6 +74,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   detectPwaDisplayMode,
+  isAppInstalledShell,
   isInstalledPwaDisplayMode,
   resolvePwaThemeColor,
 } from '../usePWAInstall.ts';
@@ -91,6 +92,12 @@ import {
   getNativeGoogleSignInPlugin,
   mapNativeGoogleError,
 } from '../nativeGoogleAuth.ts';
+import {
+  buildNativeAlarmScheduleSpecs,
+  getLocalNotificationsPlugin,
+  hashTaskNotificationId,
+  TEST_NOTIFICATION_ID,
+} from '../nativeNotifications.ts';
 import type { Conversation, Project } from '../../types.ts';
 
 test('assistant profiles share memory and keep distinct voices', () => {
@@ -2396,4 +2403,114 @@ test('nativeGoogleAuth detects Capacitor plugin, resolves Web Client ID, and map
     /SHA-1/,
   );
 });
+
+test('isAppInstalledShell hides install prompts inside Capacitor APK and installed PWA shells', () => {
+  assert.equal(isAppInstalledShell('browser', false, false), false);
+  assert.equal(isAppInstalledShell('standalone', false, false), true);
+  assert.equal(isAppInstalledShell('browser', true, false), true);
+  assert.equal(isAppInstalledShell('browser', false, true), true);
+});
+
+test('nativeNotifications builds deterministic alarm specs, hashes 32-bit IDs, and detects LocalNotifications plugin', () => {
+  const idA = hashTaskNotificationId('conv_1', 'task_1');
+  const idB = hashTaskNotificationId('conv_1', 'task_1');
+  const idC = hashTaskNotificationId('conv_1', 'task_2');
+  assert.equal(idA, idB);
+  assert.notEqual(idA, idC);
+  assert.ok(idA >= 1000 && idA <= 2147483000);
+  assert.notEqual(idA, TEST_NOTIFICATION_ID);
+
+  const nowMs = Date.parse('2026-12-27T10:00:00.000Z');
+  const sampleConversations: Conversation[] = [
+    {
+      id: 'c_active',
+      title: 'Work',
+      pinned: false,
+      archived: false,
+      createdAt: '2026-12-27T09:00:00.000Z',
+      updatedAt: '2026-12-27T09:00:00.000Z',
+      messages: [],
+      tasks: [
+        {
+          id: 't_future_late',
+          text: 'Prepare weekly report',
+          done: false,
+          source: 'manual',
+          createdAt: '2026-12-27T09:00:00.000Z',
+          dueAt: '2026-12-27T12:00:00.000Z',
+          repeat: 'weekly',
+        },
+        {
+          id: 't_snoozed',
+          text: 'Take medicine',
+          done: false,
+          source: 'manual',
+          createdAt: '2026-12-27T09:00:00.000Z',
+          dueAt: '2026-12-27T09:50:00.000Z',
+          snoozedUntil: '2026-12-27T10:05:00.000Z',
+          repeat: 'daily',
+        },
+        {
+          id: 't_done',
+          text: 'Completed item',
+          done: true,
+          source: 'manual',
+          createdAt: '2026-12-27T09:00:00.000Z',
+          dueAt: '2026-12-27T11:00:00.000Z',
+        },
+        {
+          id: 't_past',
+          text: 'Old expired item',
+          done: false,
+          source: 'manual',
+          createdAt: '2026-12-27T08:00:00.000Z',
+          dueAt: '2026-12-27T09:00:00.000Z',
+        },
+      ],
+    },
+    {
+      id: 'c_archived',
+      title: 'Archived',
+      pinned: false,
+      archived: true,
+      createdAt: '2026-12-27T09:00:00.000Z',
+      updatedAt: '2026-12-27T09:00:00.000Z',
+      messages: [],
+      tasks: [
+        {
+          id: 't_arch',
+          text: 'Should ignore archived chat',
+          done: false,
+          source: 'manual',
+          createdAt: '2026-12-27T09:00:00.000Z',
+          dueAt: '2026-12-27T11:00:00.000Z',
+        },
+      ],
+    },
+  ];
+
+  assert.deepEqual(buildNativeAlarmScheduleSpecs(sampleConversations, false, nowMs), []);
+
+  const specs = buildNativeAlarmScheduleSpecs(sampleConversations, true, nowMs);
+  assert.equal(specs.length, 2);
+  assert.equal(specs[0].taskId, 't_snoozed');
+  assert.equal(specs[0].title, 'Daily Reminder');
+  assert.equal(specs[0].atMs, Date.parse('2026-12-27T10:05:00.000Z'));
+  assert.equal(specs[1].taskId, 't_future_late');
+  assert.equal(specs[1].title, 'Weekly Reminder');
+
+  assert.equal(getLocalNotificationsPlugin(undefined), null);
+  const mockLocalNotif = {
+    schedule: async () => ({}),
+    cancel: async () => undefined,
+    getPending: async () => ({ notifications: [] }),
+    checkPermissions: async () => ({ display: 'granted' }),
+    requestPermissions: async () => ({ display: 'granted' }),
+  };
+  assert.equal(
+    getLocalNotificationsPlugin({ Capacitor: { Plugins: { LocalNotifications: mockLocalNotif } } }),
+    mockLocalNotif,
+  );
+});
+
 

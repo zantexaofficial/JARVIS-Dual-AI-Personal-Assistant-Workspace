@@ -130,6 +130,7 @@ import {
   type SkillDefinition,
   type SkillId,
 } from '../utils/skills.ts';
+import type { DrawerDragTargets } from '../utils/navigation.ts';
 import { WinterSnowOverlay, type WinterSnowHandle } from './WinterSnowOverlay.tsx';
 
 interface HomeViewProps {
@@ -181,6 +182,7 @@ interface HomeViewProps {
   onOpenRightPanel?: () => void;
   onInputActiveChange?: (active: boolean) => void;
   onNewConversation?: () => void;
+  rightDragTargetsRef?: React.MutableRefObject<DrawerDragTargets>;
 }
 
 type RightTab = 'ctx' | 'tasks' | 'sources' | 'skills' | 'files' | 'memory';
@@ -460,6 +462,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenRightPanel,
   onInputActiveChange,
   onNewConversation,
+  rightDragTargetsRef,
 }) => {
   const [draft, setDraft] = useState('');
   const [composerFocused, setComposerFocused] = useState(false);
@@ -559,8 +562,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const rightTouchRef = useRef<{ x: number; y: number; active: boolean; lastDx: number } | null>(null);
-  const rightDrawerRef = useRef<HTMLElement>(null);
-  const rightBackdropRef = useRef<HTMLDivElement>(null);
+  const rightDrawerRef = useRef<HTMLElement | null>(null);
+  const rightBackdropRef = useRef<HTMLDivElement | null>(null);
+  const setRightAsideNode = (el: HTMLElement | null) => {
+    rightDrawerRef.current = el;
+    if (rightDragTargetsRef) rightDragTargetsRef.current.aside = el;
+  };
+  const setRightBackdropNode = (el: HTMLDivElement | null) => {
+    rightBackdropRef.current = el;
+    if (rightDragTargetsRef) rightDragTargetsRef.current.backdrop = el;
+  };
   const stageMainRef = useRef<HTMLElement>(null);
   const snowHandleRef = useRef<WinterSnowHandle>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
@@ -2600,17 +2611,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
       {(() => {
         const drawerContent = (
           <aside
-            ref={rightDrawerRef}
+            ref={setRightAsideNode}
+            data-open={rightOpen}
             aria-label="Workspace panel"
             aria-hidden={!rightOpen}
+            inert={!rightOpen ? true : undefined}
             onTouchStart={(e) => {
-              if (isLgScreen) return;
+              if (isLgScreen || !rightOpen) return;
               const t = e.touches[0];
               if (t) rightTouchRef.current = { x: t.clientX, y: t.clientY, active: false, lastDx: 0 };
             }}
             onTouchMove={(e) => {
               const st = rightTouchRef.current;
-              if (!st || isLgScreen) return;
+              if (!st || isLgScreen || !rightOpen) return;
               const t = e.touches[0];
               if (!t) return;
               const dx = t.clientX - st.x;
@@ -2619,8 +2632,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
                 if (Math.abs(dx) > Math.abs(dy) * 1.15 && dx > 0) {
                   st.active = true;
-                  if (rightDrawerRef.current) rightDrawerRef.current.style.transition = 'none';
-                  if (rightBackdropRef.current) rightBackdropRef.current.style.transition = 'none';
+                  if (rightDrawerRef.current) {
+                    rightDrawerRef.current.style.transition = 'none';
+                    rightDrawerRef.current.style.visibility = 'visible';
+                  }
+                  if (rightBackdropRef.current) {
+                    rightBackdropRef.current.style.transition = 'none';
+                    rightBackdropRef.current.style.visibility = 'visible';
+                  }
                 } else {
                   rightTouchRef.current = null;
                   return;
@@ -2645,12 +2664,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
               if (drawer) {
                 drawer.style.transition = '';
                 drawer.style.transform = '';
+                drawer.style.visibility = '';
               }
               if (backdrop) {
                 backdrop.style.transition = '';
                 backdrop.style.opacity = '';
+                backdrop.style.visibility = '';
               }
-              if (st.lastDx > 64) {
+              if (st.lastDx > 52) {
                 onCloseRightPanel();
               }
             }}
@@ -2659,21 +2680,25 @@ export const HomeView: React.FC<HomeViewProps> = ({
               if (rightDrawerRef.current) {
                 rightDrawerRef.current.style.transition = '';
                 rightDrawerRef.current.style.transform = '';
+                rightDrawerRef.current.style.visibility = '';
               }
               if (rightBackdropRef.current) {
                 rightBackdropRef.current.style.transition = '';
                 rightBackdropRef.current.style.opacity = '';
+                rightBackdropRef.current.style.visibility = '';
               }
             }}
             className={
               isLgScreen
-                ? `hidden lg:flex shrink-0 touch-pan-y flex-col overflow-hidden border-l transition-[width,opacity] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none h-full ${
+                ? `hidden lg:flex shrink-0 touch-pan-y flex-col overflow-hidden border-l transition-[width,opacity] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none h-full ${
                     rightOpen
                       ? 'w-[324px] opacity-100 border-l'
                       : 'pointer-events-none w-0 border-0 opacity-0'
                   }`
-                : `relative z-10 flex h-[100dvh] w-[88vw] max-w-[344px] flex-col overflow-hidden rounded-l-[28px] border-l shadow-2xl transition-[transform,opacity] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none will-change-transform jv-drawer-slide-in ${
-                    rightOpen ? 'translate-x-0 opacity-100' : 'translate-x-full opacity-0 pointer-events-none'
+                : `jv-slide-drawer relative z-10 flex h-[100dvh] w-[88vw] max-w-[344px] touch-pan-y flex-col overflow-hidden rounded-l-[28px] border-l shadow-2xl will-change-transform ${
+                    rightOpen
+                      ? 'visible translate-x-0 pointer-events-auto'
+                      : 'invisible translate-x-full pointer-events-none'
                   }`
             }
             style={{
@@ -3907,21 +3932,29 @@ export const HomeView: React.FC<HomeViewProps> = ({
           return drawerContent;
         }
 
-        if (!rightOpen || typeof document === 'undefined') {
+        if (typeof document === 'undefined') {
           return null;
         }
 
         return createPortal(
           <div
-            role="dialog"
-            aria-modal="true"
+            role={rightOpen ? 'dialog' : undefined}
+            aria-modal={rightOpen ? true : undefined}
             aria-label="Workspace drawer"
-            className="fixed inset-0 z-[60] flex justify-end lg:hidden"
+            aria-hidden={!rightOpen}
+            className={`fixed inset-0 z-[60] flex justify-end lg:hidden ${
+              rightOpen ? 'pointer-events-auto' : 'pointer-events-none'
+            }`}
           >
             {/* Animated Backdrop covering full viewport including header & footer */}
             <div
-              ref={rightBackdropRef}
-              className="fixed inset-0 bg-black/45 backdrop-blur-[2px] transition-opacity duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none jv-backdrop-fade-in"
+              ref={setRightBackdropNode}
+              data-open={rightOpen}
+              className={`jv-slide-backdrop fixed inset-0 bg-black/45 backdrop-blur-[2px] ${
+                rightOpen
+                  ? 'visible opacity-100 pointer-events-auto'
+                  : 'invisible opacity-0 pointer-events-none'
+              }`}
               onClick={onCloseRightPanel}
               aria-hidden="true"
             />

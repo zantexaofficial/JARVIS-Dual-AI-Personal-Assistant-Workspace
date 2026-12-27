@@ -163,6 +163,11 @@ export function getActiveComposerToolCount(ai: {
   return count;
 }
 
+export interface DrawerDragTargets {
+  aside: HTMLElement | null;
+  backdrop: HTMLElement | null;
+}
+
 export type SwipeDrawerAction = 'open-left' | 'close-left' | 'open-right' | 'close-right' | null;
 
 export function resolveHorizontalSwipeAction(input: {
