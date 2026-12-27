@@ -1,4 +1,5 @@
 import type { TaskRepeat } from '../types.ts';
+import { apiUrl } from './appRelease.ts';
 
 export type AppSoundId =
   | 'task_created'
@@ -493,7 +494,7 @@ export async function getBackgroundPushStatus(): Promise<PushStatusResult> {
   const supported = 'serviceWorker' in navigator && 'PushManager' in window;
   let serverConfigured = false;
   try {
-    const resp = await fetch('/api/push/public-key');
+    const resp = await fetch(apiUrl('/api/push/public-key'));
     if (resp.ok) {
       const data = (await resp.json()) as { configured?: boolean };
       serverConfigured = data.configured === true;
@@ -548,7 +549,7 @@ export async function subscribeToBackgroundPush(): Promise<{
   }
 
   try {
-    const keyResp = await fetch('/api/push/public-key');
+    const keyResp = await fetch(apiUrl('/api/push/public-key'));
     if (!keyResp.ok) {
       return {
         ok: true,
@@ -619,7 +620,7 @@ export async function sendTestBackgroundNotification(): Promise<{
       const reg = await navigator.serviceWorker.ready;
       const sub = await reg.pushManager.getSubscription();
       if (sub) {
-        const resp = await fetch('/api/push/send', {
+        const resp = await fetch(apiUrl('/api/push/send'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -684,7 +685,7 @@ export async function syncPendingRemindersToPushServer(
     }
     if (!subJson) return false;
 
-    const resp = await fetch('/api/push/sync-reminders', {
+    const resp = await fetch(apiUrl('/api/push/sync-reminders'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

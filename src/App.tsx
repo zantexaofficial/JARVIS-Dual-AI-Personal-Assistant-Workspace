@@ -28,6 +28,8 @@ import {
 } from './services/firestoreService.ts';
 import { Tooltip } from './components/Tooltip.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
+import { AppUpdatePrompt } from './components/AppUpdatePrompt.tsx';
+import { apiUrl } from './utils/appRelease.ts';
 import { resolvePwaThemeColor } from './utils/usePWAInstall.ts';
 import {
   LiquidNotificationCenter,
@@ -432,7 +434,7 @@ export default function App() {
             storeRef.current.settings.ai.assistantAccess,
           );
           const voice = getVoiceForAssistant(activeId, storeRef.current.settings);
-          fetch('/api/tts', {
+          fetch(apiUrl('/api/tts'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1323,7 +1325,7 @@ export default function App() {
             .flatMap((c) => c.tasks.filter((t) => !t.done)),
         ].slice(0, 30);
 
-        const resp = await fetch('/api/workspace/analyze', {
+        const resp = await fetch(apiUrl('/api/workspace/analyze'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1710,7 +1712,7 @@ export default function App() {
         }
         if (!isCurrentRun() || controller.signal.aborted) return;
 
-        const resp = await fetch('/api/chat', {
+        const resp = await fetch(apiUrl('/api/chat'), {
           method: 'POST',
           headers: reqHeaders,
           signal: controller.signal,
@@ -1953,7 +1955,7 @@ export default function App() {
         // Optional automatic voice output on Home replies
         if (snapshot.settings.voice.voiceOutputEnabled && accumulated.trim()) {
           const voice = getVoiceForAssistant(assistantId, snapshot.settings);
-          fetch('/api/tts', {
+          fetch(apiUrl('/api/tts'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ text: accumulated, assistantId, voice }),
@@ -2683,12 +2685,15 @@ export default function App() {
 
   if (!firebaseUser || !firebaseUser.emailVerified) {
     return (
-      <AuthView
-        unverifiedUser={firebaseUser && !firebaseUser.emailVerified ? firebaseUser : null}
-        onVerificationComplete={async () => {
-          setSyncNonce((n) => n + 1);
-        }}
-      />
+      <>
+        <AuthView
+          unverifiedUser={firebaseUser && !firebaseUser.emailVerified ? firebaseUser : null}
+          onVerificationComplete={async () => {
+            setSyncNonce((n) => n + 1);
+          }}
+        />
+        <AppUpdatePrompt forceDark />
+      </>
     );
   }
 
@@ -3785,7 +3790,7 @@ export default function App() {
               snap.activeAssistant,
               snap.settings.ai.assistantAccess,
             );
-            const resp = await fetch('/api/workspace/memory-command', {
+            const resp = await fetch(apiUrl('/api/workspace/memory-command'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -4060,6 +4065,7 @@ export default function App() {
         }}
         onDismissToast={() => setLiquidToast(null)}
       />
+      <AppUpdatePrompt />
     </div>
   );
 }

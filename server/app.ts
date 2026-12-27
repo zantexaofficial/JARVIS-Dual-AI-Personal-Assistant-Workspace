@@ -1,4 +1,6 @@
 import 'dotenv/config';
+import fs from 'node:fs';
+import path from 'node:path';
 import express from 'express';
 import * as webPush from 'web-push';
 import { GoogleGenAI, Modality } from '@google/genai';
@@ -725,6 +727,52 @@ app.get('/api/health', (_req, res) => {
     runtime: process.env.VERCEL ? 'vercel' : 'node',
     cloudStorageConfigured: isImageKitConfigured(),
   });
+});
+
+// Public app release metadata for direct website APK downloads & in-app update prompts
+app.get('/api/app-version', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+
+  const fallback = {
+    version: '1.0.0',
+    versionCode: 1,
+    minSupportedVersion: '1.0.0',
+    releaseNotes: '',
+    apkUrl: '',
+  };
+
+  try {
+    const manifestPath = path.resolve(process.cwd(), 'public', 'app-version.json');
+    if (fs.existsSync(manifestPath)) {
+      const raw = fs.readFileSync(manifestPath, 'utf8');
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const version =
+        typeof parsed.version === 'string' && parsed.version.trim()
+          ? parsed.version.trim()
+          : fallback.version;
+      const versionCode = Number.isFinite(Number(parsed.versionCode))
+        ? Number(parsed.versionCode)
+        : fallback.versionCode;
+      res.json({
+        version,
+        versionCode,
+        minSupportedVersion:
+          typeof parsed.minSupportedVersion === 'string' && parsed.minSupportedVersion.trim()
+            ? parsed.minSupportedVersion.trim()
+            : version,
+        releaseNotes: typeof parsed.releaseNotes === 'string' ? parsed.releaseNotes.trim() : '',
+        apkUrl: typeof parsed.apkUrl === 'string' ? parsed.apkUrl.trim() : '',
+        publishedAt: typeof parsed.publishedAt === 'string' ? parsed.publishedAt : undefined,
+      });
+      return;
+    }
+  } catch (err) {
+    console.warn('[APP-VERSION] Failed to read public/app-version.json:', err);
+  }
+
+  res.json(fallback);
 });
 
 // Cloud file storage endpoints for images, documents, PDFs, and media assets

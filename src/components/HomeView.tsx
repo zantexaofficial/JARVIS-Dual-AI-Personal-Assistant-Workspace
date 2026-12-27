@@ -52,6 +52,7 @@ import type {
   TaskRepeat,
 } from '../types.ts';
 import { formatReminderLabel, formatRepeatBadge, toDatetimeLocalValue } from '../utils/sounds.ts';
+import { apiUrl } from '../utils/appRelease.ts';
 import {
   ASSISTANT_PROFILES,
   formatAssistantLabel,
@@ -1225,7 +1226,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
     setTtsNotice(null);
     try {
-      const resp = await fetch('/api/tts', {
+      const resp = await fetch(apiUrl('/api/tts'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

@@ -77,6 +77,13 @@ import {
   isInstalledPwaDisplayMode,
   resolvePwaThemeColor,
 } from '../usePWAInstall.ts';
+import {
+  apiUrl,
+  compareSemver,
+  isForceUpdateRequired,
+  isUpdateAvailable,
+  sanitizeDownloadUrl,
+} from '../appRelease.ts';
 import type { Conversation, Project } from '../../types.ts';
 
 test('assistant profiles share memory and keep distinct voices', () => {
@@ -2290,3 +2297,52 @@ test('scroll threshold (80px), deterministic sync signatures, conversation sort,
   assert.equal(fitted.length, 1);
   assert.ok(estimateJsonByteSize(fitted) <= 20_000);
 });
+
+test('appRelease semver comparison, update checks, URL sanitization, and apiUrl', () => {
+  assert.equal(compareSemver('1.0.0', '1.0.0'), 0);
+  assert.equal(compareSemver('v2.0.0', '2.0.0'), 0);
+  assert.equal(compareSemver('1.0.1', '1.0.0'), 1);
+  assert.equal(compareSemver('1.0.0', '1.0.1'), -1);
+  assert.equal(compareSemver('1.10.0', '1.2.0'), 1);
+  assert.equal(compareSemver('1.2.0', '1.10.0'), -1);
+
+  assert.equal(
+    isUpdateAvailable({ version: '1.1.0', versionCode: 2 }, '1.0.0'),
+    true,
+  );
+  assert.equal(
+    isUpdateAvailable({ version: '1.0.0', versionCode: 1 }, '1.0.0'),
+    false,
+  );
+  assert.equal(
+    isUpdateAvailable({ version: '0.9.5', versionCode: 1 }, '1.0.0'),
+    false,
+  );
+  assert.equal(isUpdateAvailable(null, '1.0.0'), false);
+
+  assert.equal(
+    isForceUpdateRequired(
+      { version: '2.0.0', versionCode: 10, minSupportedVersion: '1.5.0' },
+      '1.0.0',
+    ),
+    true,
+  );
+  assert.equal(
+    isForceUpdateRequired(
+      { version: '2.0.0', versionCode: 10, minSupportedVersion: '1.0.0' },
+      '1.0.0',
+    ),
+    false,
+  );
+
+  assert.equal(sanitizeDownloadUrl('https://github.com/org/repo/releases/latest/download/app.apk'), 'https://github.com/org/repo/releases/latest/download/app.apk');
+  assert.equal(sanitizeDownloadUrl('http://example.com/app.apk'), 'http://example.com/app.apk');
+  assert.equal(sanitizeDownloadUrl('/downloads/app.apk'), '/downloads/app.apk');
+  assert.equal(sanitizeDownloadUrl('javascript:alert(1)'), '');
+  assert.equal(sanitizeDownloadUrl('data:text/html,hi'), '');
+  assert.equal(sanitizeDownloadUrl(''), '');
+
+  assert.equal(apiUrl('/api/app-version'), '/api/app-version');
+  assert.equal(apiUrl('api/app-version'), '/api/app-version');
+});
+

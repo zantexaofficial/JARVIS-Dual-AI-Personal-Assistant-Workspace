@@ -19,6 +19,7 @@ import {
 import { MiniOrbDot } from './JarvisLogo.tsx';
 import { HologramCanvas } from './HologramCanvas.tsx';
 import { playAppSound } from '../utils/sounds.ts';
+import { apiUrl } from '../utils/appRelease.ts';
 
 interface LiveVoiceViewProps {
   activeAssistant: AssistantId;
@@ -615,7 +616,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
     // 2. Mint single-use constrained ephemeral token (works on Vercel serverless & Node alike)
     try {
       const voice = getVoiceForAssistant(assistantRef.current, settings);
-      const tokenResp = await fetch('/api/live-token', {
+      const tokenResp = await fetch(apiUrl('/api/live-token'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -753,7 +754,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
     const curAssistant = assistantRef.current;
 
     try {
-      const resp = await fetch('/api/chat', {
+      const resp = await fetch(apiUrl('/api/chat'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -822,7 +823,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
         onAppendSharedMessage('assistant', fullReply, 'voice');
         if (speakerRef.current) {
           const voice = getVoiceForAssistant(curAssistant, settings);
-          const ttsResp = await fetch('/api/tts', {
+          const ttsResp = await fetch(apiUrl('/api/tts'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ text: fullReply, assistantId: curAssistant, voice }),

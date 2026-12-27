@@ -1,5 +1,6 @@
 import type { AssistantId } from '../types.ts';
 import { ASSISTANT_PROFILES } from './assistant.ts';
+import { apiUrl } from './appRelease.ts';
 
 export type PreviewFocusMode = 'both' | AssistantId;
 
@@ -120,7 +121,7 @@ export async function fetchPreviewTtsAudio(options: {
 
   const requestPromise = (async (): Promise<FetchPreviewTtsResult> => {
     try {
-      const resp = await fetcher('/api/tts', {
+      const resp = await fetcher(apiUrl('/api/tts'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

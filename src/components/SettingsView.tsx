@@ -51,6 +51,7 @@ import {
   normalizeMemoryItem,
   type AddMemoryOptions,
 } from '../utils/memory.ts';
+import { apiUrl } from '../utils/appRelease.ts';
 import {
   getBackgroundPushStatus,
   playAppSound,
@@ -460,7 +461,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         ? `Hello ${draft.general.addressMeAs || 'there'}. I am ${spokenName}, ready to assist you.`
         : `Hi ${draft.general.addressMeAs || 'there'}! I am ${spokenName}, sharing your workspace and memory.`;
     try {
-      const resp = await fetch('/api/tts', {
+      const resp = await fetch(apiUrl('/api/tts'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text, assistantId: id, voice }),

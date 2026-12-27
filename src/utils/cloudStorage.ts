@@ -1,4 +1,5 @@
 import type { ChatAttachment } from '../types.ts';
+import { apiUrl } from './appRelease.ts';
 
 export interface CloudUploadResponse {
   ok: boolean;
@@ -76,7 +77,7 @@ export async function uploadFileToCloudStorage(
   }
 
   try {
-    const response = await fetch('/api/upload', {
+    const response = await fetch(apiUrl('/api/upload'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -143,7 +144,7 @@ export async function uploadDataUrlToCloudStorage(
   };
 
   try {
-    const response = await fetch('/api/upload', {
+    const response = await fetch(apiUrl('/api/upload'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

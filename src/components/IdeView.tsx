@@ -47,6 +47,7 @@ import {
 import { AuraOrb } from './AuraOrb.tsx';
 import { MarkdownRenderer } from './MarkdownRenderer.tsx';
 import { ConfirmModal } from './ConfirmModal.tsx';
+import { apiUrl } from '../utils/appRelease.ts';
 
 interface IdeViewProps {
   project: Project | null;
@@ -425,7 +426,7 @@ export const IdeView: React.FC<IdeViewProps> = ({
     lastFailedIdeRef.current = null;
 
     try {
-      const resp = await fetch('/api/ide/assist', {
+      const resp = await fetch(apiUrl('/api/ide/assist'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
