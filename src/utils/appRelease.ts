@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.0.1';
+export const APP_VERSION = '1.0.2';
 export const DEFAULT_PRODUCTION_URL = 'https://jarvis-dual-ai.vercel.app';
 
 export interface AppReleaseInfo {

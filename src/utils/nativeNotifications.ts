@@ -64,7 +64,10 @@ export interface LocalNotificationsPluginLike {
       actionId?: string;
       notification?: { id?: number; extra?: Record<string, unknown> };
     }) => void,
-  ) => Promise<{ remove: () => Promise<void> }>;
+  ) =>
+    | Promise<{ remove?: () => Promise<void> | void }>
+    | { remove?: () => Promise<void> | void }
+    | void;
 }
 
 export function getLocalNotificationsPlugin(win?: unknown): LocalNotificationsPluginLike | null {
@@ -471,16 +474,29 @@ export function subscribeNativeNotificationActions(
     convId: string;
     taskId: string;
   }) => void,
+  win?: unknown,
 ): () => void {
-  if (!isCapacitorNative()) return () => undefined;
-  const plugin = getLocalNotificationsPlugin();
-  if (!plugin?.addListener) return () => undefined;
+  if (win === undefined && !isCapacitorNative()) return () => undefined;
+  const plugin = getLocalNotificationsPlugin(win);
+  if (!plugin || typeof plugin.addListener !== 'function') return () => undefined;
 
   let disposed = false;
-  let handle: { remove: () => Promise<void> } | null = null;
+  let handle: { remove?: () => Promise<void> | void } | null = null;
 
-  void plugin
-    .addListener('localNotificationActionPerformed', (event) => {
+  const removeSafely = (target: { remove?: () => Promise<void> | void } | null | undefined) => {
+    if (!target || typeof target.remove !== 'function') return;
+    try {
+      const res = target.remove();
+      if (res && typeof (res as Promise<unknown>).catch === 'function') {
+        void (res as Promise<unknown>).catch(() => undefined);
+      }
+    } catch {
+      // Ignore listener removal errors
+    }
+  };
+
+  try {
+    const maybeHandleOrPromise = plugin.addListener('localNotificationActionPerformed', (event) => {
       if (disposed) return;
       const extra = event?.notification?.extra;
       const convId = typeof extra?.convId === 'string' ? extra.convId : '';
@@ -493,20 +509,26 @@ export function subscribeNativeNotificationActions(
             ? 'snooze'
             : 'tap';
       onAction({ action, convId, taskId });
-    })
-    .then((listenerHandle) => {
-      if (disposed) {
-        void listenerHandle.remove();
-      } else {
-        handle = listenerHandle;
-      }
-    })
-    .catch(() => {});
+    });
+
+    Promise.resolve(maybeHandleOrPromise)
+      .then((listenerHandle) => {
+        if (!listenerHandle || typeof listenerHandle !== 'object') return;
+        if (disposed) {
+          removeSafely(listenerHandle);
+        } else {
+          handle = listenerHandle;
+        }
+      })
+      .catch(() => undefined);
+  } catch {
+    // Prevent native bridge differences from crashing the workspace UI
+  }
 
   return () => {
     disposed = true;
     if (handle) {
-      void handle.remove();
+      removeSafely(handle);
       handle = null;
     }
   };

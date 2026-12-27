@@ -1,8 +1,8 @@
 {
-  "version": "1.0.1",
-  "versionCode": 2,
+  "version": "1.0.2",
+  "versionCode": 3,
   "minSupportedVersion": "1.0.0",
-  "releaseNotes": "Android background task alarm notifications, smooth real-time slide drawers, and cleaner APK interface without install prompts.",
+  "releaseNotes": "Fixed Android startup crash on task alarm listener, plus native background task alarms, smooth side-slide drawers, and cleaner APK experience.",
   "apkUrl": "",
-  "publishedAt": "2026-12-27T09:40:00Z"
+  "publishedAt": "2026-12-27T18:35:00Z"
 }

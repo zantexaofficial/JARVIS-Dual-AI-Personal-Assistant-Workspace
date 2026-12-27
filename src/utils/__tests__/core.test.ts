@@ -96,6 +96,7 @@ import {
   buildNativeAlarmScheduleSpecs,
   getLocalNotificationsPlugin,
   hashTaskNotificationId,
+  subscribeNativeNotificationActions,
   TEST_NOTIFICATION_ID,
 } from '../nativeNotifications.ts';
 import type { Conversation, Project } from '../../types.ts';
@@ -2512,5 +2513,104 @@ test('nativeNotifications builds deterministic alarm specs, hashes 32-bit IDs, a
     mockLocalNotif,
   );
 });
+
+test('subscribeNativeNotificationActions handles both sync Capacitor handles and async Promises safely', async () => {
+  // 1. Synchronous handle return (matches Capacitor Android native-bridge Plugins.LocalNotifications.addListener)
+  type SyncNotifEvent = { actionId?: string; notification?: { extra?: Record<string, unknown> } };
+  let syncRemoved = 0;
+  let capturedSyncCb: ((ev: SyncNotifEvent) => void) | undefined;
+  const receivedSync: Array<{ action: string; convId: string; taskId: string }> = [];
+
+  const syncWin = {
+    Capacitor: {
+      isNativePlatform: () => true,
+      Plugins: {
+        LocalNotifications: {
+          schedule: async () => ({}),
+          cancel: async () => undefined,
+          getPending: async () => ({ notifications: [] }),
+          checkPermissions: async () => ({ display: 'granted' }),
+          requestPermissions: async () => ({ display: 'granted' }),
+          addListener: (_event: string, cb: (ev: SyncNotifEvent) => void) => {
+            capturedSyncCb = cb;
+            return {
+              remove: () => {
+                syncRemoved += 1;
+              },
+            };
+          },
+        },
+      },
+    },
+  };
+
+  const unsubSync = subscribeNativeNotificationActions((payload) => receivedSync.push(payload), syncWin);
+  await Promise.resolve();
+  assert.ok(capturedSyncCb, 'Expected sync listener callback to register');
+  const fireSync = capturedSyncCb as (ev: SyncNotifEvent) => void;
+  fireSync({
+    actionId: 'complete',
+    notification: { extra: { convId: 'c1', taskId: 't1' } },
+  });
+  fireSync({
+    actionId: 'snooze',
+    notification: { extra: { convId: 'c1', taskId: 't2' } },
+  });
+  assert.deepEqual(receivedSync, [
+    { action: 'complete', convId: 'c1', taskId: 't1' },
+    { action: 'snooze', convId: 'c1', taskId: 't2' },
+  ]);
+  unsubSync();
+  assert.equal(syncRemoved, 1);
+
+  // 2. Async Promise handle return
+  let asyncRemoved = 0;
+  const asyncWin = {
+    Capacitor: {
+      isNativePlatform: () => true,
+      Plugins: {
+        LocalNotifications: {
+          schedule: async () => ({}),
+          cancel: async () => undefined,
+          getPending: async () => ({ notifications: [] }),
+          checkPermissions: async () => ({ display: 'granted' }),
+          requestPermissions: async () => ({ display: 'granted' }),
+          addListener: async () => ({
+            remove: async () => {
+              asyncRemoved += 1;
+            },
+          }),
+        },
+      },
+    },
+  };
+
+  const unsubAsync = subscribeNativeNotificationActions(() => undefined, asyncWin);
+  await Promise.resolve();
+  unsubAsync();
+  assert.equal(asyncRemoved, 1);
+
+  // 3. Throwing addListener must not crash React tree
+  const throwingWin = {
+    Capacitor: {
+      isNativePlatform: () => true,
+      Plugins: {
+        LocalNotifications: {
+          schedule: async () => ({}),
+          cancel: async () => undefined,
+          getPending: async () => ({ notifications: [] }),
+          checkPermissions: async () => ({ display: 'granted' }),
+          requestPermissions: async () => ({ display: 'granted' }),
+          addListener: () => {
+            throw new Error('bridge unavailable');
+          },
+        },
+      },
+    },
+  };
+  const unsubThrow = subscribeNativeNotificationActions(() => undefined, throwingWin);
+  assert.doesNotThrow(() => unsubThrow());
+});
+
 
 
