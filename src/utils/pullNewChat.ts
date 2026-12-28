@@ -24,7 +24,15 @@ export function isScrollAtBottom(
 }
 
 /**
- * Converts raw upward pull pixels (finger drag or wheel overscroll) into
+ * Restricts the slide-up-to-new-chat gesture to mobile viewports (<768px)
+ * so laptop/desktop wheel and trackpad scrolling stay strictly in-chat.
+ */
+export function isMobilePullNewChatEnabled(viewportWidth: number): boolean {
+  return Number.isFinite(viewportWidth) && viewportWidth > 0 && viewportWidth < 768;
+}
+
+/**
+ * Converts raw upward pull pixels (finger drag on mobile) into
  * rubber-banded visual offset, circular progress [0..1], and armed threshold state.
  */
 export function computePullNewChatState(rawPullPx: number): PullNewChatState {

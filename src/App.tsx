@@ -316,6 +316,8 @@ export default function App() {
   const [composerInputActive, setComposerInputActive] = useState(false);
   const [virtualKeyboardOpen, setVirtualKeyboardOpen] = useState(false);
   const [liveTranscriptOpen, setLiveTranscriptOpen] = useState(false);
+  const [inChatLiveActive, setInChatLiveActive] = useState(false);
+  const [liveDockPortalEl, setLiveDockPortalEl] = useState<HTMLDivElement | null>(null);
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [inlineSearchOpen, setInlineSearchOpen] = useState(false);
   const [inlineSearchQuery, setInlineSearchQuery] = useState('');
@@ -2620,13 +2622,13 @@ export default function App() {
   const topButtonBg = isVoiceDark
     ? 'rgba(255,255,255,0.10)'
     : isDarkUi
-      ? 'rgba(38,27,19,0.78)'
-      : 'rgba(255,253,250,0.82)';
+      ? 'rgba(26,23,31,0.82)'
+      : 'rgba(255,253,250,0.86)';
   const topButtonShadow = isVoiceDark
     ? '0 4px 16px rgba(0,0,0,0.40), inset 0 1px 0 rgba(255,255,255,0.14), 0 0 0 0.5px rgba(255,255,255,0.10)'
     : isDarkUi
       ? '0 4px 16px rgba(0,0,0,0.42), inset 0 1px 0 rgba(255,255,255,0.10), 0 0 0 0.5px rgba(255,255,255,0.08)'
-      : '0 2px 10px rgba(42,31,23,0.08), 0 1px 2px rgba(42,31,23,0.05), inset 0 1px 0 rgba(255,255,255,0.9), 0 0 0 0.5px rgba(42,31,23,0.07)';
+      : '0 2px 10px rgba(31,24,18,0.08), 0 1px 2px rgba(31,24,18,0.04), inset 0 1px 0 rgba(255,255,255,0.92), 0 0 0 0.5px rgba(31,24,18,0.07)';
   const topButtonBlur: React.CSSProperties = {
     backdropFilter: 'blur(18px) saturate(170%)',
     WebkitBackdropFilter: 'blur(18px) saturate(170%)',
@@ -2646,7 +2648,7 @@ export default function App() {
       const label = formatAssistantLabel(effectiveAssistant, store.settings);
       return (
         <div
-          className="flex h-10 shrink-0 items-center rounded-full p-1 md:h-9"
+          className="flex h-9 shrink-0 items-center rounded-full p-1"
           style={{
             backgroundColor: topButtonBg,
             boxShadow: topButtonShadow,
@@ -2679,7 +2681,7 @@ export default function App() {
         role="group"
         aria-label="Switch assistant"
         data-testid="assistant-switcher-pill"
-        className="relative flex h-10 shrink-0 items-center rounded-full p-[3px] md:h-9"
+        className="relative flex h-9 shrink-0 items-center rounded-full p-[3px]"
         style={{
           backgroundColor: topButtonBg,
           boxShadow: topButtonShadow,
@@ -3144,9 +3146,9 @@ export default function App() {
             : 'var(--bg-canvas)',
         }}
       >
-        {/* Claude-Style Realistic Top Navigation Bar */}
+        {/* Compact Claude-Style Top Navigation Bar */}
         <header
-          className="relative flex min-h-[60px] h-[calc(60px+env(safe-area-inset-top))] shrink-0 items-center justify-between gap-1.5 px-2.5 pt-[env(safe-area-inset-top)] sm:gap-2 sm:px-3.5 md:h-[calc(52px+env(safe-area-inset-top))] md:min-h-[52px] md:px-4"
+          className="relative flex min-h-[48px] h-[calc(48px+env(safe-area-inset-top))] shrink-0 items-center justify-between gap-1.5 px-2.5 pt-[env(safe-area-inset-top)] sm:gap-2 sm:px-3.5 md:px-4"
           style={{
             backgroundColor: 'transparent',
             color: isVoiceDark ? '#FFE9D2' : 'var(--text-primary)',
@@ -3163,7 +3165,7 @@ export default function App() {
                 }}
                 aria-label="Back from search"
                 data-testid="inline-search-back"
-                className="jv-press jv-focus jv-search-back-in flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-0 transition-all md:h-9 md:w-9"
+                className="jv-press jv-focus jv-search-back-in flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-0 transition-all"
                 style={{
                   backgroundColor: topButtonBg,
                   color: isVoiceDark ? '#FFE9D2' : 'var(--text-primary)',
@@ -3171,11 +3173,11 @@ export default function App() {
                   ...topButtonBlur,
                 }}
               >
-                <ArrowLeft size={18} strokeWidth={1.9} />
+                <ArrowLeft size={17} strokeWidth={1.9} />
               </button>
 
               <div
-                className="jv-search-expand-rtl flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full px-3.5 sm:h-10 md:h-9"
+                className="jv-search-expand-rtl flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full px-3.5"
                 style={{
                   backgroundColor: topButtonBg,
                   color: isVoiceDark ? '#FFE9D2' : 'var(--text-primary)',
@@ -3237,7 +3239,7 @@ export default function App() {
                     onClick={() => setLeftOpen(true)}
                     aria-label="Open sidebar"
                     data-testid="mobile-sidebar-button"
-                    className="jv-press jv-focus flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-0 transition-all hover:scale-[1.03] lg:hidden"
+                    className="jv-press jv-focus flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-0 transition-all hover:scale-[1.03] lg:hidden"
                     style={{
                       backgroundColor: topButtonBg,
                       color: isVoiceDark ? '#FFE9D2' : 'var(--text-primary)',
@@ -3245,7 +3247,7 @@ export default function App() {
                       ...topButtonBlur,
                     }}
                   >
-                    <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                       <line
                         x1="4.5"
                         y1="7"
@@ -3272,7 +3274,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setScreen('home')}
-                    className="jv-press jv-focus flex h-10 shrink-0 items-center gap-1.5 rounded-full border-0 px-3 text-[13px] font-semibold transition-all md:h-9"
+                    className="jv-press jv-focus flex h-9 shrink-0 items-center gap-1.5 rounded-full border-0 px-3 text-[13px] font-semibold transition-all"
                     style={{
                       backgroundColor: topButtonBg,
                       color: 'var(--text-secondary)',
@@ -3308,7 +3310,7 @@ export default function App() {
                   role="group"
                   aria-label="Workspace actions"
                   data-testid="header-actions-pill"
-                  className="flex h-10 shrink-0 items-center gap-0.5 rounded-full p-[3px] md:h-9 md:gap-[3px]"
+                  className="flex h-9 shrink-0 items-center gap-[3px] rounded-full p-[3px]"
                   style={{
                     backgroundColor: topButtonBg,
                     boxShadow: topButtonShadow,
@@ -3321,12 +3323,12 @@ export default function App() {
                       onClick={handleOpenInlineSearch}
                       aria-label="Search chats"
                       data-testid="header-search-button"
-                      className="jv-press jv-focus flex h-[34px] w-[34px] items-center justify-center rounded-full border-0 bg-transparent transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] md:h-[30px] md:w-[34px]"
+                      className="jv-press jv-focus flex h-[30px] w-[30px] items-center justify-center rounded-full border-0 bg-transparent transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] md:w-[34px]"
                       style={{
                         color: isVoiceDark ? '#FFE9D2' : 'var(--text-primary)',
                       }}
                     >
-                      <Search size={15.5} strokeWidth={2} />
+                      <Search size={15} strokeWidth={2} />
                     </button>
                   </Tooltip>
 
@@ -3341,7 +3343,7 @@ export default function App() {
                         aria-label={winterEnabled ? 'Turn off snowfall' : 'Turn on snowfall'}
                         aria-pressed={winterEnabled}
                         data-testid="snow-toggle-button"
-                        className="jv-press jv-focus flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full border-0 transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] md:h-[30px] md:w-[34px]"
+                        className="jv-press jv-focus flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full border-0 transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] md:w-[34px]"
                         style={{
                           backgroundColor: winterEnabled
                             ? isDarkUi || isVoiceDark
@@ -3356,7 +3358,7 @@ export default function App() {
                             : 'none',
                         }}
                       >
-                        <SnowflakeToggleIcon active={winterEnabled} size={15.5} />
+                        <SnowflakeToggleIcon active={winterEnabled} size={15} />
                       </button>
                     </Tooltip>
                   )}
@@ -3372,7 +3374,7 @@ export default function App() {
                         aria-label={rightOpen ? 'Close panel' : 'Open panel'}
                         aria-pressed={rightOpen}
                         data-testid="header-panel-toggle"
-                        className="jv-press jv-focus flex h-[34px] w-[34px] items-center justify-center rounded-full border-0 transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] md:h-[30px] md:w-[34px]"
+                        className="jv-press jv-focus flex h-[30px] w-[30px] items-center justify-center rounded-full border-0 transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] md:w-[34px]"
                         style={{
                           backgroundColor: rightOpen
                             ? isDarkUi
@@ -3387,7 +3389,7 @@ export default function App() {
                             : 'none',
                         }}
                       >
-                        <PanelRight size={15.5} strokeWidth={2} />
+                        <PanelRight size={15} strokeWidth={2} />
                       </button>
                     </Tooltip>
                   )}
@@ -3402,7 +3404,7 @@ export default function App() {
                         onClick={() => setLiveTranscriptOpen((v) => !v)}
                         aria-label={liveTranscriptOpen ? 'Close transcript' : 'Open transcript'}
                         aria-pressed={liveTranscriptOpen}
-                        className="jv-press jv-focus flex h-[34px] w-[34px] items-center justify-center rounded-full border-0 transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] md:h-[30px] md:w-[34px]"
+                        className="jv-press jv-focus flex h-[30px] w-[30px] items-center justify-center rounded-full border-0 transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] md:w-[34px]"
                         style={{
                           backgroundColor: liveTranscriptOpen
                             ? isVoiceDark
@@ -3421,7 +3423,7 @@ export default function App() {
                             : 'none',
                         }}
                       >
-                        <MessageSquare size={15.5} strokeWidth={2} />
+                        <MessageSquare size={15} strokeWidth={2} />
                       </button>
                     </Tooltip>
                   )}
@@ -3431,11 +3433,14 @@ export default function App() {
           )}
         </header>
 
-        {/* Seamless Rounded Claude-Style Workspace Sheet (runs smoothly to bottom with zero footer separation) */}
+        {/* Seamless Symmetrical Curved Workspace Sheet (mobile Live puts capsule below bottom curve; desktop keeps it over sheet) */}
         <div
-          className={`relative isolate flex min-h-0 flex-1 overflow-hidden rounded-t-[28px] border-0 md:mx-2.5 md:mb-2.5 md:rounded-[24px] md:border ${
-            !isVoiceDark && screen === 'home' && !inlineSearchOpen ? 'aura-sheet-bg' : ''
-          }`}
+          data-testid="workspace-curved-sheet"
+          className={`relative isolate mx-2 flex min-h-0 flex-1 overflow-hidden rounded-[26px] border transition-[margin] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] md:mx-2.5 md:mb-2.5 md:rounded-[24px] ${
+            inChatLiveActive && screen === 'home'
+              ? 'mb-0'
+              : 'mb-[calc(8px+env(safe-area-inset-bottom))]'
+          } ${!isVoiceDark && screen === 'home' && !inlineSearchOpen ? 'aura-sheet-bg' : ''}`}
           style={{
             backgroundColor: isVoiceDark && !inlineSearchOpen
               ? effectiveAssistant === 'hania'
@@ -3444,10 +3449,10 @@ export default function App() {
               : screen === 'home' && !inlineSearchOpen
                 ? undefined
                 : 'var(--bg-editor)',
-            borderColor: isVoiceDark && !inlineSearchOpen ? '#24202B' : 'var(--border-soft)',
+            borderColor: isVoiceDark && !inlineSearchOpen ? '#24202B' : 'var(--border-card)',
             boxShadow: isVoiceDark && !inlineSearchOpen
               ? '0 8px 32px rgba(0,0,0,0.65)'
-              : '0 -1px 16px rgba(31,24,18,0.04)',
+              : '0 2px 18px rgba(31,24,18,0.06)',
           }}
         >
           {inlineSearchOpen && (
@@ -3806,6 +3811,8 @@ export default function App() {
               onOpenRightPanel={() => setRightOpen(true)}
               onInputActiveChange={setComposerInputActive}
               onNewConversation={() => handleNewConversation(true)}
+              liveDockPortalEl={liveDockPortalEl}
+              onInChatLiveChange={setInChatLiveActive}
               rightDragTargetsRef={rightDrawerTargetsRef}
             />
           )}
@@ -4023,6 +4030,17 @@ export default function App() {
             />
           )}
         </div>
+
+        {/* Mobile-only External Live Voice Bottom Dock — places Live capsule below the mobile curved sheet edge */}
+        <div
+          ref={setLiveDockPortalEl}
+          data-testid="live-bottom-dock"
+          className={`relative z-30 shrink-0 transition-[padding] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] md:hidden ${
+            inChatLiveActive && screen === 'home'
+              ? 'px-3 pt-2 pb-[calc(10px+env(safe-area-inset-bottom))] sm:px-6'
+              : ''
+          }`}
+        />
       </div>
 
       {/* Centered Claude AI-style Settings Modal */}

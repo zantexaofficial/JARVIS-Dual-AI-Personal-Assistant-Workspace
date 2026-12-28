@@ -92,6 +92,7 @@ import {
 } from '../utils/fileTypes.ts';
 import {
   computePullNewChatState,
+  isMobilePullNewChatEnabled,
   isScrollAtBottom,
   PULL_NEW_CHAT_THRESHOLD_PX,
 } from '../utils/pullNewChat.ts';
@@ -193,6 +194,8 @@ interface HomeViewProps {
   onOpenRightPanel?: () => void;
   onInputActiveChange?: (active: boolean) => void;
   onNewConversation?: () => void;
+  liveDockPortalEl?: HTMLDivElement | null;
+  onInChatLiveChange?: (active: boolean) => void;
   rightDragTargetsRef?: React.MutableRefObject<DrawerDragTargets>;
 }
 
@@ -474,6 +477,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenRightPanel,
   onInputActiveChange,
   onNewConversation,
+  liveDockPortalEl,
+  onInChatLiveChange,
   rightDragTargetsRef,
 }) => {
   const [draft, setDraft] = useState('');
@@ -537,6 +542,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [isLgScreen, setIsLgScreen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true,
   );
+  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 768px)').matches : true,
+  );
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -545,6 +553,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
     setIsLgScreen(mqLg.matches);
     mqLg.addEventListener?.('change', onChangeLg);
 
+    const mqDesktop = window.matchMedia('(min-width: 768px)');
+    const onChangeDesktop = (ev: MediaQueryListEvent) => setIsDesktopViewport(ev.matches);
+    setIsDesktopViewport(mqDesktop.matches);
+    mqDesktop.addEventListener?.('change', onChangeDesktop);
+
     const mqNarrow = window.matchMedia('(max-width: 639px)');
     const onChangeNarrow = (ev: MediaQueryListEvent) => setIsNarrowSheet(ev.matches);
     setIsNarrowSheet(mqNarrow.matches);
@@ -552,6 +565,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
     return () => {
       mqLg.removeEventListener?.('change', onChangeLg);
+      mqDesktop.removeEventListener?.('change', onChangeDesktop);
       mqNarrow.removeEventListener?.('change', onChangeNarrow);
     };
   }, []);
@@ -590,8 +604,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const snowHandleRef = useRef<WinterSnowHandle>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const pullTouchStartYRef = useRef<number | null>(null);
-  const pullWheelRawRef = useRef(0);
-  const pullWheelResetTimerRef = useRef<number | null>(null);
   const pullArmedHapticRef = useRef(false);
   const [rawPullPx, setRawPullPx] = useState(0);
   const [isPullDragging, setIsPullDragging] = useState(false);
@@ -663,6 +675,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
     setLiveTypeDraft('');
   };
 
+  useEffect(() => {
+    onInChatLiveChange?.(inChatLiveOpen);
+    return () => {
+      onInChatLiveChange?.(false);
+    };
+  }, [inChatLiveOpen, onInChatLiveChange]);
+
   const submitLiveTypedMessage = (overrideText?: string) => {
     const clean = (overrideText ?? liveTypeDraft).trim();
     const pendingMedia = [...attachedImages, ...attachedFiles];
@@ -721,17 +740,26 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const pullState = computePullNewChatState(rawPullPx);
 
+  const mobilePullAllowed =
+    !isDesktopViewport &&
+    typeof window !== 'undefined' &&
+    isMobilePullNewChatEnabled(window.innerWidth);
+
   const resetPullGesture = () => {
     pullTouchStartYRef.current = null;
-    pullWheelRawRef.current = 0;
     pullArmedHapticRef.current = false;
     setIsPullDragging(false);
     setRawPullPx(0);
-    if (pullWheelResetTimerRef.current !== null) {
-      window.clearTimeout(pullWheelResetTimerRef.current);
-      pullWheelResetTimerRef.current = null;
-    }
   };
+
+  useEffect(() => {
+    if (isDesktopViewport && (rawPullPx > 0 || isPullDragging)) {
+      pullTouchStartYRef.current = null;
+      pullArmedHapticRef.current = false;
+      setIsPullDragging(false);
+      setRawPullPx(0);
+    }
+  }, [isDesktopViewport, rawPullPx, isPullDragging]);
 
   const triggerPullNewChat = () => {
     resetPullGesture();
@@ -761,7 +789,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   };
 
   const handleChatTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (!hasMessages || isStreaming || !onNewConversation) return;
+    if (!mobilePullAllowed || !hasMessages || isStreaming || !onNewConversation) return;
     const scroller = chatScrollRef.current;
     if (!scroller) return;
     if (isScrollAtBottom(scroller.scrollTop, scroller.clientHeight, scroller.scrollHeight, 12)) {
@@ -772,7 +800,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
   };
 
   const handleChatTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (pullTouchStartYRef.current === null || !hasMessages || isStreaming || !onNewConversation) return;
+    if (!mobilePullAllowed || pullTouchStartYRef.current === null || !hasMessages || isStreaming || !onNewConversation) {
+      return;
+    }
     const scroller = chatScrollRef.current;
     if (!scroller) return;
     const currentY = e.touches[0]?.clientY ?? pullTouchStartYRef.current;
@@ -789,36 +819,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const handleChatTouchEnd = () => {
     if (pullTouchStartYRef.current === null && rawPullPx === 0) return;
-    const shouldTrigger = rawPullPx >= PULL_NEW_CHAT_THRESHOLD_PX;
+    const shouldTrigger = mobilePullAllowed && rawPullPx >= PULL_NEW_CHAT_THRESHOLD_PX;
     if (shouldTrigger) {
       triggerPullNewChat();
     } else {
       resetPullGesture();
     }
-  };
-
-  const handleChatWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (!hasMessages || isStreaming || !onNewConversation) return;
-    const scroller = chatScrollRef.current;
-    if (!scroller) return;
-    const atBottom = isScrollAtBottom(scroller.scrollTop, scroller.clientHeight, scroller.scrollHeight, 10);
-    if (!atBottom || e.deltaY <= 0) {
-      if (rawPullPx > 0 && e.deltaY < 0) resetPullGesture();
-      return;
-    }
-    const next = pullWheelRawRef.current + Math.min(34, e.deltaY * 0.6);
-    pullWheelRawRef.current = Math.min(140, next);
-    setIsPullDragging(false);
-    updatePullAmount(pullWheelRawRef.current);
-
-    if (pullWheelResetTimerRef.current !== null) window.clearTimeout(pullWheelResetTimerRef.current);
-    pullWheelResetTimerRef.current = window.setTimeout(() => {
-      if (pullWheelRawRef.current >= PULL_NEW_CHAT_THRESHOLD_PX) {
-        triggerPullNewChat();
-      } else {
-        resetPullGesture();
-      }
-    }, 240);
   };
 
   // ONE scroll controller: track whether user is within 80px of bottom via passive listener
@@ -1450,20 +1456,20 @@ export const HomeView: React.FC<HomeViewProps> = ({
         {inChatLiveOpen && hasMessages && (
           <div
             data-testid="home-live-compact-dock"
-            className="jv-home-orb-stage relative z-[16] w-full max-w-[720px] shrink-0 px-4 pt-2 sm:px-6"
+            className="jv-home-orb-stage relative z-[16] w-full max-w-[720px] shrink-0 px-3 pt-1.5 sm:px-6"
           >
             <div
-              className="flex items-center gap-3 rounded-2xl border px-3 py-1.5 backdrop-blur-md"
+              className="flex items-center gap-2.5 rounded-2xl border px-2.5 py-1 backdrop-blur-xl"
               style={{
-                backgroundColor: effectiveDark ? 'rgba(26, 22, 18, 0.86)' : 'rgba(255, 252, 246, 0.88)',
+                background: 'var(--bg-composer)',
                 borderColor:
                   activeAssistant === 'hania'
                     ? 'rgba(236, 72, 153, 0.34)'
                     : 'rgba(245, 158, 11, 0.34)',
                 boxShadow:
                   activeAssistant === 'hania'
-                    ? '0 8px 24px rgba(236, 72, 153, 0.14)'
-                    : '0 8px 24px rgba(245, 158, 11, 0.14)',
+                    ? '0 6px 20px rgba(236, 72, 153, 0.14)'
+                    : '0 6px 20px rgba(245, 158, 11, 0.14)',
               }}
             >
               <div className="flex shrink-0 items-center justify-center">
@@ -1482,17 +1488,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 />
               </div>
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5">
                   <span
                     className="h-2 w-2 shrink-0 rounded-full animate-pulse"
                     style={{ backgroundColor: profile.accentHex }}
                     aria-hidden="true"
                   />
-                  <span className="truncate text-[13px] font-bold" style={{ color: 'var(--text-primary)' }}>
+                  <span className="truncate text-[12.5px] font-bold" style={{ color: 'var(--text-primary)' }}>
                     {activeDisplayName} Live
                   </span>
                   <span
-                    className="rounded-full px-2 py-0.5 text-[10px] font-bold tracking-wider uppercase"
+                    className="rounded-full px-1.5 py-0.5 text-[9.5px] font-bold tracking-wider uppercase"
                     style={{
                       backgroundColor:
                         activeAssistant === 'hania'
@@ -1511,19 +1517,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   </span>
                 </div>
                 <p
-                  className="mt-1 line-clamp-2 text-[12px] leading-snug"
+                  className="mt-0.5 truncate text-[11.5px] leading-snug"
                   style={{ color: 'var(--text-muted)' }}
                 >
                   {inChatLive.interimTranscript
                     ? `“${inChatLive.interimTranscript}”`
                     : inChatLive.conn === 'error'
-                      ? `Microphone unavailable — tap Retry above or “Ask ${activeDisplayName}” below.`
+                      ? `Microphone unavailable — tap Retry or “Ask ${activeDisplayName}” below.`
                       : inChatLive.orbState === 'speaking'
                         ? `${activeDisplayName} is speaking…`
                         : inChatLive.orbState === 'thinking'
                           ? `${activeDisplayName} is thinking…`
                           : inChatLive.muted
-                            ? `Microphone is muted — tap Mic or “Ask ${activeDisplayName}” below.`
+                            ? `Microphone muted — tap Mic or “Ask ${activeDisplayName}” below.`
                             : 'Listening hands-free in this chat…'}
                 </p>
               </div>
@@ -1537,7 +1543,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
           onTouchMove={handleChatTouchMove}
           onTouchEnd={handleChatTouchEnd}
           onTouchCancel={resetPullGesture}
-          onWheel={handleChatWheel}
           className={`relative z-[12] flex min-h-0 w-full flex-col items-center overscroll-y-contain px-4 sm:px-6 ${
             !hasMessages
               ? 'flex-1 overflow-y-auto md:mt-auto md:shrink md:overflow-y-auto'
@@ -1546,12 +1551,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
           style={{ overflowAnchor: 'auto' }}
         >
           <div
-            className={`flex w-full max-w-[720px] flex-1 flex-col pt-3 md:pt-3 ${
+            className={`flex w-full max-w-[720px] flex-1 flex-col pt-2 md:pt-2 ${
               !hasMessages
                 ? winterEnabled
-                  ? 'pb-6 jv-welcome-gap-winter'
-                  : 'pb-6 jv-welcome-gap'
-                : 'pb-6'
+                  ? 'pb-4 jv-welcome-gap-winter'
+                  : 'pb-4 jv-welcome-gap'
+                : 'pb-4'
             }`}
             style={{
               transform: pullState.visualOffset > 0 ? `translate3d(0, ${-pullState.visualOffset * 0.55}px, 0)` : undefined,
@@ -1563,7 +1568,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               inChatLiveOpen ? (
                 <div
                   data-testid="home-live-welcome-stage"
-                  className="jv-home-orb-stage flex flex-1 flex-col items-center justify-center py-2 text-center md:flex-none md:py-2"
+                  className="jv-home-orb-stage flex flex-1 flex-col items-center justify-center py-1 text-center md:flex-none md:py-1"
                 >
                   <HologramCanvas
                     assistant={activeAssistant}
@@ -1579,7 +1584,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     onClick={inChatLive.pulseOrb}
                   />
                   <div
-                    className="mt-1 inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-bold tracking-[0.1em] uppercase"
+                    className="mt-0.5 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-bold tracking-[0.1em] uppercase"
                     style={{
                       backgroundColor: 'var(--bg-card)',
                       borderColor:
@@ -1606,13 +1611,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     </span>
                   </div>
                   <p
-                    className="mt-2.5 max-w-[420px] px-4 text-[13.5px] leading-relaxed"
+                    className="mt-1.5 line-clamp-2 max-w-[380px] px-4 text-[13px] leading-snug"
                     style={{ color: 'var(--text-muted)' }}
                   >
                     {inChatLive.interimTranscript
                       ? `“${inChatLive.interimTranscript}”`
                       : inChatLive.conn === 'error'
-                        ? `Microphone unavailable — tap Retry above or “Ask ${activeDisplayName}” below.`
+                        ? `Microphone unavailable — tap Retry or “Ask ${activeDisplayName}” below.`
                         : inChatLive.orbState === 'speaking'
                           ? `${activeDisplayName} is responding live…`
                           : inChatLive.orbState === 'thinking'
@@ -1623,7 +1628,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="flex flex-1 flex-col items-center justify-center py-2 md:flex-none md:py-0">
+                <div className="flex flex-1 flex-col items-center justify-center py-1 md:flex-none md:py-0">
                   {(!winterEnabled || dictating || isStreaming) && (
                     <div
                       className={
@@ -1635,7 +1640,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       <AuraOrb
                         assistant={activeAssistant}
                         state={dictating ? 'listening' : isStreaming ? 'thinking' : 'idle'}
-                        size={winterEnabled ? 'md' : 'lg'}
+                        size={winterEnabled ? 'sm' : 'md'}
                       />
                     </div>
                   )}
@@ -1644,12 +1649,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   {winterEnabled ? (
                     <div className="flex flex-col items-center">
                       <svg
-                        width="36"
-                        height="36"
+                        width="30"
+                        height="30"
                         viewBox="0 0 28 28"
                         fill="none"
                         aria-hidden="true"
-                        className="mb-3 shrink-0 md:h-8 md:w-8"
+                        className="mb-2 shrink-0 md:h-7 md:w-7"
                       >
                         {Array.from({ length: 12 }).map((_, rayIdx) => (
                           <rect
@@ -1666,26 +1671,26 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       </svg>
                       <h1
                         data-testid="desktop-winter-greeting"
-                        className="font-serif-display text-center text-[30px] leading-[1.14] font-medium tracking-[-0.02em] sm:text-[34px] lg:text-[40px]"
+                        className="font-serif-display text-center text-[28px] leading-[1.14] font-medium tracking-[-0.02em] sm:text-[32px] lg:text-[38px]"
                       >
                         {resolveSnowGreeting(settings.general.addressMeAs)}
                       </h1>
                     </div>
                   ) : (
-                    <h1 className="font-serif-display jv-welcome-title text-center text-[31px] leading-[1.14] font-medium tracking-[-0.02em] sm:text-[38px]">
+                    <h1 className="font-serif-display jv-welcome-title text-center text-[29px] leading-[1.14] font-medium tracking-[-0.02em] sm:text-[36px]">
                       {getGreetingByHour(new Date().getHours(), settings.general.addressMeAs)}
                     </h1>
                   )}
 
                   <p
-                    className="mt-1.5 max-w-[440px] text-center text-[13.5px] leading-relaxed font-normal sm:mt-2 sm:text-[14.5px]"
+                    className="mt-1 max-w-[440px] text-center text-[13px] leading-relaxed font-normal sm:mt-1.5 sm:text-[14px]"
                     style={{ color: 'var(--text-muted)' }}
                   >
                     {greetingHint}
                   </p>
 
                   {/* Mobile quick starter cards stay cleanly above composer */}
-                  <div className="mt-5 grid w-full max-w-[640px] grid-cols-2 gap-2.5 md:hidden">
+                  <div className="mt-3.5 grid w-full max-w-[640px] grid-cols-2 gap-2 md:hidden">
                     {PROMPT_ITEMS.map(({ label, prompt, icon: Icon }, idx) => (
                       <button
                         key={label}
@@ -2097,8 +2102,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
             )}
           </div>
 
-          {/* ChatGPT-style Slide-Up for New Chat Indicator */}
-          {hasMessages && onNewConversation && (pullState.visualOffset > 2 || rawPullPx > 0) && (
+          {/* Mobile-only Slide-Up for New Chat Indicator */}
+          {mobilePullAllowed && hasMessages && onNewConversation && (pullState.visualOffset > 2 || rawPullPx > 0) && (
             <div
               data-testid="pull-new-chat-indicator"
               className="pointer-events-none sticky bottom-3 z-20 flex justify-center pb-1"
@@ -2264,13 +2269,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
         {/* Professional auto-hiding Offline Toast notice right above composer */}
         <OfflineToastNotice />
 
-        {/* Floating Chat Composer — smoothly morphs into Google Gemini-style In-Chat Live capsule */}
+        {/* Floating Chat Composer — mobile teleports Live Capsule below bottom curve; desktop floats over waves */}
         <div
-          className={`relative z-[30] w-full max-w-[720px] shrink-0 px-3 transition-[padding] duration-200 ease-out sm:px-6 ${
-            inputActive
-              ? 'pb-[calc(12px+env(safe-area-inset-bottom))] md:pb-4'
-              : 'pb-[calc(16px+env(safe-area-inset-bottom))] md:pb-5'
-          } ${!hasMessages && !inChatLiveOpen ? 'jv-welcome-composer-wrap' : ''}`}
+          className={`relative z-[30] w-full max-w-[720px] shrink-0 transition-[padding] duration-200 ease-out ${
+            inChatLiveOpen && liveDockPortalEl && !isDesktopViewport
+              ? 'h-0 overflow-visible px-0 pb-0'
+              : `px-3 sm:px-6 ${inputActive ? 'pb-3 md:pb-4' : 'pb-3.5 md:pb-5'} ${!hasMessages && !inChatLiveOpen ? 'jv-welcome-composer-wrap' : ''}`
+          }`}
         >
           {/* Shared visually hidden native file inputs so both standard composer and Live capsule Attach/Camera work reliably */}
           <input
@@ -2380,285 +2385,315 @@ export const HomeView: React.FC<HomeViewProps> = ({
           />
 
           {inChatLiveOpen ? (
-            <div className="mx-auto flex w-full max-w-[580px] flex-col items-center gap-2.5">
-              {/* Compact attachment previews above Live capsule (camera shots or uploaded files) */}
-              {(attachedImages.length > 0 || attachedFiles.length > 0) && (
-                <div
-                  data-testid="inchat-live-attachments"
-                  className="flex w-full flex-wrap items-center justify-center gap-2 rounded-2xl border px-3 py-2"
-                  style={{
-                    backgroundColor: 'rgba(18, 16, 24, 0.84)',
-                    borderColor:
-                      activeAssistant === 'hania'
-                        ? 'rgba(244, 114, 182, 0.28)'
-                        : 'rgba(255, 193, 69, 0.28)',
-                    backdropFilter: 'blur(18px)',
-                  }}
-                >
-                  {attachedImages.map((img) => (
-                    <div key={img.id} className="group relative">
-                      <button
-                        type="button"
-                        onClick={() => setPreviewFile(attachmentToPreview(img, 'Ready to share live'))}
-                        aria-label={`Preview ${img.name}`}
-                        className="jv-focus block overflow-hidden rounded-xl border border-white/15 bg-black/40 p-0"
-                      >
-                        <img src={img.dataUrl} alt={img.name} className="h-11 w-11 object-cover" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setAttachedImages((prev) => prev.filter((item) => item.id !== img.id))
-                        }
-                        aria-label={`Remove ${img.name}`}
-                        className="jv-press jv-focus absolute -top-1.5 -right-1.5 flex h-5 w-5 items-center justify-center rounded-full border border-white/25 bg-[#191622] text-white"
-                      >
-                        <X size={10} />
-                      </button>
-                    </div>
-                  ))}
-
-                  {attachedFiles.map((file) => (
+            (() => {
+              const liveDockContent = (
+                <div className="mx-auto flex w-full max-w-[580px] flex-col items-center gap-2">
+                  {/* Compact attachment previews above Live capsule */}
+                  {(attachedImages.length > 0 || attachedFiles.length > 0) && (
                     <div
-                      key={file.id}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1 text-[12px] text-white"
+                      data-testid="inchat-live-attachments"
+                      className="flex w-full flex-wrap items-center justify-center gap-2 rounded-2xl border px-3 py-1.5 backdrop-blur-xl"
+                      style={{
+                        background: 'var(--bg-composer)',
+                        borderColor: 'var(--border-composer)',
+                        color: 'var(--text-primary)',
+                        boxShadow: 'var(--shadow-card)',
+                      }}
                     >
-                      <Paperclip size={12} className="opacity-75" />
-                      <span className="max-w-[140px] truncate font-medium">{file.name}</span>
+                      {attachedImages.map((img) => (
+                        <div key={img.id} className="group relative">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewFile(attachmentToPreview(img, 'Ready to share live'))}
+                            aria-label={`Preview ${img.name}`}
+                            className="jv-focus block overflow-hidden rounded-xl border p-0"
+                            style={{ borderColor: 'var(--border-card)', backgroundColor: 'var(--bg-subtle)' }}
+                          >
+                            <img src={img.dataUrl} alt={img.name} className="h-10 w-10 object-cover" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAttachedImages((prev) => prev.filter((item) => item.id !== img.id))
+                            }
+                            aria-label={`Remove ${img.name}`}
+                            className="jv-press jv-focus absolute -top-1.5 -right-1.5 flex h-5 w-5 items-center justify-center rounded-full border text-white"
+                            style={{
+                              backgroundColor: 'var(--text-primary)',
+                              borderColor: 'var(--bg-card-solid)',
+                            }}
+                          >
+                            <X size={10} />
+                          </button>
+                        </div>
+                      ))}
+
+                      {attachedFiles.map((file) => (
+                        <div
+                          key={file.id}
+                          className="inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[12px]"
+                          style={{
+                            backgroundColor: 'var(--bg-subtle)',
+                            borderColor: 'var(--border-card)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          <Paperclip size={12} className="opacity-75" />
+                          <span className="max-w-[140px] truncate font-medium">{file.name}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAttachedFiles((prev) => prev.filter((item) => item.id !== file.id))
+                            }
+                            aria-label={`Remove ${file.name}`}
+                            className="rounded-full p-0.5 opacity-75 hover:opacity-100"
+                          >
+                            <X size={11} />
+                          </button>
+                        </div>
+                      ))}
+
                       <button
                         type="button"
-                        onClick={() =>
-                          setAttachedFiles((prev) => prev.filter((item) => item.id !== file.id))
-                        }
-                        aria-label={`Remove ${file.name}`}
-                        className="rounded-full p-0.5 text-white/75 hover:text-white"
+                        data-testid="inchat-live-send-media-btn"
+                        onClick={() => submitLiveTypedMessage()}
+                        aria-label={`Send attachments to ${activeDisplayName}`}
+                        className="jv-press jv-focus ml-1 inline-flex h-8 items-center gap-1.5 rounded-full border-0 px-3 text-[12px] font-semibold text-white"
+                        style={{ backgroundColor: profile.accentHex }}
                       >
-                        <X size={11} />
+                        <ArrowUp size={13} strokeWidth={2.4} />
+                        <span>Ask now</span>
                       </button>
                     </div>
-                  ))}
+                  )}
 
-                  <button
-                    type="button"
-                    data-testid="inchat-live-send-media-btn"
-                    onClick={() => submitLiveTypedMessage()}
-                    aria-label={`Send attachments to ${activeDisplayName}`}
-                    className="jv-press jv-focus ml-1 inline-flex h-8 items-center gap-1.5 rounded-full border-0 px-3 text-[12px] font-semibold text-white"
-                    style={{ backgroundColor: profile.accentHex }}
-                  >
-                    <ArrowUp size={13} strokeWidth={2.4} />
-                    <span>Ask now</span>
-                  </button>
-                </div>
-              )}
-
-              {/* Slim unobtrusive notice above pill if mic unavailable */}
-              {inChatLive.errorMsg && (
-                <div
-                  role="alert"
-                  className="flex w-full items-center justify-between gap-2 rounded-full border px-3.5 py-1.5 text-[12px]"
-                  style={{
-                    backgroundColor: 'rgba(22, 18, 26, 0.88)',
-                    borderColor: 'rgba(248, 113, 113, 0.35)',
-                    color: '#FECACA',
-                    backdropFilter: 'blur(16px)',
-                  }}
-                >
-                  <span className="min-w-0 flex-1 truncate font-medium">{inChatLive.errorMsg}</span>
-                  <button
-                    type="button"
-                    onClick={() => void inChatLive.start()}
-                    className="jv-press jv-focus shrink-0 rounded-full border-0 bg-white/15 px-2.5 py-0.5 text-[11.5px] font-semibold text-white hover:bg-white/25"
-                  >
-                    Retry
-                  </button>
-                </div>
-              )}
-
-              {/* Google Gemini–style Single-Row Floating Dark Luminous Glass Capsule */}
-              <div
-                data-testid="inchat-live-composer"
-                className="jv-gemini-pill flex w-full items-center gap-1 px-2 py-1.5 sm:px-2.5 sm:py-2"
-                style={
-                  {
-                    '--pill-energy': String(
-                      Math.min(
-                        1,
-                        Math.max(
-                          0.18,
-                          inChatLive.micLevel +
-                            (inChatLive.orbState === 'speaking'
-                              ? 0.58
-                              : inChatLive.orbState === 'thinking'
-                                ? 0.34
-                                : 0.14),
-                        ),
-                      ),
-                    ),
-                  } as React.CSSProperties
-                }
-              >
-                {/* 1. Attach (+) */}
-                <Tooltip content="Attach photos or files" side="top">
-                  <button
-                    ref={setLivePlusBtnEl}
-                    type="button"
-                    data-testid="inchat-live-attach-btn"
-                    onClick={() => {
-                      if (menuCloseTimerRef.current !== null) {
-                        window.clearTimeout(menuCloseTimerRef.current);
-                        menuCloseTimerRef.current = null;
-                      }
-                      setPlusMenuOpen((v) => !v);
-                    }}
-                    aria-expanded={plusMenuOpen}
-                    aria-haspopup="menu"
-                    aria-label="Attach photos or files"
-                    className="jv-gemini-pill-btn jv-focus relative z-10 flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-0 bg-transparent"
-                  >
-                    <Plus
-                      size={20}
-                      strokeWidth={1.9}
-                      className={`transition-transform duration-200 ${plusMenuOpen ? 'rotate-45' : ''}`}
-                    />
-                  </button>
-                </Tooltip>
-
-                {/* 2. Camera */}
-                <Tooltip content="Open camera" side="top">
-                  <button
-                    type="button"
-                    data-testid="inchat-live-camera-btn"
-                    onClick={handleOpenCamera}
-                    aria-label="Open camera"
-                    className="jv-gemini-pill-btn jv-focus relative z-10 flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-0 bg-transparent"
-                  >
-                    <Video size={20} strokeWidth={1.85} />
-                  </button>
-                </Tooltip>
-
-                {/* 3. Center Ask Jarvis / Hania Trigger <-> Inline Input */}
-                <div className="relative z-10 flex min-w-0 flex-1 items-center justify-center px-1">
-                  {liveTypeOpen ? (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        submitLiveTypedMessage();
+                  {/* Slim unobtrusive notice above pill if mic unavailable */}
+                  {inChatLive.errorMsg && (
+                    <div
+                      role="alert"
+                      className="flex w-full items-center justify-between gap-2 rounded-full border px-3 py-1 text-[11px] backdrop-blur-xl"
+                      style={{
+                        backgroundColor: 'var(--status-danger-bg)',
+                        borderColor: 'var(--status-danger-border)',
+                        color: 'var(--status-danger)',
                       }}
-                      className="flex w-full items-center gap-1.5"
                     >
-                      <input
-                        ref={liveInlineInputRef}
-                        data-testid="inchat-live-inline-input"
-                        type="text"
-                        value={liveTypeDraft}
-                        onChange={(e) => setLiveTypeDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Escape') {
+                      <span className="min-w-0 flex-1 truncate font-medium">{inChatLive.errorMsg}</span>
+                      <button
+                        type="button"
+                        onClick={() => void inChatLive.start()}
+                        className="jv-press jv-focus shrink-0 rounded-full border-0 px-2.5 py-0.5 text-[11px] font-semibold text-white"
+                        style={{ backgroundColor: profile.accentHex }}
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Frosted Chromatic Glass Live Capsule (sits outside below curved bottom edge) */}
+                  <div
+                    data-testid="inchat-live-composer"
+                    className="jv-gemini-pill flex w-full items-center gap-1 px-2 py-1.5 sm:px-2.5 sm:py-1.5"
+                    style={
+                      {
+                        '--pill-energy': String(
+                          Math.min(
+                            1,
+                            Math.max(
+                              0.18,
+                              inChatLive.micLevel +
+                                (inChatLive.orbState === 'speaking'
+                                  ? 0.58
+                                  : inChatLive.orbState === 'thinking'
+                                    ? 0.34
+                                    : 0.14),
+                            ),
+                          ),
+                        ),
+                      } as React.CSSProperties
+                    }
+                  >
+                    {/* 1. Attach (+) */}
+                    <Tooltip content="Attach photos or files" side="top">
+                      <button
+                        ref={setLivePlusBtnEl}
+                        type="button"
+                        data-testid="inchat-live-attach-btn"
+                        onClick={() => {
+                          if (menuCloseTimerRef.current !== null) {
+                            window.clearTimeout(menuCloseTimerRef.current);
+                            menuCloseTimerRef.current = null;
+                          }
+                          setPlusMenuOpen((v) => !v);
+                        }}
+                        aria-expanded={plusMenuOpen}
+                        aria-haspopup="menu"
+                        aria-label="Attach photos or files"
+                        className="jv-gemini-pill-btn jv-focus relative z-10 flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-0 bg-transparent sm:h-11 sm:w-11"
+                      >
+                        <Plus
+                          size={20}
+                          strokeWidth={1.9}
+                          className={`transition-transform duration-200 ${plusMenuOpen ? 'rotate-45' : ''}`}
+                        />
+                      </button>
+                    </Tooltip>
+
+                    {/* 2. Camera */}
+                    <Tooltip content="Open camera" side="top">
+                      <button
+                        type="button"
+                        data-testid="inchat-live-camera-btn"
+                        onClick={handleOpenCamera}
+                        aria-label="Open camera"
+                        className="jv-gemini-pill-btn jv-focus relative z-10 flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-0 bg-transparent sm:h-11 sm:w-11"
+                      >
+                        <Video size={20} strokeWidth={1.85} />
+                      </button>
+                    </Tooltip>
+
+                    {/* 3. Center Ask Jarvis / Hania Trigger <-> Inline Input */}
+                    <div className="relative z-10 flex min-w-0 flex-1 items-center justify-center px-1">
+                      {liveTypeOpen ? (
+                        <form
+                          onSubmit={(e) => {
                             e.preventDefault();
-                            setLiveTypeOpen(false);
-                          }
-                        }}
-                        onBlur={() => {
-                          if (
-                            !liveTypeDraft.trim() &&
-                            attachedImages.length === 0 &&
-                            attachedFiles.length === 0
-                          ) {
-                            window.setTimeout(() => setLiveTypeOpen(false), 120);
-                          }
-                        }}
-                        placeholder={`Ask ${activeDisplayName}…`}
-                        aria-label={`Ask ${activeDisplayName} during live call`}
-                        autoFocus
-                        className="min-w-0 flex-1 border-0 bg-transparent px-1 text-center text-[15px] font-medium text-white placeholder-white/55 outline-none"
-                      />
-                      {(liveTypeDraft.trim() ||
-                        attachedImages.length > 0 ||
-                        attachedFiles.length > 0) && (
-                        <button
-                          type="submit"
-                          data-testid="inchat-live-inline-send-btn"
-                          aria-label="Send message in live call"
-                          className="jv-press jv-focus flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-0 text-white"
-                          style={{ backgroundColor: profile.accentHex }}
+                            submitLiveTypedMessage();
+                          }}
+                          className="flex w-full items-center gap-1.5"
                         >
-                          <ArrowUp size={15} strokeWidth={2.4} />
+                          <input
+                            ref={liveInlineInputRef}
+                            data-testid="inchat-live-inline-input"
+                            type="text"
+                            value={liveTypeDraft}
+                            onChange={(e) => setLiveTypeDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                e.preventDefault();
+                                setLiveTypeOpen(false);
+                              }
+                            }}
+                            onBlur={() => {
+                              if (
+                                !liveTypeDraft.trim() &&
+                                attachedImages.length === 0 &&
+                                attachedFiles.length === 0
+                              ) {
+                                window.setTimeout(() => setLiveTypeOpen(false), 120);
+                              }
+                            }}
+                            placeholder={`Ask ${activeDisplayName}…`}
+                            aria-label={`Ask ${activeDisplayName} during live call`}
+                            autoFocus
+                            className="jv-gemini-pill-input min-w-0 flex-1 border-0 bg-transparent px-1 text-center text-[15px] font-medium outline-none"
+                          />
+                          {(liveTypeDraft.trim() ||
+                            attachedImages.length > 0 ||
+                            attachedFiles.length > 0) && (
+                            <button
+                              type="submit"
+                              data-testid="inchat-live-inline-send-btn"
+                              aria-label="Send message in live call"
+                              className="jv-press jv-focus flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-0 text-white"
+                              style={{ backgroundColor: profile.accentHex }}
+                            >
+                              <ArrowUp size={15} strokeWidth={2.4} />
+                            </button>
+                          )}
+                        </form>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid="inchat-live-ask-btn"
+                          onClick={() => {
+                            setLiveTypeOpen(true);
+                            window.requestAnimationFrame(() => liveInlineInputRef.current?.focus());
+                          }}
+                          aria-label={`Type prompt for ${activeDisplayName}`}
+                          className="jv-focus flex h-10 w-full min-w-0 items-center justify-center rounded-full border-0 bg-transparent px-2 text-center transition-colors hover:bg-[var(--pill-hover)] sm:h-11"
+                        >
+                          <span
+                            className="truncate text-[14.5px] font-medium tracking-[-0.01em]"
+                            style={{
+                              color: inChatLive.interimTranscript
+                                ? 'var(--pill-ink)'
+                                : 'var(--pill-ink-muted)',
+                            }}
+                          >
+                            {inChatLive.interimTranscript
+                              ? `“${inChatLive.interimTranscript}”`
+                              : inChatLive.orbState === 'speaking'
+                                ? `${activeDisplayName} speaking…`
+                                : inChatLive.orbState === 'thinking'
+                                  ? `${activeDisplayName} thinking…`
+                                  : inChatLive.conn === 'connecting'
+                                    ? 'Connecting…'
+                                    : inChatLive.muted
+                                      ? `Mic muted · Ask ${activeDisplayName}`
+                                      : `Ask ${activeDisplayName}`}
+                          </span>
                         </button>
                       )}
-                    </form>
-                  ) : (
-                    <button
-                      type="button"
-                      data-testid="inchat-live-ask-btn"
-                      onClick={() => {
-                        setLiveTypeOpen(true);
-                        window.requestAnimationFrame(() => liveInlineInputRef.current?.focus());
-                      }}
-                      aria-label={`Type prompt for ${activeDisplayName}`}
-                      className="jv-focus flex h-11 w-full min-w-0 items-center justify-center rounded-full border-0 bg-transparent px-2 text-center transition-colors hover:bg-white/[0.06]"
-                    >
-                      <span
-                        className={`truncate text-[15px] font-medium tracking-[-0.01em] ${
-                          inChatLive.interimTranscript ? 'text-white' : 'text-white/75'
-                        }`}
+                    </div>
+
+                    {/* 4. Mic Mute / Unmute */}
+                    <Tooltip content={inChatLive.muted ? 'Unmute microphone' : 'Mute microphone'} side="top">
+                      <button
+                        type="button"
+                        data-testid="inchat-live-mute-btn"
+                        onClick={inChatLive.toggleMute}
+                        aria-label={inChatLive.muted ? 'Unmute microphone' : 'Mute microphone'}
+                        aria-pressed={inChatLive.muted}
+                        className="jv-gemini-pill-btn jv-focus relative z-10 flex h-10 w-10 shrink-0 items-center justify-center rounded-full sm:h-11 sm:w-11"
+                        style={{
+                          backgroundColor: inChatLive.muted
+                            ? effectiveDark
+                              ? 'rgba(239, 68, 68, 0.26)'
+                              : 'rgba(220, 38, 38, 0.14)'
+                            : 'var(--pill-mic-bg)',
+                          border: `1px solid ${
+                            inChatLive.muted
+                              ? effectiveDark
+                                ? 'rgba(248, 113, 113, 0.42)'
+                                : 'rgba(220, 38, 38, 0.34)'
+                              : 'var(--pill-mic-border)'
+                          }`,
+                          color: inChatLive.muted
+                            ? effectiveDark
+                              ? '#FCA5A5'
+                              : '#B91C1C'
+                            : 'var(--pill-mic-ink)',
+                        }}
                       >
-                        {inChatLive.interimTranscript
-                          ? `“${inChatLive.interimTranscript}”`
-                          : inChatLive.orbState === 'speaking'
-                            ? `${activeDisplayName} speaking…`
-                            : inChatLive.orbState === 'thinking'
-                              ? `${activeDisplayName} thinking…`
-                              : inChatLive.conn === 'connecting'
-                                ? 'Connecting…'
-                                : inChatLive.muted
-                                  ? `Mic muted · Ask ${activeDisplayName}`
-                                  : `Ask ${activeDisplayName}`}
-                      </span>
-                    </button>
-                  )}
+                        {inChatLive.muted ? (
+                          <MicOff size={19} strokeWidth={1.95} />
+                        ) : (
+                          <Mic size={19} strokeWidth={1.95} />
+                        )}
+                      </button>
+                    </Tooltip>
+
+                    {/* 5. End Call (X) */}
+                    <Tooltip content="End live voice call" side="top">
+                      <button
+                        type="button"
+                        data-testid="inchat-live-end-btn"
+                        onClick={endInChatLive}
+                        aria-label="End live voice call"
+                        className="jv-gemini-pill-btn jv-focus relative z-10 flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-0 bg-transparent sm:h-11 sm:w-11"
+                      >
+                        <X size={20} strokeWidth={2} />
+                      </button>
+                    </Tooltip>
+                  </div>
                 </div>
+              );
 
-                {/* 4. Mic Mute / Unmute */}
-                <Tooltip content={inChatLive.muted ? 'Unmute microphone' : 'Mute microphone'} side="top">
-                  <button
-                    type="button"
-                    data-testid="inchat-live-mute-btn"
-                    onClick={inChatLive.toggleMute}
-                    aria-label={inChatLive.muted ? 'Unmute microphone' : 'Mute microphone'}
-                    aria-pressed={inChatLive.muted}
-                    className="jv-gemini-pill-btn jv-focus relative z-10 flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-0"
-                    style={{
-                      backgroundColor: inChatLive.muted
-                        ? 'rgba(239, 68, 68, 0.24)'
-                        : activeAssistant === 'hania'
-                          ? 'rgba(244, 114, 182, 0.14)'
-                          : 'rgba(255, 193, 69, 0.14)',
-                      color: inChatLive.muted ? '#FCA5A5' : '#FFFFFF',
-                    }}
-                  >
-                    {inChatLive.muted ? (
-                      <MicOff size={19} strokeWidth={1.95} />
-                    ) : (
-                      <Mic size={19} strokeWidth={1.95} />
-                    )}
-                  </button>
-                </Tooltip>
-
-                {/* 5. End Call (X) */}
-                <Tooltip content="End live voice call" side="top">
-                  <button
-                    type="button"
-                    data-testid="inchat-live-end-btn"
-                    onClick={endInChatLive}
-                    aria-label="End live voice call"
-                    className="jv-gemini-pill-btn jv-focus relative z-10 flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-0 bg-transparent text-white/90 hover:bg-white/15 hover:text-white"
-                  >
-                    <X size={20} strokeWidth={2} />
-                  </button>
-                </Tooltip>
-              </div>
-            </div>
+              return !isDesktopViewport && liveDockPortalEl
+                ? createPortal(liveDockContent, liveDockPortalEl)
+                : liveDockContent;
+            })()
           ) : (
             <div
               ref={(node) => {
@@ -3081,17 +3116,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         style={{
                           background:
                             activeAssistant === 'hania'
-                              ? 'linear-gradient(145deg, #251924 0%, #140E17 100%)'
-                              : 'linear-gradient(145deg, #241C16 0%, #130F14 100%)',
+                              ? 'linear-gradient(135deg, rgba(255, 116, 164, 0.92) 0%, rgba(192, 53, 104, 0.95) 100%)'
+                              : 'linear-gradient(135deg, rgba(255, 166, 74, 0.92) 0%, rgba(200, 82, 29, 0.95) 100%)',
                           borderColor:
                             activeAssistant === 'hania'
-                              ? 'rgba(244, 114, 182, 0.48)'
-                              : 'rgba(255, 186, 86, 0.48)',
+                              ? 'rgba(255, 224, 238, 0.55)'
+                              : 'rgba(255, 238, 200, 0.55)',
                           color: '#FFFFFF',
                           boxShadow:
                             activeAssistant === 'hania'
-                              ? '0 4px 14px rgba(230, 86, 139, 0.30), inset 0 1px 0 rgba(255, 224, 238, 0.22)'
-                              : '0 4px 14px rgba(245, 158, 11, 0.30), inset 0 1px 0 rgba(255, 238, 200, 0.22)',
+                              ? '0 4px 14px rgba(192, 53, 104, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.42)'
+                              : '0 4px 14px rgba(200, 82, 29, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.42)',
                         }}
                       >
                         <AudioLines size={16} strokeWidth={2.2} />

@@ -11,6 +11,8 @@ export function hasDesktopFinePointer(win?: unknown): boolean {
         ? window
         : undefined;
   if (!target || typeof target !== 'object') return false;
+  const winWidth = (target as { innerWidth?: unknown }).innerWidth;
+  if (typeof winWidth === 'number' && winWidth < 640) return false;
   const matchMediaFn = (target as { matchMedia?: (q: string) => { matches: boolean } }).matchMedia;
   if (typeof matchMediaFn !== 'function') return false;
   try {

@@ -187,7 +187,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
               border: '1px solid var(--border-card, #3D3025)',
               boxShadow: '0 8px 24px rgba(0, 0, 0, 0.28)',
             }}
-            className="pointer-events-none max-w-[240px] rounded-[9px] px-2.5 py-1 text-[11.5px] font-semibold tracking-wide whitespace-nowrap"
+            className="pointer-events-none hidden max-w-[240px] rounded-[9px] px-2.5 py-1 text-[11.5px] font-semibold tracking-wide whitespace-nowrap sm:block"
           >
             {content}
           </div>

@@ -1381,6 +1381,12 @@ test('pullNewChat detects bottom scroll position and computes rubber-band pull p
   const mid = computePullNewChatState(PULL_NEW_CHAT_THRESHOLD_PX / 2);
   assert.equal(mid.armed, false);
   assert.ok(mid.visualOffset > 0 && mid.visualOffset < PULL_NEW_CHAT_MAX_VISUAL_PX);
+
+  const { isMobilePullNewChatEnabled } = await import('../pullNewChat.ts');
+  assert.equal(isMobilePullNewChatEnabled(390), true);
+  assert.equal(isMobilePullNewChatEnabled(767), true);
+  assert.equal(isMobilePullNewChatEnabled(768), false);
+  assert.equal(isMobilePullNewChatEnabled(1440), false);
   assert.equal(mid.progress, 0.5);
 
   const armed = computePullNewChatState(PULL_NEW_CHAT_THRESHOLD_PX + 10);
@@ -2626,6 +2632,13 @@ test('tooltip gating blocks touch and coarse pointers while allowing desktop mou
       matchMedia: (q: string) => ({ matches: q.includes('pointer: fine') }),
     }),
     true,
+  );
+  assert.equal(
+    hasDesktopFinePointer({
+      innerWidth: 390,
+      matchMedia: (q: string) => ({ matches: q.includes('pointer: fine') }),
+    }),
+    false,
   );
   assert.equal(
     hasDesktopFinePointer({

@@ -555,9 +555,9 @@ export const HologramCanvas: React.FC<HologramCanvasProps> = ({
 
   const sizeClasses =
     variant === 'home-compact'
-      ? 'h-[118px] w-[118px] sm:h-[140px] sm:w-[140px]'
+      ? 'h-[68px] w-[68px] sm:h-[78px] sm:w-[78px]'
       : variant === 'home-stage'
-        ? 'h-[210px] w-[210px] sm:h-[250px] sm:w-[250px]'
+        ? 'h-[168px] w-[168px] sm:h-[200px] sm:w-[200px]'
         : 'h-[340px] w-[340px] sm:h-[420px] sm:w-[420px] md:h-[460px] md:w-[460px]';
 
   return (

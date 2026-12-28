@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Gemini Live Mobile Voice UI</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #0b0d13;
+      color: #f8fafc;
+      font-family: 'Inter', sans-serif;
+    }
+
+    /* Fullscreen subtle dark gradient background like Gemini Live */
+    .live-bg {
+      position: fixed;
+      inset: 0;
+      background:
+        radial-gradient(ellipse 85% 45% at 50% 100%, rgba(56, 139, 253, 0.22) 0%, rgba(139, 92, 246, 0.14) 38%, rgba(11, 13, 19, 0) 75%),
+        linear-gradient(180deg, #0b0d13 0%, #0e111a 60%, #101524 100%);
+      z-index: 0;
+    }
+
+    /* Bottom Aurora Canvas */
+    #aurora-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 1;
+    }
+
+    /* Floating glassmorphic icon buttons */
+    .controls-dock {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 14px;
+      border-radius: 9999px;
+      background: rgba(17, 22, 34, 0.62);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    }
+
+    .live-pill-btn {
+      width: 52px;
+      height: 52px;
+      border-radius: 9999px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(255, 255, 255, 0.09);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      color: #f1f5f9;
+      transition: transform 0.16s ease, background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+      cursor: pointer;
+    }
+
+    .live-pill-btn:active {
+      transform: scale(0.9);
+    }
+
+    .live-pill-btn:hover {
+      background: rgba(255, 255, 255, 0.18);
+    }
+
+    .live-pill-btn.active {
+      background: rgba(255, 255, 255, 0.94);
+      color: #0f172a;
+      border-color: rgba(255, 255, 255, 0.95);
+      box-shadow: 0 0 22px rgba(147, 197, 253, 0.5);
+    }
+
+    .live-pill-btn.muted {
+      background: rgba(239, 68, 68, 0.18);
+      border-color: rgba(248, 113, 113, 0.4);
+      color: #fca5a5;
+    }
+
+    .live-pill-btn.end-btn {
+      width: 58px;
+      background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
+      border-color: rgba(248, 113, 113, 0.5);
+      color: #ffffff;
+      box-shadow: 0 8px 26px rgba(239, 68, 68, 0.48);
+    }
+
+    .live-pill-btn.end-btn:hover {
+      background: linear-gradient(135deg, #f87171 0%, #dc2626 100%);
+    }
+
+    .live-pill-btn:active {
+      transform: scale(0.92);
+    }
+
+    .live-pill-btn:hover {
+      background: rgba(255, 255, 255, 0.16);
+    }
+
+    .live-pill-btn.active {
+      background: rgba(255, 255, 255, 0.92);
+      color: #0f172a;
+      border-color: rgba(255, 255, 255, 0.95);
+      box-shadow: 0 0 24px rgba(147, 197, 253, 0.45);
+    }
+
+    .live-pill-btn.end-btn {
+      background: #ef4444;
+      border-color: rgba(248, 113, 113, 0.5);
+      color: #ffffff;
+      box-shadow: 0 8px 28px rgba(239, 68, 68, 0.45);
+    }
+
+    .live-pill-btn.end-btn:hover {
+      background: #dc2626;
+    }
+
+    /* Center Live Waveform Bars */
+    .wave-bar {
+      width: 5px;
+      border-radius: 9999px;
+      background: linear-gradient(180deg, #93c5fd 0%, #c084fc 55%, #f472b6 100%);
+      box-shadow: 0 0 18px rgba(96, 165, 250, 0.55);
+      transition: height 0.08s ease-out;
+    }
+
+    /* Soft pulsing sparkle logo */
+    @keyframes sparkleFloat {
+      0%, 100% { transform: scale(1) rotate(0deg); opacity: 0.9; }
+      50% { transform: scale(1.08) rotate(8deg); opacity: 1; }
+    }
+
+    .sparkle-anim {
+      animation: sparkleFloat 3.6s ease-in-out infinite;
+    }
+  </style>
+</head>
+<body class="flex flex-col justify-between min-h-screen relative">
+  <!-- Background & Live Aurora Wave Canvas -->
+  <div class="live-bg"></div>
+  <canvas id="aurora-canvas"></canvas>
+
+  <!-- Top Bar -->
+  <header class="relative z-10 w-full px-5 pt-6 pb-2 flex items-center justify-between">
+    <div class="flex items-center gap-2.5">
+      <!-- Gemini-style 4-point sparkle icon -->
+      <svg class="w-6 h-6 sparkle-anim" viewBox="0 0 24 24" fill="none">
+        <defs>
+          <linearGradient id="sparkleGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#60a5fa" />
+            <stop offset="50%" stop-color="#a78bfa" />
+            <stop offset="100%" stop-color="#f472b6" />
+          </linearGradient>
+        </defs>
+        <path d="M12 2C12.4 7.6 16.4 11.6 22 12C16.4 12.4 12.4 16.4 12 22C11.6 16.4 7.6 12.4 2 12C7.6 11.6 11.6 7.6 12 2Z" fill="url(#sparkleGrad)" />
+      </svg>
+      <span class="text-base font-medium tracking-tight text-white/95">Live</span>
+    </div>
+
+    <!-- Mode Switch Pill (Listening / Speaking / Mic) -->
+    <div class="flex items-center gap-1.5 bg-white/10 backdrop-blur-xl border border-white/10 rounded-full px-2 py-1">
+      <button id="mode-sim" class="text-xs font-medium px-3 py-1 rounded-full bg-white text-slate-900 transition">Speaking</button>
+      <button id="mode-mic" class="text-xs font-medium px-3 py-1 rounded-full text-white/80 hover:text-white transition">Live Mic</button>
+    </div>
+  </header>
+
+  <!-- Center Stage: Status + Minimal Reactive Bars -->
+  <main class="relative z-10 flex-1 flex flex-col items-center justify-center px-6 text-center -mt-8">
+    <p id="status-text" class="text-sm font-medium tracking-wide text-blue-200/80 mb-10 transition-opacity duration-300">
+      Listening & speaking...
+    </p>
+
+    <!-- Minimal Center Voice Bars -->
+    <div id="wave-bars" class="flex items-center justify-center gap-2.5 h-24">
+      <div class="wave-bar" style="height: 20px;"></div>
+      <div class="wave-bar" style="height: 36px;"></div>
+      <div class="wave-bar" style="height: 58px;"></div>
+      <div class="wave-bar" style="height: 40px;"></div>
+      <div class="wave-bar" style="height: 22px;"></div>
+    </div>
+
+    <!-- Subtle Live Caption / Hint -->
+    <p id="caption-text" class="mt-10 max-w-sm text-lg font-normal text-white/85 leading-relaxed min-h-[3.5rem]">
+      “Go ahead, I’m listening.”
+    </p>
+  </main>
+
+  <!-- Bottom Mobile-Style Action Bar -->
+  <footer class="relative z-10 w-full px-5 pb-9 pt-4 flex flex-col items-center justify-center gap-3">
+    <div class="controls-dock">
+      <!-- Camera Toggle -->
+      <button id="btn-cam" class="live-pill-btn" title="Camera" aria-label="Camera">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+        </svg>
+      </button>
+
+      <!-- Screen Share Toggle -->
+      <button id="btn-share" class="live-pill-btn" title="Share screen" aria-label="Share screen">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+        </svg>
+      </button>
+
+      <!-- Pause / Resume Live -->
+      <button id="btn-pause" class="live-pill-btn" title="Pause / Resume" aria-label="Pause">
+        <svg id="icon-pause" class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M10 8v8m4-8v8" />
+        </svg>
+        <svg id="icon-play" class="w-5 h-5 hidden" fill="currentColor" viewBox="0 0 24 24">
+          <path d="M8 5v14l11-7z" />
+        </svg>
+      </button>
+
+      <!-- Mute / Mic Toggle -->
+      <button id="btn-mute" class="live-pill-btn active" title="Microphone" aria-label="Microphone">
+        <svg id="icon-mic-on" class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z" />
+          <path stroke-linecap="round" stroke-linejoin="round" d="M19 10v2a7 7 0 01-14 0v-2m7 9v4m-4 0h8" />
+        </svg>
+        <svg id="icon-mic-off" class="w-5 h-5 hidden" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M1 1l22 22M9 9v3a3 3 0 005.12 2.12M15 9.34V4a3 3 0 00-5.94-.6M17 16.95A7 7 0 015 12v-2m14 0v2a7 7 0 01-.11 1.23M12 19v4m-4 0h8" />
+        </svg>
+      </button>
+
+      <!-- End Live Session -->
+      <button id="btn-end" class="live-pill-btn end-btn" title="End Live" aria-label="End Live">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+  </footer>
+
+  <script>
+    (() => {
+      const canvas = document.getElementById('aurora-canvas');
+      const ctx = canvas.getContext('2d');
+      const waveBars = Array.from(document.querySelectorAll('#wave-bars .wave-bar'));
+      const statusText = document.getElementById('status-text');
+      const captionText = document.getElementById('caption-text');
+
+      const btnSim = document.getElementById('mode-sim');
+      const btnMic = document.getElementById('mode-mic');
+      const btnPause = document.getElementById('btn-pause');
+      const iconPause = document.getElementById('icon-pause');
+      const iconPlay = document.getElementById('icon-play');
+      const btnMute = document.getElementById('btn-mute');
+      const iconMicOn = document.getElementById('icon-mic-on');
+      const iconMicOff = document.getElementById('icon-mic-off');
+      const btnEnd = document.getElementById('btn-end');
+      const btnCam = document.getElementById('btn-cam');
+      const btnShare = document.getElementById('btn-share');
+      let width = 0;
+      let height = 0;
+      let time = 0;
+      let isPaused = false;
+      let isMuted = false;
+      let useMic = false;
+      let audioCtx = null;
+      let analyser = null;
+      let dataArray = null;
+      let micStream = null;
+      let energy = 0.25;
+      let targetEnergy = 0.25;
+
+      function resize() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        width = window.innerWidth;
+        height = window.innerHeight;
+        canvas.width = Math.floor(width * dpr);
+        canvas.height = Math.floor(height * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      window.addEventListener('resize', resize);
+      resize();
+
+      // Enable real-time Microphone via Web Audio API
+      async function enableMic() {
+        try {
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            statusText.textContent = 'Mic not available — using simulation';
+            return;
+          }
+          micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+          const source = audioCtx.createMediaStreamSource(micStream);
+          analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 128;
+          source.connect(analyser);
+          dataArray = new Uint8Array(analyser.frequencyBinCount);
+
+          useMic = true;
+          isMuted = false;
+          updateModeButtons();
+          statusText.textContent = 'Listening to your voice...';
+          captionText.textContent = 'Speak naturally to see the live wave react.';
+        } catch (err) {
+          statusText.textContent = 'Mic permission denied — using simulation';
+          useMic = false;
+          updateModeButtons();
+        }
+      }
+
+      function disableMic() {
+        useMic = false;
+        if (micStream) {
+          micStream.getTracks().forEach(t => t.stop());
+          micStream = null;
+        }
+        if (audioCtx) {
+          audioCtx.close().catch(() => {});
+          audioCtx = null;
+        }
+        analyser = null;
+        updateModeButtons();
+        statusText.textContent = 'Listening & speaking...';
+        captionText.textContent = '“Go ahead, I’m listening.”';
+      }
+
+      function updateModeButtons() {
+        if (useMic) {
+          btnMic.className = 'text-xs font-medium px-3 py-1 rounded-full bg-white text-slate-900 transition';
+          btnSim.className = 'text-xs font-medium px-3 py-1 rounded-full text-white/80 hover:text-white transition';
+        } else {
+          btnSim.className = 'text-xs font-medium px-3 py-1 rounded-full bg-white text-slate-900 transition';
+          btnMic.className = 'text-xs font-medium px-3 py-1 rounded-full text-white/80 hover:text-white transition';
+        }
+      }
+
+      btnSim.addEventListener('click', disableMic);
+      btnMic.addEventListener('click', () => {
+        if (!useMic) enableMic();
+      });
+
+      btnPause.addEventListener('click', () => {
+        isPaused = !isPaused;
+        iconPause.classList.toggle('hidden', isPaused);
+        iconPlay.classList.toggle('hidden', !isPaused);
+        statusText.textContent = isPaused ? 'Paused' : (useMic ? 'Listening to your voice...' : 'Listening & speaking...');
+      });
+
+      btnMute.addEventListener('click', () => {
+        isMuted = !isMuted;
+        btnMute.classList.toggle('active', !isMuted);
+        btnMute.classList.toggle('muted', isMuted);
+        iconMicOn.classList.toggle('hidden', isMuted);
+        iconMicOff.classList.toggle('hidden', !isMuted);
+        statusText.textContent = isMuted ? 'Mic muted' : (useMic ? 'Listening to your voice...' : 'Listening & speaking...');
+      });
+
+      btnCam.addEventListener('click', () => {
+        btnCam.classList.toggle('active');
+        statusText.textContent = btnCam.classList.contains('active')
+          ? 'Camera preview on'
+          : (useMic ? 'Listening to your voice...' : 'Listening & speaking...');
+      });
+
+      btnShare.addEventListener('click', () => {
+        btnShare.classList.toggle('active');
+        statusText.textContent = btnShare.classList.contains('active')
+          ? 'Screen sharing active'
+          : (useMic ? 'Listening to your voice...' : 'Listening & speaking...');
+      });
+
+      btnCam.addEventListener('click', () => {
+        btnCam.classList.toggle('active');
+      });
+
+      btnEnd.addEventListener('click', () => {
+        isPaused = true;
+        iconPause.classList.add('hidden');
+        iconPlay.classList.remove('hidden');
+        disableMic();
+        statusText.textContent = 'Session ended';
+        captionText.textContent = 'Tap play to resume Live mode.';
+      });
+
+      // Draw a single smooth layered aurora wave rising from the bottom
+      function drawAuroraRibbon(baseY, amplitude, freq, speed, phase, colorStops, alpha, blurPx) {
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.filter = `blur(${blurPx}px)`;
+
+        const grad = ctx.createLinearGradient(0, baseY - amplitude * 1.4, width, height);
+        colorStops.forEach(([stop, col]) => grad.addColorStop(stop, col));
+        ctx.fillStyle = grad;
+
+        ctx.beginPath();
+        ctx.moveTo(0, height);
+        const step = 12;
+        for (let x = 0; x <= width + step; x += step) {
+          const nx = x / width;
+          // Higher wave crest near center like Gemini Live
+          const envelope = Math.sin(nx * Math.PI);
+          const wave1 = Math.sin(nx * freq * Math.PI * 2 + time * speed + phase);
+          const wave2 = Math.cos(nx * (freq * 1.7) * Math.PI * 2 - time * (speed * 0.7) + phase * 1.3) * 0.45;
+          const y = baseY - (wave1 + wave2) * amplitude * (0.35 + envelope * 0.95) - envelope * energy * 55;
+          ctx.lineTo(x, y);
+        }
+        ctx.lineTo(width, height);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      function animate() {
+        requestAnimationFrame(animate);
+
+        if (!isPaused && !isMuted) {
+          time += 0.022;
+          if (useMic && analyser && dataArray) {
+            analyser.getByteFrequencyData(dataArray);
+            let sum = 0;
+            for (let i = 0; i < dataArray.length; i++) sum += dataArray[i];
+            const avg = sum / (dataArray.length * 255);
+            targetEnergy = Math.min(1.0, avg * 2.6 + 0.08);
+          } else {
+            // Smooth natural speaking cadence simulation
+            const burst = Math.max(0, Math.sin(time * 1.9) * Math.sin(time * 0.65));
+            targetEnergy = 0.16 + burst * 0.62 + Math.sin(time * 3.1) * 0.06;
+          }
+        } else {
+          time += 0.004;
+          targetEnergy = 0.04;
+        }
+
+        // Smooth easing for liquid feel
+        energy += (targetEnergy - energy) * 0.1;
+
+        ctx.clearRect(0, 0, width, height);
+
+        const base = height * 0.87;
+        const amp = 26 + energy * 68;
+
+        // Back deep violet/blue glow ribbon
+        drawAuroraRibbon(
+          base - 18,
+          amp * 1.15,
+          1.35,
+          1.1,
+          0.2,
+          [
+            [0.0, 'rgba(37, 99, 235, 0.75)'],
+            [0.45, 'rgba(99, 102, 241, 0.85)'],
+            [0.8, 'rgba(168, 85, 247, 0.75)'],
+            [1.0, 'rgba(56, 189, 248, 0.65)']
+          ],
+          0.62,
+          42
+        );
+
+        // Middle cyan-to-magenta liquid ribbon
+        drawAuroraRibbon(
+          base + 8,
+          amp * 0.9,
+          1.8,
+          1.55,
+          2.1,
+          [
+            [0.0, 'rgba(56, 189, 248, 0.9)'],
+            [0.35, 'rgba(59, 130, 246, 0.95)'],
+            [0.68, 'rgba(139, 92, 246, 0.9)'],
+            [1.0, 'rgba(236, 72, 153, 0.75)']
+          ],
+          0.72,
+          26
+        );
+
+        // Front bright luminous highlight edge
+        drawAuroraRibbon(
+          base + 30,
+          amp * 0.62,
+          2.2,
+          1.9,
+          4.0,
+          [
+            [0.0, 'rgba(125, 211, 252, 0.8)'],
+            [0.5, 'rgba(192, 132, 252, 0.95)'],
+            [1.0, 'rgba(244, 114, 182, 0.85)']
+          ],
+          0.55,
+          14
+        );
+
+        // Update center Gemini-style reactive bars
+        waveBars.forEach((bar, i) => {
+          const centerFactor = 1 - Math.abs(i - 2) * 0.24;
+          const waveOffset = Math.sin(time * 4.2 + i * 0.85) * 0.5 + 0.5;
+          const h = isPaused || isMuted
+            ? 8
+            : Math.round(14 + (energy * 76 * centerFactor) * (0.55 + waveOffset * 0.55));
+          bar.style.height = `${h}px`;
+        });
+      }
+
+      animate();
+    })();
+  </script>
+</body>
+</html>
