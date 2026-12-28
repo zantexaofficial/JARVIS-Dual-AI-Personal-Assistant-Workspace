@@ -72,6 +72,9 @@ export const SOUND_LIST: AppSoundMeta[] = [
 ];
 
 const activeAudio = new Map<AppSoundId, HTMLAudioElement>();
+let sharedAudioCtx: AudioContext | null = null;
+let alarmFallbackTimer: number | null = null;
+let audioUnlockInstalled = false;
 
 export interface PlaySoundOptions {
   enabled?: boolean;
@@ -79,8 +82,107 @@ export interface PlaySoundOptions {
   loop?: boolean;
 }
 
+function getSharedAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const Ctx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Ctx) return null;
+  if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+    sharedAudioCtx = new Ctx();
+  }
+  return sharedAudioCtx;
+}
+
+export function unlockAppAudio(): void {
+  const ctx = getSharedAudioContext();
+  if (!ctx) return;
+  try {
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => undefined);
+    }
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    gain.gain.value = 0.0001;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.01);
+  } catch {
+    // Ignore autoplay unlock restrictions
+  }
+}
+
+export function installAudioUnlockListeners(): () => void {
+  if (typeof window === 'undefined' || audioUnlockInstalled) return () => undefined;
+  audioUnlockInstalled = true;
+  const onGesture = () => {
+    unlockAppAudio();
+  };
+  window.addEventListener('pointerdown', onGesture, { passive: true });
+  window.addEventListener('touchstart', onGesture, { passive: true });
+  window.addEventListener('keydown', onGesture, { passive: true });
+  return () => {
+    audioUnlockInstalled = false;
+    window.removeEventListener('pointerdown', onGesture);
+    window.removeEventListener('touchstart', onGesture);
+    window.removeEventListener('keydown', onGesture);
+  };
+}
+
+function playSynthesizedToneBurst(id: AppSoundId, volume: number): void {
+  const ctx = getSharedAudioContext();
+  if (!ctx) return;
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => undefined);
+  }
+  const now = ctx.currentTime;
+  const notes =
+    id === 'task_reminder'
+      ? [
+          { freq: 784, at: 0, dur: 0.16 },
+          { freq: 988, at: 0.18, dur: 0.16 },
+          { freq: 1175, at: 0.36, dur: 0.24 },
+          { freq: 988, at: 0.64, dur: 0.22 },
+        ]
+      : id === 'task_done'
+        ? [
+            { freq: 523.25, at: 0, dur: 0.12 },
+            { freq: 659.25, at: 0.1, dur: 0.16 },
+          ]
+        : [{ freq: 660, at: 0, dur: 0.14 }];
+
+  for (const n of notes) {
+    try {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = id === 'task_reminder' ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(n.freq, now + n.at);
+      gain.gain.setValueAtTime(0.0001, now + n.at);
+      gain.gain.exponentialRampToValueAtTime(Math.max(0.06, volume * 0.28), now + n.at + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + n.at + n.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + n.at);
+      osc.stop(now + n.at + n.dur + 0.02);
+    } catch {
+      // Ignore WebAudio node creation failures
+    }
+  }
+}
+
+function stopFallbackAlarmLoop(): void {
+  if (alarmFallbackTimer !== null && typeof window !== 'undefined') {
+    window.clearInterval(alarmFallbackTimer);
+    alarmFallbackTimer = null;
+  }
+}
+
 export function stopAppSound(id?: AppSoundId): void {
   if (typeof window === 'undefined') return;
+  if (!id || id === 'task_reminder') {
+    stopFallbackAlarmLoop();
+  }
   if (id) {
     const existing = activeAudio.get(id);
     if (existing) {
@@ -100,18 +202,35 @@ export function stopAppSound(id?: AppSoundId): void {
 }
 
 export function playAppSound(id: AppSoundId, options: PlaySoundOptions = {}): boolean {
-  if (typeof window === 'undefined' || typeof Audio === 'undefined') return false;
+  if (typeof window === 'undefined') return false;
   if (options.enabled === false) return false;
 
   const meta = SOUND_CATALOG[id];
   if (!meta) return false;
 
+  const rawVol = typeof options.volume === 'number' ? options.volume : 0.85;
+  const vol = Math.min(1, Math.max(0, rawVol));
+  const shouldLoop = options.loop ?? false;
+
+  const triggerSynthFallback = () => {
+    playSynthesizedToneBurst(id, vol);
+    if (id === 'task_reminder' && shouldLoop && alarmFallbackTimer === null) {
+      alarmFallbackTimer = window.setInterval(() => {
+        playSynthesizedToneBurst('task_reminder', vol);
+      }, 1700);
+    }
+  };
+
+  if (typeof Audio === 'undefined') {
+    triggerSynthFallback();
+    return true;
+  }
+
   try {
     stopAppSound(id);
     const audio = new Audio(meta.src);
-    const rawVol = typeof options.volume === 'number' ? options.volume : 0.85;
-    audio.volume = Math.min(1, Math.max(0, rawVol));
-    audio.loop = options.loop ?? false;
+    audio.volume = vol;
+    audio.loop = shouldLoop;
 
     activeAudio.set(id, audio);
     audio.onended = () => {
@@ -123,6 +242,7 @@ export function playAppSound(id: AppSoundId, options: PlaySoundOptions = {}): bo
       if (activeAudio.get(id) === audio) {
         activeAudio.delete(id);
       }
+      triggerSynthFallback();
     };
 
     const result = audio.play();
@@ -131,11 +251,13 @@ export function playAppSound(id: AppSoundId, options: PlaySoundOptions = {}): bo
         if (activeAudio.get(id) === audio) {
           activeAudio.delete(id);
         }
+        triggerSynthFallback();
       });
     }
     return true;
   } catch {
-    return false;
+    triggerSynthFallback();
+    return true;
   }
 }
 

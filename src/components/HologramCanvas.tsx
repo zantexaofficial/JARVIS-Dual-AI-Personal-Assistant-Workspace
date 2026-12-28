@@ -12,6 +12,8 @@ interface HologramCanvasProps {
   inputAnalyserRef: React.MutableRefObject<AnalyserNode | null>;
   outputAnalyserRef: React.MutableRefObject<AnalyserNode | null>;
   pulseNonce?: number;
+  variant?: 'full' | 'home-stage' | 'home-compact';
+  testId?: string;
   onClick?: () => void;
 }
 
@@ -42,6 +44,8 @@ export const HologramCanvas: React.FC<HologramCanvasProps> = ({
   inputAnalyserRef,
   outputAnalyserRef,
   pulseNonce = 0,
+  variant = 'full',
+  testId = 'hologram-canvas',
   onClick,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -119,8 +123,13 @@ export const HologramCanvas: React.FC<HologramCanvasProps> = ({
     let targetCameraZ = 7.8;
     camera.position.z = targetCameraZ;
 
-    // 2. WebGL Renderer with Alpha transparency (seamless for light/dark theme)
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    // 2. WebGL Renderer with Alpha transparency & safe fallback on restricted devices
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    } catch {
+      return undefined;
+    }
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setClearColor(0x000000, 0);
@@ -357,7 +366,7 @@ export const HologramCanvas: React.FC<HologramCanvasProps> = ({
     window.addEventListener('touchend', handleTouchEnd);
     container.addEventListener('wheel', handleWheel, { passive: true });
 
-    // Handle Resize
+    // Handle Resize + ResizeObserver for responsive Home variants
     const handleResize = () => {
       if (!container) return;
       const newW = container.clientWidth || 380;
@@ -367,6 +376,8 @@ export const HologramCanvas: React.FC<HologramCanvasProps> = ({
       renderer.setSize(newW, newH);
     };
     window.addEventListener('resize', handleResize);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleResize) : null;
+    ro?.observe(container);
 
     // Audio Analysis buffer
     const freqData = new Uint8Array(128);
@@ -506,6 +517,7 @@ export const HologramCanvas: React.FC<HologramCanvasProps> = ({
 
     return () => {
       cancelAnimationFrame(animationFrameId);
+      ro?.disconnect();
       window.removeEventListener('resize', handleResize);
       container.removeEventListener('mousedown', handleMouseDown);
       window.removeEventListener('mousemove', handleMouseMove);
@@ -541,10 +553,19 @@ export const HologramCanvas: React.FC<HologramCanvasProps> = ({
     };
   }, [assistant]);
 
+  const sizeClasses =
+    variant === 'home-compact'
+      ? 'h-[118px] w-[118px] sm:h-[140px] sm:w-[140px]'
+      : variant === 'home-stage'
+        ? 'h-[210px] w-[210px] sm:h-[250px] sm:w-[250px]'
+        : 'h-[340px] w-[340px] sm:h-[420px] sm:w-[420px] md:h-[460px] md:w-[460px]';
+
   return (
     <div
+      data-testid={testId}
+      data-assistant={assistant}
       onClick={onClick}
-      className="relative flex h-[340px] w-[340px] cursor-grab items-center justify-center active:cursor-grabbing sm:h-[420px] sm:w-[420px] md:h-[460px] md:w-[460px]"
+      className={`relative flex shrink-0 cursor-grab items-center justify-center active:cursor-grabbing ${sizeClasses}`}
     >
       <div
         ref={containerRef}

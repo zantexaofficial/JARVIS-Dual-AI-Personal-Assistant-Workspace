@@ -240,9 +240,9 @@ export const WorkspaceSkeleton: React.FC<WorkspaceSkeletonProps> = ({
           </div>
 
           {/* Bottom Anchored Composer Skeleton */}
-          <div className="mx-auto mb-16 w-full max-w-[720px] shrink-0 px-3 sm:px-6 md:mb-5">
+          <div className="mx-auto mb-3.5 w-full max-w-[720px] shrink-0 px-3 sm:px-6 md:mb-5">
             <div
-              className="rounded-[24px] border px-4 py-3.5"
+              className="rounded-[28px] border px-4 py-3.5"
               style={{
                 backgroundColor: 'var(--bg-composer)',
                 borderColor: 'var(--border-card)',
@@ -264,24 +264,6 @@ export const WorkspaceSkeleton: React.FC<WorkspaceSkeletonProps> = ({
           </div>
         </div>
       </div>
-
-      {/* Mobile Bottom Footer Skeleton */}
-      <nav
-        aria-hidden="true"
-        className="fixed right-0 bottom-0 left-0 z-30 grid h-[calc(3.5rem+env(safe-area-inset-bottom))] grid-cols-5 items-center border-0 px-3 pb-[env(safe-area-inset-bottom)] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] md:hidden"
-        style={{
-          backgroundColor: 'var(--bg-editor)',
-          boxShadow: isDarkUi
-            ? '0 -1px 0 rgba(255, 255, 255, 0.06)'
-            : '0 -1px 0 var(--border-soft)',
-        }}
-      >
-        {[0, 1, 2, 3, 4].map((idx) => (
-          <div key={idx} className="flex items-center justify-center">
-            <SkeletonBlock className="h-8 w-12 rounded-full" delayMs={220 + idx * 40} />
-          </div>
-        ))}
-      </nav>
     </div>
   );
 };

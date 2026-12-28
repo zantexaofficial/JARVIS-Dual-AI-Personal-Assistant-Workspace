@@ -33,6 +33,7 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Video,
   Volume2,
   Wand2,
   WifiOff,
@@ -132,6 +133,10 @@ import {
 } from '../utils/skills.ts';
 import type { DrawerDragTargets } from '../utils/navigation.ts';
 import { WinterSnowOverlay, type WinterSnowHandle } from './WinterSnowOverlay.tsx';
+import { HologramCanvas } from './HologramCanvas.tsx';
+import { GeminiAuroraWave } from './GeminiAuroraWave.tsx';
+import { Tooltip } from './Tooltip.tsx';
+import { useLiveVoiceSession } from '../utils/useLiveVoiceSession.ts';
 
 interface HomeViewProps {
   conversations: Conversation[];
@@ -177,6 +182,12 @@ interface HomeViewProps {
     value: AppSettings['voice'][K],
   ) => void;
   onOpenLiveVoice: () => void;
+  onAppendLiveMessage?: (
+    role: 'user' | 'assistant',
+    text: string,
+    via: 'voice' | 'typed',
+    attachments?: ChatAttachment[],
+  ) => void;
   onOpenProjectInIde: (projectId: string) => void;
   onCloseRightPanel: () => void;
   onOpenRightPanel?: () => void;
@@ -457,6 +468,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onUpdateAiSetting,
   onUpdateVoiceSetting,
   onOpenLiveVoice,
+  onAppendLiveMessage,
   onOpenProjectInIde,
   onCloseRightPanel,
   onOpenRightPanel,
@@ -513,6 +525,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const plusButtonRef = useRef<HTMLButtonElement | null>(null);
   const [plusBtnEl, setPlusBtnEl] = useState<HTMLButtonElement | null>(null);
+  const [livePlusBtnEl, setLivePlusBtnEl] = useState<HTMLButtonElement | null>(null);
+  const liveInlineInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [textareaEl, setTextareaEl] = useState<HTMLTextAreaElement | null>(null);
   const composerRef = useRef<HTMLDivElement | null>(null);
@@ -598,6 +612,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const effectiveDark = resolveEffectiveTheme(settings.appearance.theme, systemPrefersDark) === 'dark';
   const winterEnabled = settings.appearance.winterTheme !== false;
 
+  const [inChatLiveOpen, setInChatLiveOpen] = useState(false);
+  const [liveTypeOpen, setLiveTypeOpen] = useState(false);
+  const [liveTypeDraft, setLiveTypeDraft] = useState('');
+
   const activeConv = activeConversationId
     ? conversations.find((c) => c.id === activeConversationId)
     : undefined;
@@ -614,7 +632,48 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const hasMessages = (activeConv?.messages.length ?? 0) > 0;
   const hasDraft = draft.trim().length > 0;
   const hasReady = hasDraft || attachedImages.length > 0 || attachedFiles.length > 0;
-  const inputActive = composerFocused || hasDraft || dictating || plusMenuOpen;
+  const inputActive = composerFocused || hasDraft || dictating || plusMenuOpen || inChatLiveOpen;
+
+  const inChatLive = useLiveVoiceSession({
+    activeAssistant,
+    memories,
+    sharedMessages: activeConv?.messages ?? [],
+    settings,
+    onAppendMessage: (role, text, via, attachments) => {
+      if (onAppendLiveMessage) {
+        onAppendLiveMessage(role, text, via, attachments);
+      } else if (role === 'user') {
+        onSendMessage(text, via, attachments);
+      }
+    },
+  });
+
+  const startInChatLive = () => {
+    setPlusMenuOpen(false);
+    setLiveTypeOpen(false);
+    setLiveTypeDraft('');
+    setInChatLiveOpen(true);
+    void inChatLive.start();
+  };
+
+  const endInChatLive = () => {
+    inChatLive.end();
+    setInChatLiveOpen(false);
+    setLiveTypeOpen(false);
+    setLiveTypeDraft('');
+  };
+
+  const submitLiveTypedMessage = (overrideText?: string) => {
+    const clean = (overrideText ?? liveTypeDraft).trim();
+    const pendingMedia = [...attachedImages, ...attachedFiles];
+    if (!clean && pendingMedia.length === 0) return;
+    setLiveTypeDraft('');
+    setLiveTypeOpen(false);
+    setAttachedImages([]);
+    setAttachedFiles([]);
+    setAttachmentNotice(null);
+    void inChatLive.sendText(clean, pendingMedia);
+  };
 
   const activeSkill = getSkillDefinition(activeSkillId);
   const slashQuery = parseSlashTrigger(draft);
@@ -899,12 +958,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
   // Note: Outside click, Escape, and mutual exclusion for plusMenuOpen are handled
   // directly by FloatingMenu (rendered in FloatingPortal under document.body).
 
-  const handleComposerFocusCapture = () => {
+  const handleComposerFocusCapture = (e: React.FocusEvent<HTMLDivElement>) => {
     if (blurTimerRef.current !== null) {
       window.clearTimeout(blurTimerRef.current);
       blurTimerRef.current = null;
     }
-    setComposerFocused(true);
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT')) {
+      setComposerFocused(true);
+    }
   };
 
   const handleComposerBlurCapture = (e: React.FocusEvent<HTMLDivElement>) => {
@@ -1360,15 +1422,113 @@ export const HomeView: React.FC<HomeViewProps> = ({
         className="relative flex min-w-0 flex-1 flex-col items-center overflow-hidden bg-transparent"
       >
         {/* Interactive Winter Snowfall + Composer Snowdrift + Rolling Snowballs */}
-        {winterEnabled && (
+        {winterEnabled && !inChatLiveOpen && (
           <WinterSnowOverlay
-            enabled={winterEnabled}
+            enabled={winterEnabled && !inChatLiveOpen}
             isDark={effectiveDark}
             reduceMotion={settings.appearance.reduceMotion}
             composerRef={composerRef}
             stageRef={stageMainRef}
             snowHandleRef={snowHandleRef}
           />
+        )}
+
+        {/* Google Gemini-style Bottom Liquid Aurora Wave (active during in-chat Live Voice) */}
+        <GeminiAuroraWave
+          assistant={activeAssistant}
+          active={inChatLiveOpen}
+          state={inChatLive.orbState}
+          micLevel={inChatLive.micLevel}
+          muted={inChatLive.muted}
+          reduceMotion={settings.appearance.reduceMotion}
+          inputAnalyserRef={inChatLive.inputAnalyserRef}
+          outputAnalyserRef={inChatLive.outputAnalyserRef}
+          isDark={effectiveDark}
+        />
+
+        {/* Compact Top 3D Orb Dock during Active Chat Live Voice */}
+        {inChatLiveOpen && hasMessages && (
+          <div
+            data-testid="home-live-compact-dock"
+            className="jv-home-orb-stage relative z-[16] w-full max-w-[720px] shrink-0 px-4 pt-2 sm:px-6"
+          >
+            <div
+              className="flex items-center gap-3 rounded-2xl border px-3 py-1.5 backdrop-blur-md"
+              style={{
+                backgroundColor: effectiveDark ? 'rgba(26, 22, 18, 0.86)' : 'rgba(255, 252, 246, 0.88)',
+                borderColor:
+                  activeAssistant === 'hania'
+                    ? 'rgba(236, 72, 153, 0.34)'
+                    : 'rgba(245, 158, 11, 0.34)',
+                boxShadow:
+                  activeAssistant === 'hania'
+                    ? '0 8px 24px rgba(236, 72, 153, 0.14)'
+                    : '0 8px 24px rgba(245, 158, 11, 0.14)',
+              }}
+            >
+              <div className="flex shrink-0 items-center justify-center">
+                <HologramCanvas
+                  assistant={activeAssistant}
+                  assistantLabel={activeDisplayName}
+                  state={inChatLive.orbState}
+                  micLevel={inChatLive.micLevel}
+                  muted={inChatLive.muted}
+                  inputAnalyserRef={inChatLive.inputAnalyserRef}
+                  outputAnalyserRef={inChatLive.outputAnalyserRef}
+                  pulseNonce={inChatLive.holoPulseNonce}
+                  variant="home-compact"
+                  testId="home-live-orb"
+                  onClick={inChatLive.pulseOrb}
+                />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-full animate-pulse"
+                    style={{ backgroundColor: profile.accentHex }}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate text-[13px] font-bold" style={{ color: 'var(--text-primary)' }}>
+                    {activeDisplayName} Live
+                  </span>
+                  <span
+                    className="rounded-full px-2 py-0.5 text-[10px] font-bold tracking-wider uppercase"
+                    style={{
+                      backgroundColor:
+                        activeAssistant === 'hania'
+                          ? 'rgba(236, 72, 153, 0.14)'
+                          : 'rgba(245, 158, 11, 0.14)',
+                      color: profile.accentStrongHex,
+                    }}
+                  >
+                    {inChatLive.conn === 'connecting'
+                      ? 'Connecting'
+                      : inChatLive.conn === 'error'
+                        ? 'Mic unavailable'
+                        : inChatLive.muted
+                          ? 'Mic muted'
+                          : inChatLive.orbState}
+                  </span>
+                </div>
+                <p
+                  className="mt-1 line-clamp-2 text-[12px] leading-snug"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {inChatLive.interimTranscript
+                    ? `“${inChatLive.interimTranscript}”`
+                    : inChatLive.conn === 'error'
+                      ? `Microphone unavailable — tap Retry above or “Ask ${activeDisplayName}” below.`
+                      : inChatLive.orbState === 'speaking'
+                        ? `${activeDisplayName} is speaking…`
+                        : inChatLive.orbState === 'thinking'
+                          ? `${activeDisplayName} is thinking…`
+                          : inChatLive.muted
+                            ? `Microphone is muted — tap Mic or “Ask ${activeDisplayName}” below.`
+                            : 'Listening hands-free in this chat…'}
+                </p>
+              </div>
+            </div>
+          </div>
         )}
 
         <div
@@ -1399,101 +1559,164 @@ export const HomeView: React.FC<HomeViewProps> = ({
             }}
           >
             {!hasMessages ? (
-              /* Clean Editorial Welcome Stage */
-              <div className="flex flex-1 flex-col items-center justify-center py-2 md:flex-none md:py-0">
-                {(!winterEnabled || dictating || isStreaming) && (
-                  <div
-                    className={
-                      winterEnabled
-                        ? 'flex shrink-0 items-center justify-center'
-                        : 'jv-welcome-orb-slot flex shrink-0 items-center justify-center'
-                    }
-                  >
-                    <AuraOrb
-                      assistant={activeAssistant}
-                      state={dictating ? 'listening' : isStreaming ? 'thinking' : 'idle'}
-                      size={winterEnabled ? 'md' : 'lg'}
-                    />
-                  </div>
-                )}
-
-                {/* Winter Seasonal Greeting (Claude-style starburst above serif headline on mobile & desktop) */}
-                {winterEnabled ? (
-                  <div className="flex flex-col items-center">
-                    <svg
-                      width="36"
-                      height="36"
-                      viewBox="0 0 28 28"
-                      fill="none"
-                      aria-hidden="true"
-                      className="mb-3 shrink-0 md:h-8 md:w-8"
-                    >
-                      {Array.from({ length: 12 }).map((_, rayIdx) => (
-                        <rect
-                          key={rayIdx}
-                          x="13"
-                          y="2"
-                          width="2"
-                          height="8.5"
-                          rx="1"
-                          fill={profile.accentHex}
-                          transform={`rotate(${rayIdx * 30} 14 14)`}
-                        />
-                      ))}
-                    </svg>
-                    <h1
-                      data-testid="desktop-winter-greeting"
-                      className="font-serif-display text-center text-[30px] leading-[1.14] font-medium tracking-[-0.02em] sm:text-[34px] lg:text-[40px]"
-                    >
-                      {resolveSnowGreeting(settings.general.addressMeAs)}
-                    </h1>
-                  </div>
-                ) : (
-                  <h1 className="font-serif-display jv-welcome-title text-center text-[31px] leading-[1.14] font-medium tracking-[-0.02em] sm:text-[38px]">
-                    {getGreetingByHour(new Date().getHours(), settings.general.addressMeAs)}
-                  </h1>
-                )}
-
-                <p
-                  className="mt-1.5 max-w-[440px] text-center text-[13.5px] leading-relaxed font-normal sm:mt-2 sm:text-[14.5px]"
-                  style={{ color: 'var(--text-muted)' }}
+              /* Clean Editorial Welcome Stage — morphs to 3D Jarvis/Hania Orbit during In-Chat Live Voice */
+              inChatLiveOpen ? (
+                <div
+                  data-testid="home-live-welcome-stage"
+                  className="jv-home-orb-stage flex flex-1 flex-col items-center justify-center py-2 text-center md:flex-none md:py-2"
                 >
-                  {greetingHint}
-                </p>
-
-                {/* Mobile quick starter cards stay cleanly above composer */}
-                <div className="mt-5 grid w-full max-w-[640px] grid-cols-2 gap-2.5 md:hidden">
-                  {PROMPT_ITEMS.map(({ label, prompt, icon: Icon }, idx) => (
-                    <button
-                      key={label}
-                      type="button"
-                      onClick={() => handleSubmit(prompt)}
-                      className="jv-card-lift fade-up jv-focus flex flex-col items-start gap-2.5 rounded-2xl border px-3.5 py-3 text-left"
-                      style={{
-                        animationDelay: `${idx * 55}ms`,
-                        backgroundColor: 'var(--bg-card)',
-                        borderColor: 'var(--border-main)',
-                        color: 'var(--text-secondary)',
-                      }}
+                  <HologramCanvas
+                    assistant={activeAssistant}
+                    assistantLabel={activeDisplayName}
+                    state={inChatLive.orbState}
+                    micLevel={inChatLive.micLevel}
+                    muted={inChatLive.muted}
+                    inputAnalyserRef={inChatLive.inputAnalyserRef}
+                    outputAnalyserRef={inChatLive.outputAnalyserRef}
+                    pulseNonce={inChatLive.holoPulseNonce}
+                    variant="home-stage"
+                    testId="home-live-orb"
+                    onClick={inChatLive.pulseOrb}
+                  />
+                  <div
+                    className="mt-1 inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-bold tracking-[0.1em] uppercase"
+                    style={{
+                      backgroundColor: 'var(--bg-card)',
+                      borderColor:
+                        activeAssistant === 'hania'
+                          ? 'rgba(236, 72, 153, 0.34)'
+                          : 'rgba(245, 158, 11, 0.34)',
+                      color: profile.accentStrongHex,
+                    }}
+                  >
+                    <span
+                      className="h-1.5 w-1.5 rounded-full animate-pulse"
+                      style={{ backgroundColor: profile.accentHex }}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {activeDisplayName} ·{' '}
+                      {inChatLive.conn === 'connecting'
+                        ? 'Connecting'
+                        : inChatLive.conn === 'error'
+                          ? 'Mic unavailable'
+                          : inChatLive.muted
+                            ? 'Mic muted'
+                            : inChatLive.orbState}
+                    </span>
+                  </div>
+                  <p
+                    className="mt-2.5 max-w-[420px] px-4 text-[13.5px] leading-relaxed"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {inChatLive.interimTranscript
+                      ? `“${inChatLive.interimTranscript}”`
+                      : inChatLive.conn === 'error'
+                        ? `Microphone unavailable — tap Retry above or “Ask ${activeDisplayName}” below.`
+                        : inChatLive.orbState === 'speaking'
+                          ? `${activeDisplayName} is responding live…`
+                          : inChatLive.orbState === 'thinking'
+                            ? `${activeDisplayName} is processing your request…`
+                            : inChatLive.muted
+                              ? `Mic muted — unmute or tap “Ask ${activeDisplayName}” below to type.`
+                              : `Speak naturally — ${activeDisplayName} is listening in this chat.`}
+                  </p>
+                </div>
+              ) : (
+                <div className="flex flex-1 flex-col items-center justify-center py-2 md:flex-none md:py-0">
+                  {(!winterEnabled || dictating || isStreaming) && (
+                    <div
+                      className={
+                        winterEnabled
+                          ? 'flex shrink-0 items-center justify-center'
+                          : 'jv-welcome-orb-slot flex shrink-0 items-center justify-center'
+                      }
                     >
-                      <span
-                        className="flex h-7 w-7 items-center justify-center rounded-lg"
+                      <AuraOrb
+                        assistant={activeAssistant}
+                        state={dictating ? 'listening' : isStreaming ? 'thinking' : 'idle'}
+                        size={winterEnabled ? 'md' : 'lg'}
+                      />
+                    </div>
+                  )}
+
+                  {/* Winter Seasonal Greeting (Claude-style starburst above serif headline on mobile & desktop) */}
+                  {winterEnabled ? (
+                    <div className="flex flex-col items-center">
+                      <svg
+                        width="36"
+                        height="36"
+                        viewBox="0 0 28 28"
+                        fill="none"
+                        aria-hidden="true"
+                        className="mb-3 shrink-0 md:h-8 md:w-8"
+                      >
+                        {Array.from({ length: 12 }).map((_, rayIdx) => (
+                          <rect
+                            key={rayIdx}
+                            x="13"
+                            y="2"
+                            width="2"
+                            height="8.5"
+                            rx="1"
+                            fill={profile.accentHex}
+                            transform={`rotate(${rayIdx * 30} 14 14)`}
+                          />
+                        ))}
+                      </svg>
+                      <h1
+                        data-testid="desktop-winter-greeting"
+                        className="font-serif-display text-center text-[30px] leading-[1.14] font-medium tracking-[-0.02em] sm:text-[34px] lg:text-[40px]"
+                      >
+                        {resolveSnowGreeting(settings.general.addressMeAs)}
+                      </h1>
+                    </div>
+                  ) : (
+                    <h1 className="font-serif-display jv-welcome-title text-center text-[31px] leading-[1.14] font-medium tracking-[-0.02em] sm:text-[38px]">
+                      {getGreetingByHour(new Date().getHours(), settings.general.addressMeAs)}
+                    </h1>
+                  )}
+
+                  <p
+                    className="mt-1.5 max-w-[440px] text-center text-[13.5px] leading-relaxed font-normal sm:mt-2 sm:text-[14.5px]"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {greetingHint}
+                  </p>
+
+                  {/* Mobile quick starter cards stay cleanly above composer */}
+                  <div className="mt-5 grid w-full max-w-[640px] grid-cols-2 gap-2.5 md:hidden">
+                    {PROMPT_ITEMS.map(({ label, prompt, icon: Icon }, idx) => (
+                      <button
+                        key={label}
+                        type="button"
+                        onClick={() => handleSubmit(prompt)}
+                        className="jv-card-lift fade-up jv-focus flex flex-col items-start gap-2.5 rounded-[18px] border px-3.5 py-3 text-left"
                         style={{
-                          backgroundColor: 'var(--bg-subtle)',
-                          color: profile.accentStrongHex,
-                          boxShadow:
-                            'inset 0 1px 0 rgba(255,255,255,0.45), 0 1px 2px rgba(95,48,16,0.08)',
+                          animationDelay: `${idx * 55}ms`,
+                          backgroundColor: 'var(--bg-card)',
+                          borderColor: 'var(--border-card)',
+                          color: 'var(--text-secondary)',
                         }}
                       >
-                        <Icon size={14} />
-                      </span>
-                      <span className="text-[12.5px] leading-snug font-semibold">
-                        {label}
-                      </span>
-                    </button>
-                  ))}
+                        <span
+                          className="flex h-7.5 w-7.5 items-center justify-center rounded-xl border"
+                          style={{
+                            background: 'linear-gradient(135deg, var(--bg-active-soft), var(--bg-subtle))',
+                            borderColor: 'var(--border-soft)',
+                            color: profile.accentStrongHex,
+                          }}
+                        >
+                          <Icon size={14} />
+                        </span>
+                        <span className="text-[12.5px] leading-snug font-semibold">
+                          {label}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )
             ) : (
               /* Open Editorial Conversation Stream */
               <div className="flex flex-1 flex-col gap-6 pt-2 pb-2">
@@ -2041,536 +2264,848 @@ export const HomeView: React.FC<HomeViewProps> = ({
         {/* Professional auto-hiding Offline Toast notice right above composer */}
         <OfflineToastNotice />
 
-        {/* Claude-Style Floating Chat Composer (seamless matching bottom canvas, zero divider line) */}
+        {/* Floating Chat Composer — smoothly morphs into Google Gemini-style In-Chat Live capsule */}
         <div
-          className={`relative z-[30] w-full max-w-[720px] shrink-0 px-3 sm:px-6 ${
+          className={`relative z-[30] w-full max-w-[720px] shrink-0 px-3 transition-[padding] duration-200 ease-out sm:px-6 ${
             inputActive
-              ? 'pb-[calc(10px+env(safe-area-inset-bottom))] md:pb-3.5'
-              : 'pb-[calc(62px+env(safe-area-inset-bottom))] md:pb-3.5'
-          } ${!hasMessages ? 'jv-welcome-composer-wrap' : ''}`}
+              ? 'pb-[calc(12px+env(safe-area-inset-bottom))] md:pb-4'
+              : 'pb-[calc(16px+env(safe-area-inset-bottom))] md:pb-5'
+          } ${!hasMessages && !inChatLiveOpen ? 'jv-welcome-composer-wrap' : ''}`}
         >
-          <div
-            ref={(node) => {
-              composerRef.current = node;
-              setComposerEl(node);
-            }}
-            onFocusCapture={handleComposerFocusCapture}
-            onBlurCapture={handleComposerBlurCapture}
-            onPaste={handleComposerPaste}
-            className="jv-composer relative rounded-[26px] border px-3.5 pt-3 pb-2.5 sm:px-4"
-          >
-            {/* Visually hidden (sr-only) native file inputs so mobile OS pickers & labels work reliably */}
-            <input
-              id={photoInputId}
-              ref={photoInputRef}
-              type="file"
-              accept="image/*"
-              multiple
-              onChange={handleImageAttach}
-              className="sr-only"
-              tabIndex={-1}
-            />
-            <input
-              id={cameraInputId}
-              ref={cameraInputRef}
-              type="file"
-              accept="image/*"
-              capture="environment"
-              onChange={handleImageAttach}
-              className="sr-only"
-              tabIndex={-1}
-            />
-            <input
-              id={fileInputId}
-              ref={fileInputRef}
-              type="file"
-              multiple
-              onChange={handleFileAttach}
-              className="sr-only"
-              tabIndex={-1}
-            />
+          {/* Shared visually hidden native file inputs so both standard composer and Live capsule Attach/Camera work reliably */}
+          <input
+            id={photoInputId}
+            ref={photoInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            onChange={handleImageAttach}
+            className="sr-only"
+            tabIndex={-1}
+          />
+          <input
+            id={cameraInputId}
+            ref={cameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={handleImageAttach}
+            className="sr-only"
+            tabIndex={-1}
+          />
+          <input
+            id={fileInputId}
+            ref={fileInputRef}
+            type="file"
+            multiple
+            onChange={handleFileAttach}
+            className="sr-only"
+            tabIndex={-1}
+          />
 
-            {/* Reusable @floating-ui/react + More Options Menu (bottom sheet <640px) */}
-            <FloatingMenu
-              menuId="composer-plus-menu"
-              open={plusMenuOpen}
-              onClose={() => setPlusMenuOpen(false)}
-              anchorEl={plusBtnEl}
-              returnFocusEl={plusBtnEl}
-              placement="top-start"
-              width={290}
-              maxHeight={420}
-              ariaLabel="More chat options"
-              sheetTitle="Add to chat"
-              sheetSubtitle="Photos, files & assistant tools"
-              testId="composer-plus-menu"
-              items={
-                [
-                  {
-                    id: 'upload-photos',
-                    label: 'Upload photos',
-                    description: 'PNG, JPG, WebP, or paste',
-                    icon: <ImageIcon size={16} />,
-                    htmlFor: photoInputId,
-                    onSelect: scheduleClosePlusMenu,
-                  },
-                  {
-                    id: 'take-photo',
-                    label: 'Take photo',
-                    description: 'Full-screen camera',
-                    icon: <Camera size={16} />,
-                    onSelect: handleOpenCamera,
-                  },
-                  {
-                    id: 'attach-file',
-                    label: 'Attach file',
-                    description: 'PDF, HTML, code, docs, ZIP, or media',
-                    icon: <Paperclip size={16} />,
-                    htmlFor: fileInputId,
-                    onSelect: scheduleClosePlusMenu,
-                  },
-                  {
-                    id: 'web-search',
-                    label: 'Web search',
-                    description: 'Live Google Search grounding',
-                    icon: <Globe size={16} />,
-                    role: 'switch',
-                    checked: settings.ai.webSearchEnabled,
-                    dividerBefore: true,
-                    onSelect: () =>
-                      onUpdateAiSetting('webSearchEnabled', !settings.ai.webSearchEnabled),
-                  },
-                  {
-                    id: 'shared-memory',
-                    label: 'Shared memory',
-                    description: bothAccess
-                      ? `Across ${jarvisLabel} & ${haniaLabel}`
-                      : `Remembered by ${activeDisplayLabel}`,
-                    icon: <Sparkles size={16} />,
-                    role: 'switch',
-                    checked: settings.ai.useMemoryInReplies,
-                    onSelect: () =>
-                      onUpdateAiSetting('useMemoryInReplies', !settings.ai.useMemoryInReplies),
-                  },
-                  {
-                    id: 'code-formatting',
-                    label: 'Code formatting',
-                    description: 'Syntax-highlighted blocks with copy',
-                    icon: <Code2 size={16} />,
-                    role: 'switch',
-                    checked: settings.ai.codeRunnerEnabled,
-                    onSelect: () =>
-                      onUpdateAiSetting('codeRunnerEnabled', !settings.ai.codeRunnerEnabled),
-                  },
-                ] satisfies FloatingMenuItem[]
-              }
-            />
+          {/* Shared @floating-ui/react + Attach Menu (anchored to Live capsule '+' or normal composer '+') */}
+          <FloatingMenu
+            menuId="composer-plus-menu"
+            open={plusMenuOpen}
+            onClose={() => setPlusMenuOpen(false)}
+            anchorEl={inChatLiveOpen ? livePlusBtnEl : plusBtnEl}
+            returnFocusEl={inChatLiveOpen ? livePlusBtnEl : plusBtnEl}
+            placement="top-start"
+            width={290}
+            maxHeight={420}
+            ariaLabel="More chat options"
+            sheetTitle="Add to chat"
+            sheetSubtitle="Photos, files & assistant tools"
+            testId="composer-plus-menu"
+            items={
+              [
+                {
+                  id: 'upload-photos',
+                  label: 'Upload photos',
+                  description: 'PNG, JPG, WebP, or paste',
+                  icon: <ImageIcon size={16} />,
+                  htmlFor: photoInputId,
+                  onSelect: scheduleClosePlusMenu,
+                },
+                {
+                  id: 'take-photo',
+                  label: 'Take photo',
+                  description: 'Full-screen camera',
+                  icon: <Camera size={16} />,
+                  onSelect: handleOpenCamera,
+                },
+                {
+                  id: 'attach-file',
+                  label: 'Attach file',
+                  description: 'PDF, HTML, code, docs, ZIP, or media',
+                  icon: <Paperclip size={16} />,
+                  htmlFor: fileInputId,
+                  onSelect: scheduleClosePlusMenu,
+                },
+                {
+                  id: 'web-search',
+                  label: 'Web search',
+                  description: 'Live Google Search grounding',
+                  icon: <Globe size={16} />,
+                  role: 'switch',
+                  checked: settings.ai.webSearchEnabled,
+                  dividerBefore: true,
+                  onSelect: () =>
+                    onUpdateAiSetting('webSearchEnabled', !settings.ai.webSearchEnabled),
+                },
+                {
+                  id: 'shared-memory',
+                  label: 'Shared memory',
+                  description: bothAccess
+                    ? `Across ${jarvisLabel} & ${haniaLabel}`
+                    : `Remembered by ${activeDisplayLabel}`,
+                  icon: <Sparkles size={16} />,
+                  role: 'switch',
+                  checked: settings.ai.useMemoryInReplies,
+                  onSelect: () =>
+                    onUpdateAiSetting('useMemoryInReplies', !settings.ai.useMemoryInReplies),
+                },
+                {
+                  id: 'code-formatting',
+                  label: 'Code formatting',
+                  description: 'Syntax-highlighted blocks with copy',
+                  icon: <Code2 size={16} />,
+                  role: 'switch',
+                  checked: settings.ai.codeRunnerEnabled,
+                  onSelect: () =>
+                    onUpdateAiSetting('codeRunnerEnabled', !settings.ai.codeRunnerEnabled),
+                },
+              ] satisfies FloatingMenuItem[]
+            }
+          />
 
-            {/* Attachment previews (Photos + Files) */}
-            {(attachedImages.length > 0 || attachedFiles.length > 0) && (
-              <div className="mb-2.5 flex flex-wrap items-center gap-2">
-                {attachedImages.map((img) => (
-                  <div key={img.id} className="group relative">
-                    <button
-                      type="button"
-                      onClick={() => setPreviewFile(attachmentToPreview(img, 'Ready to send'))}
-                      aria-label={`Preview ${img.name}`}
-                      className="jv-focus block overflow-hidden rounded-xl border bg-[var(--bg-subtle)] p-0"
-                      style={{
-                        borderColor: 'var(--border-card)',
-                        boxShadow: 'var(--shadow-card)',
-                      }}
-                    >
-                      <img
-                        src={img.dataUrl}
-                        alt={img.name}
-                        className="h-14 w-14 bg-white object-cover"
-                      />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setAttachedImages((prev) => prev.filter((item) => item.id !== img.id))
-                      }
-                      aria-label={`Remove ${img.name}`}
-                      className="jv-press jv-focus absolute -top-1.5 -right-1.5 flex h-5 w-5 items-center justify-center rounded-full border text-white"
-                      style={{
-                        backgroundColor: 'var(--text-primary)',
-                        borderColor: 'var(--bg-card-solid)',
-                      }}
-                    >
-                      <X size={11} />
-                    </button>
-                  </div>
-                ))}
-
-                {attachedFiles.map((file) => (
-                  <ComposerFileCard
-                    key={file.id}
-                    file={file}
-                    onPreview={() => setPreviewFile(attachmentToPreview(file, 'Ready to send'))}
-                    onRemove={() =>
-                      setAttachedFiles((prev) => prev.filter((item) => item.id !== file.id))
-                    }
-                  />
-                ))}
-              </div>
-            )}
-
-            {attachmentNotice && (
-              <div
-                role="status"
-                className="mb-2 flex items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-[12px]"
-                style={{
-                  backgroundColor: 'var(--status-warn-bg)',
-                  borderColor: 'var(--border-card)',
-                  color: 'var(--status-warn)',
-                }}
-              >
-                <span className="min-w-0 flex-1 truncate font-medium">{attachmentNotice}</span>
-                <button
-                  type="button"
-                  onClick={() => setAttachmentNotice(null)}
-                  aria-label="Dismiss attachment notice"
-                  className="shrink-0 rounded border-0 bg-transparent p-0.5 opacity-80 hover:opacity-100"
-                  style={{ color: 'inherit' }}
-                >
-                  <X size={13} />
-                </button>
-              </div>
-            )}
-
-            {/* Reusable @floating-ui/react "/" Slash Skills Menu (bottom sheet <640px) */}
-            <FloatingMenu
-              menuId="composer-slash-menu"
-              open={slashMenuOpen}
-              onClose={() => setSlashDismissed(true)}
-              anchorEl={composerEl}
-              returnFocusEl={textareaEl}
-              placement={hasMessages ? 'top-start' : 'bottom-start'}
-              width={360}
-              maxHeight={340}
-              ariaLabel="Slash skills"
-              sheetTitle="Skills & Actions"
-              sheetSubtitle={
-                slashQuery ? `Filtering by "/${slashQuery}"` : 'Select a skill to attach to your prompt'
-              }
-              sheetHeaderExtra={
+          {inChatLiveOpen ? (
+            <div className="mx-auto flex w-full max-w-[580px] flex-col items-center gap-2.5">
+              {/* Compact attachment previews above Live capsule (camera shots or uploaded files) */}
+              {(attachedImages.length > 0 || attachedFiles.length > 0) && (
                 <div
-                  className="flex items-center gap-2 rounded-xl border px-3 py-2"
+                  data-testid="inchat-live-attachments"
+                  className="flex w-full flex-wrap items-center justify-center gap-2 rounded-2xl border px-3 py-2"
                   style={{
-                    backgroundColor: 'var(--bg-input)',
-                    borderColor: 'var(--border-input)',
-                    color: 'var(--text-primary)',
+                    backgroundColor: 'rgba(18, 16, 24, 0.84)',
+                    borderColor:
+                      activeAssistant === 'hania'
+                        ? 'rgba(244, 114, 182, 0.28)'
+                        : 'rgba(255, 193, 69, 0.28)',
+                    backdropFilter: 'blur(18px)',
                   }}
                 >
-                  <Search size={15} className="shrink-0 opacity-60" />
-                  <input
-                    type="text"
-                    inputMode="search"
-                    enterKeyHint="search"
-                    aria-label="Filter slash skills"
-                    placeholder="Filter skills (e.g. research, code, plan)…"
-                    value={slashQuery ?? ''}
-                    onChange={(e) => {
-                      const next = e.target.value.replace(/^\/+/, '');
-                      setSlashDismissed(false);
-                      setSlashIndex(0);
-                      setDraft(`/${next}`);
+                  {attachedImages.map((img) => (
+                    <div key={img.id} className="group relative">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewFile(attachmentToPreview(img, 'Ready to share live'))}
+                        aria-label={`Preview ${img.name}`}
+                        className="jv-focus block overflow-hidden rounded-xl border border-white/15 bg-black/40 p-0"
+                      >
+                        <img src={img.dataUrl} alt={img.name} className="h-11 w-11 object-cover" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAttachedImages((prev) => prev.filter((item) => item.id !== img.id))
+                        }
+                        aria-label={`Remove ${img.name}`}
+                        className="jv-press jv-focus absolute -top-1.5 -right-1.5 flex h-5 w-5 items-center justify-center rounded-full border border-white/25 bg-[#191622] text-white"
+                      >
+                        <X size={10} />
+                      </button>
+                    </div>
+                  ))}
+
+                  {attachedFiles.map((file) => (
+                    <div
+                      key={file.id}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1 text-[12px] text-white"
+                    >
+                      <Paperclip size={12} className="opacity-75" />
+                      <span className="max-w-[140px] truncate font-medium">{file.name}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAttachedFiles((prev) => prev.filter((item) => item.id !== file.id))
+                        }
+                        aria-label={`Remove ${file.name}`}
+                        className="rounded-full p-0.5 text-white/75 hover:text-white"
+                      >
+                        <X size={11} />
+                      </button>
+                    </div>
+                  ))}
+
+                  <button
+                    type="button"
+                    data-testid="inchat-live-send-media-btn"
+                    onClick={() => submitLiveTypedMessage()}
+                    aria-label={`Send attachments to ${activeDisplayName}`}
+                    className="jv-press jv-focus ml-1 inline-flex h-8 items-center gap-1.5 rounded-full border-0 px-3 text-[12px] font-semibold text-white"
+                    style={{ backgroundColor: profile.accentHex }}
+                  >
+                    <ArrowUp size={13} strokeWidth={2.4} />
+                    <span>Ask now</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Slim unobtrusive notice above pill if mic unavailable */}
+              {inChatLive.errorMsg && (
+                <div
+                  role="alert"
+                  className="flex w-full items-center justify-between gap-2 rounded-full border px-3.5 py-1.5 text-[12px]"
+                  style={{
+                    backgroundColor: 'rgba(22, 18, 26, 0.88)',
+                    borderColor: 'rgba(248, 113, 113, 0.35)',
+                    color: '#FECACA',
+                    backdropFilter: 'blur(16px)',
+                  }}
+                >
+                  <span className="min-w-0 flex-1 truncate font-medium">{inChatLive.errorMsg}</span>
+                  <button
+                    type="button"
+                    onClick={() => void inChatLive.start()}
+                    className="jv-press jv-focus shrink-0 rounded-full border-0 bg-white/15 px-2.5 py-0.5 text-[11.5px] font-semibold text-white hover:bg-white/25"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+
+              {/* Google Gemini–style Single-Row Floating Dark Luminous Glass Capsule */}
+              <div
+                data-testid="inchat-live-composer"
+                className="jv-gemini-pill flex w-full items-center gap-1 px-2 py-1.5 sm:px-2.5 sm:py-2"
+                style={
+                  {
+                    '--pill-energy': String(
+                      Math.min(
+                        1,
+                        Math.max(
+                          0.18,
+                          inChatLive.micLevel +
+                            (inChatLive.orbState === 'speaking'
+                              ? 0.58
+                              : inChatLive.orbState === 'thinking'
+                                ? 0.34
+                                : 0.14),
+                        ),
+                      ),
+                    ),
+                  } as React.CSSProperties
+                }
+              >
+                {/* 1. Attach (+) */}
+                <Tooltip content="Attach photos or files" side="top">
+                  <button
+                    ref={setLivePlusBtnEl}
+                    type="button"
+                    data-testid="inchat-live-attach-btn"
+                    onClick={() => {
+                      if (menuCloseTimerRef.current !== null) {
+                        window.clearTimeout(menuCloseTimerRef.current);
+                        menuCloseTimerRef.current = null;
+                      }
+                      setPlusMenuOpen((v) => !v);
                     }}
-                    className="w-full min-w-0 border-0 bg-transparent text-[14px] outline-none placeholder:opacity-55"
-                    style={{ color: 'var(--text-primary)' }}
-                  />
-                  {slashQuery && (
+                    aria-expanded={plusMenuOpen}
+                    aria-haspopup="menu"
+                    aria-label="Attach photos or files"
+                    className="jv-gemini-pill-btn jv-focus relative z-10 flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-0 bg-transparent"
+                  >
+                    <Plus
+                      size={20}
+                      strokeWidth={1.9}
+                      className={`transition-transform duration-200 ${plusMenuOpen ? 'rotate-45' : ''}`}
+                    />
+                  </button>
+                </Tooltip>
+
+                {/* 2. Camera */}
+                <Tooltip content="Open camera" side="top">
+                  <button
+                    type="button"
+                    data-testid="inchat-live-camera-btn"
+                    onClick={handleOpenCamera}
+                    aria-label="Open camera"
+                    className="jv-gemini-pill-btn jv-focus relative z-10 flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-0 bg-transparent"
+                  >
+                    <Video size={20} strokeWidth={1.85} />
+                  </button>
+                </Tooltip>
+
+                {/* 3. Center Ask Jarvis / Hania Trigger <-> Inline Input */}
+                <div className="relative z-10 flex min-w-0 flex-1 items-center justify-center px-1">
+                  {liveTypeOpen ? (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        submitLiveTypedMessage();
+                      }}
+                      className="flex w-full items-center gap-1.5"
+                    >
+                      <input
+                        ref={liveInlineInputRef}
+                        data-testid="inchat-live-inline-input"
+                        type="text"
+                        value={liveTypeDraft}
+                        onChange={(e) => setLiveTypeDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setLiveTypeOpen(false);
+                          }
+                        }}
+                        onBlur={() => {
+                          if (
+                            !liveTypeDraft.trim() &&
+                            attachedImages.length === 0 &&
+                            attachedFiles.length === 0
+                          ) {
+                            window.setTimeout(() => setLiveTypeOpen(false), 120);
+                          }
+                        }}
+                        placeholder={`Ask ${activeDisplayName}…`}
+                        aria-label={`Ask ${activeDisplayName} during live call`}
+                        autoFocus
+                        className="min-w-0 flex-1 border-0 bg-transparent px-1 text-center text-[15px] font-medium text-white placeholder-white/55 outline-none"
+                      />
+                      {(liveTypeDraft.trim() ||
+                        attachedImages.length > 0 ||
+                        attachedFiles.length > 0) && (
+                        <button
+                          type="submit"
+                          data-testid="inchat-live-inline-send-btn"
+                          aria-label="Send message in live call"
+                          className="jv-press jv-focus flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-0 text-white"
+                          style={{ backgroundColor: profile.accentHex }}
+                        >
+                          <ArrowUp size={15} strokeWidth={2.4} />
+                        </button>
+                      )}
+                    </form>
+                  ) : (
                     <button
                       type="button"
+                      data-testid="inchat-live-ask-btn"
                       onClick={() => {
-                        setSlashIndex(0);
-                        setDraft('/');
+                        setLiveTypeOpen(true);
+                        window.requestAnimationFrame(() => liveInlineInputRef.current?.focus());
                       }}
-                      aria-label="Clear skill filter"
-                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-0"
-                      style={{
-                        backgroundColor: 'var(--bg-subtle)',
-                        color: 'var(--text-muted)',
-                      }}
+                      aria-label={`Type prompt for ${activeDisplayName}`}
+                      className="jv-focus flex h-11 w-full min-w-0 items-center justify-center rounded-full border-0 bg-transparent px-2 text-center transition-colors hover:bg-white/[0.06]"
                     >
-                      <X size={12} />
+                      <span
+                        className={`truncate text-[15px] font-medium tracking-[-0.01em] ${
+                          inChatLive.interimTranscript ? 'text-white' : 'text-white/75'
+                        }`}
+                      >
+                        {inChatLive.interimTranscript
+                          ? `“${inChatLive.interimTranscript}”`
+                          : inChatLive.orbState === 'speaking'
+                            ? `${activeDisplayName} speaking…`
+                            : inChatLive.orbState === 'thinking'
+                              ? `${activeDisplayName} thinking…`
+                              : inChatLive.conn === 'connecting'
+                                ? 'Connecting…'
+                                : inChatLive.muted
+                                  ? `Mic muted · Ask ${activeDisplayName}`
+                                  : `Ask ${activeDisplayName}`}
+                      </span>
                     </button>
                   )}
                 </div>
-              }
-              emptyMessage={
-                slashQuery ? `No skills match "/${slashQuery}"` : 'No skills available'
-              }
-              testId="slash-skills-menu"
-              preserveExternalFocus
-              activeIndex={slashIndex}
-              onActiveIndexChange={setSlashIndex}
-              header={
-                <div
-                  className="hidden items-center justify-between px-2.5 py-1 text-[11px] font-semibold tracking-wide uppercase sm:flex"
-                  style={{ color: 'var(--text-faint)' }}
-                >
-                  <span>Skills &amp; Actions</span>
-                  <span>Arrow keys · Enter</span>
-                </div>
-              }
-              items={matchedSlashSkills.map((skill, idx) => {
-                const SkillIcon =
-                  skill.command === 'research'
-                    ? Globe
-                    : skill.command === 'code'
-                      ? Code2
-                      : skill.command === 'plan'
-                        ? Calendar
-                        : skill.command === 'summarize'
-                          ? BookOpen
-                          : skill.command === 'brainstorm'
-                            ? Lightbulb
-                            : skill.command === 'blizzard'
-                              ? Wind
-                              : Snowflake;
-                return {
-                  id: skill.id,
-                  label: `/${skill.command} — ${skill.label}`,
-                  description: skill.description,
-                  badge: skill.comingSoon ? 'Coming soon' : skill.badge,
-                  icon: <SkillIcon size={15} />,
-                  role: 'option',
-                  disabled: Boolean(skill.comingSoon),
-                  active: idx === slashIndex,
-                  onSelect: () => applySlashSkill(skill),
-                };
-              })}
-            />
 
-            {/* Removable active skill chip inside composer */}
-            {activeSkill && (
-              <div className="mb-2 flex flex-wrap items-center gap-1.5">
-                <span
-                  data-testid="active-skill-chip"
-                  className="inline-flex h-7 items-center gap-1.5 rounded-full border pl-2.5 pr-1 text-[12px] font-semibold"
-                  style={{
-                    backgroundColor: 'var(--bg-active-soft)',
-                    borderColor: 'var(--border-composer)',
-                    color: profile.accentStrongHex,
-                  }}
-                >
-                  <span className="font-mono">{activeSkill.chipLabel}</span>
-                  <span className="hidden opacity-75 sm:inline">· {activeSkill.label}</span>
+                {/* 4. Mic Mute / Unmute */}
+                <Tooltip content={inChatLive.muted ? 'Unmute microphone' : 'Mute microphone'} side="top">
                   <button
                     type="button"
-                    onClick={() => {
-                      setActiveSkillId(null);
-                      textareaRef.current?.focus();
+                    data-testid="inchat-live-mute-btn"
+                    onClick={inChatLive.toggleMute}
+                    aria-label={inChatLive.muted ? 'Unmute microphone' : 'Mute microphone'}
+                    aria-pressed={inChatLive.muted}
+                    className="jv-gemini-pill-btn jv-focus relative z-10 flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-0"
+                    style={{
+                      backgroundColor: inChatLive.muted
+                        ? 'rgba(239, 68, 68, 0.24)'
+                        : activeAssistant === 'hania'
+                          ? 'rgba(244, 114, 182, 0.14)'
+                          : 'rgba(255, 193, 69, 0.14)',
+                      color: inChatLive.muted ? '#FCA5A5' : '#FFFFFF',
                     }}
-                    aria-label={`Remove ${activeSkill.label} skill`}
-                    className="jv-press jv-focus flex h-6 w-6 items-center justify-center rounded-full border-0 bg-transparent opacity-75 hover:opacity-100 sm:h-5 sm:w-5"
+                  >
+                    {inChatLive.muted ? (
+                      <MicOff size={19} strokeWidth={1.95} />
+                    ) : (
+                      <Mic size={19} strokeWidth={1.95} />
+                    )}
+                  </button>
+                </Tooltip>
+
+                {/* 5. End Call (X) */}
+                <Tooltip content="End live voice call" side="top">
+                  <button
+                    type="button"
+                    data-testid="inchat-live-end-btn"
+                    onClick={endInChatLive}
+                    aria-label="End live voice call"
+                    className="jv-gemini-pill-btn jv-focus relative z-10 flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-0 bg-transparent text-white/90 hover:bg-white/15 hover:text-white"
+                  >
+                    <X size={20} strokeWidth={2} />
+                  </button>
+                </Tooltip>
+              </div>
+            </div>
+          ) : (
+            <div
+              ref={(node) => {
+                composerRef.current = node;
+                setComposerEl(node);
+              }}
+              onFocusCapture={handleComposerFocusCapture}
+              onBlurCapture={handleComposerBlurCapture}
+              onPaste={handleComposerPaste}
+              className="jv-composer jv-composer-morph-in relative rounded-[28px] border px-4 pt-3.5 pb-3 sm:px-4.5"
+            >
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-7 top-0 h-px opacity-75"
+                style={{
+                  background:
+                    activeAssistant === 'hania'
+                      ? 'linear-gradient(90deg, transparent, rgba(240, 106, 152, 0.55), transparent)'
+                      : 'linear-gradient(90deg, transparent, rgba(247, 138, 62, 0.55), transparent)',
+                }}
+              />
+
+              {/* Attachment previews (Photos + Files) */}
+              {(attachedImages.length > 0 || attachedFiles.length > 0) && (
+                <div className="mb-2.5 flex flex-wrap items-center gap-2">
+                  {attachedImages.map((img) => (
+                    <div key={img.id} className="group relative">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewFile(attachmentToPreview(img, 'Ready to send'))}
+                        aria-label={`Preview ${img.name}`}
+                        className="jv-focus block overflow-hidden rounded-xl border bg-[var(--bg-subtle)] p-0"
+                        style={{
+                          borderColor: 'var(--border-card)',
+                          boxShadow: 'var(--shadow-card)',
+                        }}
+                      >
+                        <img
+                          src={img.dataUrl}
+                          alt={img.name}
+                          className="h-14 w-14 bg-white object-cover"
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAttachedImages((prev) => prev.filter((item) => item.id !== img.id))
+                        }
+                        aria-label={`Remove ${img.name}`}
+                        className="jv-press jv-focus absolute -top-1.5 -right-1.5 flex h-5 w-5 items-center justify-center rounded-full border text-white"
+                        style={{
+                          backgroundColor: 'var(--text-primary)',
+                          borderColor: 'var(--bg-card-solid)',
+                        }}
+                      >
+                        <X size={11} />
+                      </button>
+                    </div>
+                  ))}
+
+                  {attachedFiles.map((file) => (
+                    <ComposerFileCard
+                      key={file.id}
+                      file={file}
+                      onPreview={() => setPreviewFile(attachmentToPreview(file, 'Ready to send'))}
+                      onRemove={() =>
+                        setAttachedFiles((prev) => prev.filter((item) => item.id !== file.id))
+                      }
+                    />
+                  ))}
+                </div>
+              )}
+
+              {attachmentNotice && (
+                <div
+                  role="status"
+                  className="mb-2 flex items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-[12px]"
+                  style={{
+                    backgroundColor: 'var(--status-warn-bg)',
+                    borderColor: 'var(--border-card)',
+                    color: 'var(--status-warn)',
+                  }}
+                >
+                  <span className="min-w-0 flex-1 truncate font-medium">{attachmentNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAttachmentNotice(null)}
+                    aria-label="Dismiss attachment notice"
+                    className="shrink-0 rounded border-0 bg-transparent p-0.5 opacity-80 hover:opacity-100"
                     style={{ color: 'inherit' }}
                   >
-                    <X size={12} />
+                    <X size={13} />
                   </button>
-                </span>
-              </div>
-            )}
+                </div>
+              )}
 
-            <label className="block">
-              <span className="sr-only">Message {activeDisplayLabel}</span>
-              <textarea
-                ref={(node) => {
-                  textareaRef.current = node;
-                  setTextareaEl(node);
-                }}
-                value={draft}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  if (winterEnabled && val.length > draft.length) {
-                    snowHandleRef.current?.triggerTypingTremor();
-                  }
-                  setDraft(val);
-                }}
-                enterKeyHint={isMobileTouch ? 'enter' : 'send'}
-                onKeyDown={(e) => {
-                  if (e.key === 'Backspace' && draft.length === 0 && activeSkillId) {
-                    e.preventDefault();
-                    setActiveSkillId(null);
-                    return;
-                  }
-                  if (slashMenuOpen) {
-                    if (e.key === 'ArrowDown') {
-                      e.preventDefault();
-                      setSlashIndex((i) => (i + 1) % matchedSlashSkills.length);
-                      return;
-                    }
-                    if (e.key === 'ArrowUp') {
-                      e.preventDefault();
-                      setSlashIndex((i) => (i - 1 + matchedSlashSkills.length) % matchedSlashSkills.length);
-                      return;
-                    }
-                    if (e.key === 'Enter' || e.key === 'Tab') {
-                      const picked = matchedSlashSkills[slashIndex] ?? matchedSlashSkills[0];
-                      if (picked && !picked.comingSoon) {
-                        e.preventDefault();
-                        applySlashSkill(picked);
-                        return;
-                      }
-                    }
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      setSlashDismissed(true);
-                      return;
-                    }
-                  }
-                  const submit = shouldSubmitOnEnterKey({
-                    key: e.key,
-                    shiftKey: e.shiftKey,
-                    ctrlKey: e.ctrlKey,
-                    metaKey: e.metaKey,
-                    altKey: e.altKey,
-                    isComposing: e.nativeEvent.isComposing,
-                    isMobileTouchDevice: isMobileTouch,
-                  });
-                  if (submit) {
-                    e.preventDefault();
-                    handleSubmit();
-                  } else if (e.key === 'Escape') {
-                    setPlusMenuOpen(false);
-                    e.currentTarget.blur();
-                  }
-                }}
-                placeholder={
-                  activeSkill?.placeholder
-                    ? activeSkill.placeholder
-                    : !hasMessages
-                      ? `Type / for skills, or reply to ${activeDisplayLabel}…`
-                      : `Reply to ${activeDisplayLabel}…`
+              {/* Reusable @floating-ui/react "/" Slash Skills Menu (bottom sheet <640px) */}
+              <FloatingMenu
+                menuId="composer-slash-menu"
+                open={slashMenuOpen}
+                onClose={() => setSlashDismissed(true)}
+                anchorEl={composerEl}
+                returnFocusEl={textareaEl}
+                placement={hasMessages ? 'top-start' : 'bottom-start'}
+                width={360}
+                maxHeight={340}
+                ariaLabel="Slash skills"
+                sheetTitle="Skills & Actions"
+                sheetSubtitle={
+                  slashQuery ? `Filtering by "/${slashQuery}"` : 'Select a skill to attach to your prompt'
                 }
-                rows={1}
-                className="max-h-[180px] min-h-[26px] w-full resize-none overflow-y-auto border-0 bg-transparent text-[15px] leading-[1.5] outline-none placeholder:opacity-65"
-                style={{ color: 'var(--text-primary)' }}
+                sheetHeaderExtra={
+                  <div
+                    className="flex items-center gap-2 rounded-xl border px-3 py-2"
+                    style={{
+                      backgroundColor: 'var(--bg-input)',
+                      borderColor: 'var(--border-input)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <Search size={15} className="shrink-0 opacity-60" />
+                    <input
+                      type="text"
+                      inputMode="search"
+                      enterKeyHint="search"
+                      aria-label="Filter slash skills"
+                      placeholder="Filter skills (e.g. research, code, plan)…"
+                      value={slashQuery ?? ''}
+                      onChange={(e) => {
+                        const next = e.target.value.replace(/^\/+/, '');
+                        setSlashDismissed(false);
+                        setSlashIndex(0);
+                        setDraft(`/${next}`);
+                      }}
+                      className="w-full min-w-0 border-0 bg-transparent text-[14px] outline-none placeholder:opacity-55"
+                      style={{ color: 'var(--text-primary)' }}
+                    />
+                    {slashQuery && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSlashIndex(0);
+                          setDraft('/');
+                        }}
+                        aria-label="Clear skill filter"
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-0"
+                        style={{
+                          backgroundColor: 'var(--bg-subtle)',
+                          color: 'var(--text-muted)',
+                        }}
+                      >
+                        <X size={12} />
+                      </button>
+                    )}
+                  </div>
+                }
+                emptyMessage={
+                  slashQuery ? `No skills match "/${slashQuery}"` : 'No skills available'
+                }
+                testId="slash-skills-menu"
+                preserveExternalFocus
+                activeIndex={slashIndex}
+                onActiveIndexChange={setSlashIndex}
+                header={
+                  <div
+                    className="hidden items-center justify-between px-2.5 py-1 text-[11px] font-semibold tracking-wide uppercase sm:flex"
+                    style={{ color: 'var(--text-faint)' }}
+                  >
+                    <span>Skills &amp; Actions</span>
+                    <span>Arrow keys · Enter</span>
+                  </div>
+                }
+                items={matchedSlashSkills.map((skill, idx) => {
+                  const SkillIcon =
+                    skill.command === 'research'
+                      ? Globe
+                      : skill.command === 'code'
+                        ? Code2
+                        : skill.command === 'plan'
+                          ? Calendar
+                          : skill.command === 'summarize'
+                            ? BookOpen
+                            : skill.command === 'brainstorm'
+                              ? Lightbulb
+                              : skill.command === 'blizzard'
+                                ? Wind
+                                : Snowflake;
+                  return {
+                    id: skill.id,
+                    label: `/${skill.command} — ${skill.label}`,
+                    description: skill.description,
+                    badge: skill.comingSoon ? 'Coming soon' : skill.badge,
+                    icon: <SkillIcon size={15} />,
+                    role: 'option',
+                    disabled: Boolean(skill.comingSoon),
+                    active: idx === slashIndex,
+                    onSelect: () => applySlashSkill(skill),
+                  };
+                })}
               />
-            </label>
 
-            <div className="mt-2.5 flex items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-2">
-                <button
-                  ref={(node) => {
-                    plusButtonRef.current = node;
-                    setPlusBtnEl(node);
-                  }}
-                  type="button"
-                  onClick={() => {
-                    if (menuCloseTimerRef.current !== null) {
-                      window.clearTimeout(menuCloseTimerRef.current);
-                      menuCloseTimerRef.current = null;
-                    }
-                    setPlusMenuOpen((v) => !v);
-                  }}
-                  aria-expanded={plusMenuOpen}
-                  aria-haspopup="menu"
-                  aria-label="More options"
-                  title="Photos, camera, web search, and memory"
-                  className="jv-press jv-focus relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full border transition-all md:h-9 md:w-9"
-                  style={{
-                    backgroundColor: plusMenuOpen ? 'var(--bg-active)' : 'var(--bg-card-solid)',
-                    borderColor: plusMenuOpen ? 'var(--border-composer)' : 'var(--border-card)',
-                    color: plusMenuOpen ? 'var(--accent-strong)' : 'var(--text-secondary)',
-                    boxShadow: '0 1px 3px rgba(95,48,16,0.08)',
-                  }}
-                >
-                  <Plus
-                    size={17}
-                    strokeWidth={2.2}
-                    className={`transition-transform duration-200 ${plusMenuOpen ? 'rotate-45' : ''}`}
-                  />
-                </button>
-
-                {settings.ai.webSearchEnabled && (
-                  <button
-                    type="button"
-                    onClick={() => onUpdateAiSetting('webSearchEnabled', false)}
-                    aria-label="Disable web search"
-                    title="Web search is active — click to turn off"
-                    className="jv-press jv-focus flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition-all md:h-8 md:px-2.5"
+              {/* Removable active skill chip inside composer */}
+              {activeSkill && (
+                <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                  <span
+                    data-testid="active-skill-chip"
+                    className="inline-flex h-7 items-center gap-1.5 rounded-full border pl-2.5 pr-1 text-[12px] font-semibold"
                     style={{
                       backgroundColor: 'var(--bg-active-soft)',
                       borderColor: 'var(--border-composer)',
-                      color: 'var(--accent-strong)',
+                      color: profile.accentStrongHex,
                     }}
                   >
-                    <Globe size={13} />
-                    <span>Web</span>
-                    <X size={12} className="opacity-70" />
-                  </button>
-                )}
-              </div>
+                    <span className="font-mono">{activeSkill.chipLabel}</span>
+                    <span className="hidden opacity-75 sm:inline">· {activeSkill.label}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveSkillId(null);
+                        textareaRef.current?.focus();
+                      }}
+                      aria-label={`Remove ${activeSkill.label} skill`}
+                      className="jv-press jv-focus flex h-6 w-6 items-center justify-center rounded-full border-0 bg-transparent opacity-75 hover:opacity-100 sm:h-5 sm:w-5"
+                      style={{ color: 'inherit' }}
+                    >
+                      <X size={12} />
+                    </button>
+                  </span>
+                </div>
+              )}
 
-              <div className="flex shrink-0 items-center gap-2">
-                <button
-                  type="button"
-                  onClick={toggleDictation}
-                  aria-label={dictating ? 'Stop voice dictation' : 'Voice dictation'}
-                  title="Dictate message"
-                  className="jv-press jv-focus flex h-11 w-11 items-center justify-center rounded-full border-0 transition-colors md:h-9 md:w-9"
-                  style={{
-                    backgroundColor: dictating ? 'var(--status-danger-bg)' : 'var(--bg-subtle)',
-                    color: dictating ? 'var(--status-danger)' : 'var(--text-icon)',
+              <label className="block">
+                <span className="sr-only">Message {activeDisplayLabel}</span>
+                <textarea
+                  ref={(node) => {
+                    textareaRef.current = node;
+                    setTextareaEl(node);
                   }}
-                >
-                  {dictating ? <MicOff size={16} /> : <Mic size={16} />}
-                </button>
+                  value={draft}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (winterEnabled && val.length > draft.length) {
+                      snowHandleRef.current?.triggerTypingTremor();
+                    }
+                    setDraft(val);
+                  }}
+                  enterKeyHint={isMobileTouch ? 'enter' : 'send'}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Backspace' && draft.length === 0 && activeSkillId) {
+                      e.preventDefault();
+                      setActiveSkillId(null);
+                      return;
+                    }
+                    if (slashMenuOpen) {
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setSlashIndex((i) => (i + 1) % matchedSlashSkills.length);
+                        return;
+                      }
+                      if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setSlashIndex((i) => (i - 1 + matchedSlashSkills.length) % matchedSlashSkills.length);
+                        return;
+                      }
+                      if (e.key === 'Enter' || e.key === 'Tab') {
+                        const picked = matchedSlashSkills[slashIndex] ?? matchedSlashSkills[0];
+                        if (picked && !picked.comingSoon) {
+                          e.preventDefault();
+                          applySlashSkill(picked);
+                          return;
+                        }
+                      }
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setSlashDismissed(true);
+                        return;
+                      }
+                    }
+                    const submit = shouldSubmitOnEnterKey({
+                      key: e.key,
+                      shiftKey: e.shiftKey,
+                      ctrlKey: e.ctrlKey,
+                      metaKey: e.metaKey,
+                      altKey: e.altKey,
+                      isComposing: e.nativeEvent.isComposing,
+                      isMobileTouchDevice: isMobileTouch,
+                    });
+                    if (submit) {
+                      e.preventDefault();
+                      handleSubmit();
+                    } else if (e.key === 'Escape') {
+                      setPlusMenuOpen(false);
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  placeholder={
+                    activeSkill?.placeholder
+                      ? activeSkill.placeholder
+                      : !hasMessages
+                        ? `Type / for skills, or reply to ${activeDisplayLabel}…`
+                        : `Reply to ${activeDisplayLabel}…`
+                  }
+                  rows={1}
+                  className="max-h-[180px] min-h-[26px] w-full resize-none overflow-y-auto border-0 bg-transparent text-[15px] leading-[1.5] outline-none placeholder:opacity-65"
+                  style={{ color: 'var(--text-primary)' }}
+                />
+              </label>
 
-                {isStreaming ? (
-                  <button
-                    type="button"
-                    onClick={onStopGeneration}
-                    aria-label="Stop generation"
-                    className="jv-press jv-focus flex h-11 w-11 items-center justify-center rounded-full border-0 text-white md:h-9 md:w-9"
-                    style={{
-                      backgroundColor: '#B3261E',
-                      boxShadow: '0 4px 12px rgba(179,38,30,0.34)',
-                    }}
-                  >
-                    <Square size={12} fill="currentColor" />
-                  </button>
-                ) : hasReady ? (
-                  <button
-                    type="button"
-                    onClick={() => handleSubmit()}
-                    aria-label="Send message"
-                    className="jv-press jv-focus flex h-11 w-11 items-center justify-center rounded-full border-0 transition-all md:h-9 md:w-9"
-                    style={{
-                      backgroundColor: profile.accentHex,
-                      color: '#FFFFFF',
-                      boxShadow: 'var(--shadow-cta)',
-                    }}
-                  >
-                    <ArrowUp size={17} strokeWidth={2.3} />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={onOpenLiveVoice}
-                    aria-label="Open live voice"
-                    title="Live voice call"
-                    className="jv-press jv-focus flex h-11 w-11 items-center justify-center rounded-full border-0 transition-all md:h-9 md:w-9"
-                    style={{
-                      backgroundColor: 'var(--text-primary)',
-                      color: 'var(--bg-card-solid)',
-                      boxShadow: '0 2px 10px rgba(0, 0, 0, 0.16)',
-                    }}
-                  >
-                    <AudioLines size={16} strokeWidth={2.2} />
-                  </button>
-                )}
+              <div className="mt-2.5 flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Tooltip content="Photos, camera, web search, and memory" side="top">
+                    <button
+                      ref={(node) => {
+                        plusButtonRef.current = node;
+                        setPlusBtnEl(node);
+                      }}
+                      type="button"
+                      onClick={() => {
+                        if (menuCloseTimerRef.current !== null) {
+                          window.clearTimeout(menuCloseTimerRef.current);
+                          menuCloseTimerRef.current = null;
+                        }
+                        setPlusMenuOpen((v) => !v);
+                      }}
+                      aria-expanded={plusMenuOpen}
+                      aria-haspopup="menu"
+                      aria-label="More options"
+                      className="jv-press jv-focus relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full border transition-all md:h-9 md:w-9"
+                      style={{
+                        backgroundColor: plusMenuOpen ? 'var(--bg-active)' : 'var(--bg-subtle)',
+                        borderColor: plusMenuOpen ? 'var(--border-composer)' : 'var(--border-soft)',
+                        color: plusMenuOpen ? 'var(--accent-strong)' : 'var(--text-secondary)',
+                      }}
+                    >
+                      <Plus
+                        size={17}
+                        strokeWidth={2.2}
+                        className={`transition-transform duration-200 ${plusMenuOpen ? 'rotate-45' : ''}`}
+                      />
+                    </button>
+                  </Tooltip>
+
+                  {settings.ai.webSearchEnabled && (
+                    <Tooltip content="Web search active — click to turn off" side="top">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateAiSetting('webSearchEnabled', false)}
+                        aria-label="Disable web search"
+                        className="jv-press jv-focus flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition-all md:h-8 md:px-2.5"
+                        style={{
+                          backgroundColor: 'var(--bg-active-soft)',
+                          borderColor: 'var(--border-composer)',
+                          color: 'var(--accent-strong)',
+                        }}
+                      >
+                        <Globe size={13} />
+                        <span>Web</span>
+                        <X size={12} className="opacity-70" />
+                      </button>
+                    </Tooltip>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  <Tooltip content={dictating ? 'Stop voice dictation' : 'Dictate message'} side="top">
+                    <button
+                      type="button"
+                      onClick={toggleDictation}
+                      aria-label={dictating ? 'Stop voice dictation' : 'Voice dictation'}
+                      className="jv-press jv-focus flex h-10 w-10 items-center justify-center rounded-full border transition-colors md:h-9 md:w-9"
+                      style={{
+                        backgroundColor: dictating ? 'var(--status-danger-bg)' : 'var(--bg-subtle)',
+                        borderColor: dictating ? 'var(--status-danger-border)' : 'var(--border-soft)',
+                        color: dictating ? 'var(--status-danger)' : 'var(--text-icon)',
+                      }}
+                    >
+                      {dictating ? <MicOff size={16} /> : <Mic size={16} />}
+                    </button>
+                  </Tooltip>
+
+                  {isStreaming ? (
+                    <Tooltip content="Stop generation" side="top">
+                      <button
+                        type="button"
+                        onClick={onStopGeneration}
+                        aria-label="Stop generation"
+                        className="jv-press jv-focus flex h-10 w-10 items-center justify-center rounded-full border-0 text-white md:h-9 md:w-9"
+                        style={{
+                          backgroundColor: '#B3261E',
+                          boxShadow: '0 4px 12px rgba(179,38,30,0.34)',
+                        }}
+                      >
+                        <Square size={12} fill="currentColor" />
+                      </button>
+                    </Tooltip>
+                  ) : hasReady ? (
+                    <Tooltip content="Send message" side="top">
+                      <button
+                        type="button"
+                        onClick={() => handleSubmit()}
+                        aria-label="Send message"
+                        className="jv-press jv-focus flex h-10 w-10 items-center justify-center rounded-full border-0 transition-all md:h-9 md:w-9"
+                        style={{
+                          background: `linear-gradient(135deg, ${profile.accentHex}, ${profile.accentStrongHex})`,
+                          color: '#FFFFFF',
+                          boxShadow: 'var(--shadow-cta), inset 0 1px 0 rgba(255,255,255,0.28)',
+                        }}
+                      >
+                        <ArrowUp size={17} strokeWidth={2.4} />
+                      </button>
+                    </Tooltip>
+                  ) : (
+                    <Tooltip content="Start in-chat live voice call" side="top">
+                      <button
+                        type="button"
+                        data-testid="composer-live-voice-btn"
+                        onClick={startInChatLive}
+                        aria-label="Start live voice call"
+                        className="jv-press jv-focus flex h-10 w-10 items-center justify-center rounded-full border transition-all md:h-9 md:w-9"
+                        style={{
+                          background:
+                            activeAssistant === 'hania'
+                              ? 'linear-gradient(145deg, #251924 0%, #140E17 100%)'
+                              : 'linear-gradient(145deg, #241C16 0%, #130F14 100%)',
+                          borderColor:
+                            activeAssistant === 'hania'
+                              ? 'rgba(244, 114, 182, 0.48)'
+                              : 'rgba(255, 186, 86, 0.48)',
+                          color: '#FFFFFF',
+                          boxShadow:
+                            activeAssistant === 'hania'
+                              ? '0 4px 14px rgba(230, 86, 139, 0.30), inset 0 1px 0 rgba(255, 224, 238, 0.22)'
+                              : '0 4px 14px rgba(245, 158, 11, 0.30), inset 0 1px 0 rgba(255, 238, 200, 0.22)',
+                        }}
+                      >
+                        <AudioLines size={16} strokeWidth={2.2} />
+                      </button>
+                    </Tooltip>
+                  )}
+                </div>
               </div>
             </div>
-          </div>
+          )}
         </div>
 
         {/* Desktop New-Chat Quick Starter Prompts & Vertical Centering Spacer */}
-        {!hasMessages && (
+        {!hasMessages && !inChatLiveOpen && (
           <div className="jv-welcome-cards-wrap relative z-[12] hidden w-full max-w-[720px] shrink-0 flex-col items-center px-6 md:mb-auto md:flex">
             <div className="grid w-full grid-cols-2 gap-2.5 sm:grid-cols-4">
               {PROMPT_ITEMS.map(({ label, prompt, icon: Icon }, idx) => (
@@ -2578,21 +3113,20 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   key={label}
                   type="button"
                   onClick={() => handleSubmit(prompt)}
-                  className="jv-card-lift jv-welcome-card fade-up jv-focus flex rounded-2xl border text-left"
+                  className="jv-card-lift jv-welcome-card fade-up jv-focus flex rounded-[18px] border text-left"
                   style={{
                     animationDelay: `${idx * 55}ms`,
                     backgroundColor: 'var(--bg-card)',
-                    borderColor: 'var(--border-main)',
+                    borderColor: 'var(--border-card)',
                     color: 'var(--text-secondary)',
                   }}
                 >
                   <span
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+                    className="flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-xl border"
                     style={{
-                      backgroundColor: 'var(--bg-subtle)',
+                      background: 'linear-gradient(135deg, var(--bg-active-soft), var(--bg-subtle))',
+                      borderColor: 'var(--border-soft)',
                       color: profile.accentStrongHex,
-                      boxShadow:
-                        'inset 0 1px 0 rgba(255,255,255,0.45), 0 1px 2px rgba(95,48,16,0.08)',
                     }}
                   >
                     <Icon size={14} />
@@ -2724,18 +3258,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     />
                   )}
                 </div>
-                <button
-                  type="button"
-                  tabIndex={rightOpen ? 0 : -1}
-                  onClick={onCloseRightPanel}
-                  aria-label="Close details panel"
-                  title="Hide workspace panel (Ctrl+Alt+B)"
-                  className="jv-hover jv-press jv-focus flex h-11 w-11 items-center justify-center rounded-full border-0 transition-colors hover:bg-black/5 dark:hover:bg-white/10 lg:h-8 lg:w-8"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  <PanelRightClose size={17} className="hidden lg:block" />
-                  <X size={20} className="lg:hidden" />
-                </button>
+                <Tooltip content="Hide workspace panel (Ctrl+Alt+B)" side="left">
+                  <button
+                    type="button"
+                    tabIndex={rightOpen ? 0 : -1}
+                    onClick={onCloseRightPanel}
+                    aria-label="Close details panel"
+                    className="jv-hover jv-press jv-focus flex h-11 w-11 items-center justify-center rounded-full border-0 transition-colors hover:bg-black/5 dark:hover:bg-white/10 lg:h-8 lg:w-8"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    <PanelRightClose size={17} className="hidden lg:block" />
+                    <X size={20} className="lg:hidden" />
+                  </button>
+                </Tooltip>
               </div>
 
               {/* Claude-Matched Segmented Tab Strip */}
@@ -2916,17 +3451,18 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             </span>
                           </span>
                         </button>
-                        <button
-                          type="button"
-                          tabIndex={rightOpen ? 0 : -1}
-                          onClick={() => activeConv && onLinkProject(activeConv.id, undefined)}
-                          aria-label="Unlink project"
-                          title="Unlink project"
-                          className="jv-hover jv-focus flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border-0 bg-transparent"
-                          style={{ color: 'var(--text-faint)' }}
-                        >
-                          <X size={13} />
-                        </button>
+                        <Tooltip content="Unlink project" side="top">
+                          <button
+                            type="button"
+                            tabIndex={rightOpen ? 0 : -1}
+                            onClick={() => activeConv && onLinkProject(activeConv.id, undefined)}
+                            aria-label="Unlink project"
+                            className="jv-hover jv-focus flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border-0 bg-transparent"
+                            style={{ color: 'var(--text-faint)' }}
+                          >
+                            <X size={13} />
+                          </button>
+                        </Tooltip>
                       </div>
                     ) : (
                       <div
@@ -3009,22 +3545,23 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       })}
                     </div>
 
-                    <button
-                      type="button"
-                      tabIndex={rightOpen ? 0 : -1}
-                      disabled={analyzingWorkspace || !activeConv || activeConv.messages.length === 0}
-                      onClick={() => activeConv && onExtractWorkspaceIntel(activeConv.id)}
-                      title="Extract actionable tasks from this conversation with AI"
-                      className="jv-hover jv-press jv-focus flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-semibold whitespace-nowrap disabled:opacity-45"
-                      style={{
-                        backgroundColor: 'var(--bg-card-solid)',
-                        borderColor: 'var(--border-card)',
-                        color: profile.accentStrongHex,
-                      }}
-                    >
-                      <Wand2 size={12} className={analyzingWorkspace ? 'animate-spin' : ''} />
-                      <span>{analyzingWorkspace ? 'Extracting…' : 'AI extract'}</span>
-                    </button>
+                    <Tooltip content="Extract actionable tasks with AI" side="top">
+                      <button
+                        type="button"
+                        tabIndex={rightOpen ? 0 : -1}
+                        disabled={analyzingWorkspace || !activeConv || activeConv.messages.length === 0}
+                        onClick={() => activeConv && onExtractWorkspaceIntel(activeConv.id)}
+                        className="jv-hover jv-press jv-focus flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-semibold whitespace-nowrap disabled:opacity-45"
+                        style={{
+                          backgroundColor: 'var(--bg-card-solid)',
+                          borderColor: 'var(--border-card)',
+                          color: profile.accentStrongHex,
+                        }}
+                      >
+                        <Wand2 size={12} className={analyzingWorkspace ? 'animate-spin' : ''} />
+                        <span>{analyzingWorkspace ? 'Extracting…' : 'AI extract'}</span>
+                      </button>
+                    </Tooltip>
                   </div>
 
                   {displayedTasks.length > 0 && (
@@ -3130,23 +3667,27 @@ export const HomeView: React.FC<HomeViewProps> = ({
                               </div>
                             </div>
                             {onUpdateTaskReminder && !task.done && (
-                              <button
-                                type="button"
-                                tabIndex={rightOpen ? 0 : -1}
-                                aria-label="Set task reminder"
-                                title={reminderLabel ? `Reminder: ${reminderLabel}` : 'Set reminder'}
-                                onClick={() =>
-                                  setEditingReminderKey(isEditingReminder ? null : taskKey)
-                                }
-                                className="jv-focus rounded border-0 bg-transparent p-1 opacity-65 hover:opacity-100"
-                                style={{
-                                  color: reminderLabel
-                                    ? profile.accentStrongHex
-                                    : 'var(--text-faint)',
-                                }}
+                              <Tooltip
+                                content={reminderLabel ? `Reminder: ${reminderLabel}` : 'Set reminder'}
+                                side="top"
                               >
-                                <Bell size={13} />
-                              </button>
+                                <button
+                                  type="button"
+                                  tabIndex={rightOpen ? 0 : -1}
+                                  aria-label="Set task reminder"
+                                  onClick={() =>
+                                    setEditingReminderKey(isEditingReminder ? null : taskKey)
+                                  }
+                                  className="jv-focus rounded border-0 bg-transparent p-1 opacity-65 hover:opacity-100"
+                                  style={{
+                                    color: reminderLabel
+                                      ? profile.accentStrongHex
+                                      : 'var(--text-faint)',
+                                  }}
+                                >
+                                  <Bell size={13} />
+                                </button>
+                              </Tooltip>
                             )}
                             <button
                               type="button"

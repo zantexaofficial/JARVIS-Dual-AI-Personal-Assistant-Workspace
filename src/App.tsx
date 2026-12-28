@@ -66,6 +66,7 @@ import {
   computeNextRepeatDueAt,
   formatReminderLabel,
   formatRepeatBadge,
+  installAudioUnlockListeners,
   isExplicitReminderIntent,
   parseNaturalReminderTime,
   parseReminderRepeat,
@@ -123,7 +124,6 @@ import {
 import {
   getInitialSidebarState,
   resolveHorizontalSwipeAction,
-  shouldHideMobileFooter,
   sortConversationsByUpdatedAt,
   type DrawerDragTargets,
 } from './utils/navigation.ts';
@@ -140,7 +140,7 @@ import {
   type FailedRequestSnapshot,
 } from './utils/chatRetry.ts';
 import { cleanErrorMessage } from './firebase.ts';
-import { PrimarySidebar, MobileFooterNav } from './components/PrimarySidebar.tsx';
+import { PrimarySidebar } from './components/PrimarySidebar.tsx';
 import { HomeView } from './components/HomeView.tsx';
 import { ProjectsHubView } from './components/ProjectsHubView.tsx';
 import { IdeView } from './components/IdeView.tsx';
@@ -380,10 +380,84 @@ export default function App() {
 
   const [, setReminderClockTick] = useState(0);
   const reminderVoiceAudioRef = useRef<HTMLAudioElement | null>(null);
+  const reminderVoiceTimerRef = useRef<number | null>(null);
+
+  // Unlock HTML5/WebAudio playback on first user pointer/touch gesture (needed on Android/iOS WebViews)
+  useEffect(() => installAudioUnlockListeners(), []);
+
+  const triggerTaskAlarmFeedback = useCallback(
+    (hit: { convId: string; taskId: string; text: string; dueAt: string; repeat?: TaskRepeat }) => {
+      const snapshot = storeRef.current;
+      setActiveReminder(hit);
+
+      if (snapshot.settings.general.soundEffectsEnabled !== false) {
+        playAppSound('task_reminder', {
+          enabled: true,
+          volume: snapshot.settings.general.soundVolume ?? 0.85,
+          loop: true,
+        });
+      }
+
+      if (snapshot.settings.voice.voiceOutputEnabled) {
+        if (reminderVoiceTimerRef.current) window.clearTimeout(reminderVoiceTimerRef.current);
+        reminderVoiceTimerRef.current = window.setTimeout(() => {
+          const activeId = resolveAllowedAssistant(
+            storeRef.current.activeAssistant,
+            storeRef.current.settings.ai.assistantAccess,
+          );
+          const voice = getVoiceForAssistant(activeId, storeRef.current.settings);
+          const speakFallbackBrowser = () => {
+            if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+              try {
+                window.speechSynthesis.cancel();
+                const utter = new SpeechSynthesisUtterance(`Reminder: ${hit.text}`);
+                utter.volume = storeRef.current.settings.voice.volume;
+                utter.rate = storeRef.current.settings.voice.speechSpeed;
+                window.speechSynthesis.speak(utter);
+              } catch {
+                // Ignore SpeechSynthesis errors
+              }
+            }
+          };
+
+          fetch(apiUrl('/api/tts'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              text: `Reminder: ${hit.text}`,
+              assistantId: activeId,
+              voice,
+            }),
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data: { audioBase64?: string | null; fallback?: string } | null) => {
+              if (data?.audioBase64) {
+                stopAppSound('task_reminder');
+                if (reminderVoiceAudioRef.current) {
+                  reminderVoiceAudioRef.current.pause();
+                }
+                const audio = new Audio(`data:audio/wav;base64,${data.audioBase64}`);
+                audio.volume = storeRef.current.settings.voice.volume;
+                audio.playbackRate = storeRef.current.settings.voice.speechSpeed;
+                reminderVoiceAudioRef.current = audio;
+                audio.play().catch(speakFallbackBrowser);
+              } else if (data?.fallback === 'browser') {
+                stopAppSound('task_reminder');
+                speakFallbackBrowser();
+              }
+            })
+            .catch(() => {
+              // Fall back to device speech if cloud TTS is unreachable
+              speakFallbackBrowser();
+            });
+        }, 1600);
+      }
+    },
+    [],
+  );
 
   // Auto task reminder scheduler: checks every 4s + on tab focus, rings, shows popup/notification & optionally speaks aloud
   useEffect(() => {
-    let voiceTimer: number | null = null;
     const checkReminders = () => {
       const nowMs = Date.now();
       const snapshot = storeRef.current;
@@ -432,15 +506,9 @@ export default function App() {
             : c,
         ),
       }));
-      setActiveReminder(hit);
 
-      if (snapshot.settings.general.soundEffectsEnabled !== false) {
-        playAppSound('task_reminder', {
-          enabled: true,
-          volume: snapshot.settings.general.soundVolume ?? 0.85,
-          loop: true,
-        });
-      }
+      triggerTaskAlarmFeedback(hit);
+
       if (snapshot.settings.general.notifications !== false) {
         const repeatTag = formatRepeatBadge(hit.repeat);
         void showBrowserNotification(
@@ -448,47 +516,6 @@ export default function App() {
           hit.text,
           { convId: hit.convId, taskId: hit.taskId, repeat: hit.repeat },
         );
-      }
-      if (snapshot.settings.voice.voiceOutputEnabled) {
-        if (voiceTimer) window.clearTimeout(voiceTimer);
-        voiceTimer = window.setTimeout(() => {
-          const activeId = resolveAllowedAssistant(
-            storeRef.current.activeAssistant,
-            storeRef.current.settings.ai.assistantAccess,
-          );
-          const voice = getVoiceForAssistant(activeId, storeRef.current.settings);
-          fetch(apiUrl('/api/tts'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              text: `Reminder: ${hit.text}`,
-              assistantId: activeId,
-              voice,
-            }),
-          })
-            .then((r) => (r.ok ? r.json() : null))
-            .then((data: { audioBase64?: string | null; fallback?: string } | null) => {
-              if (data?.audioBase64) {
-                stopAppSound('task_reminder');
-                if (reminderVoiceAudioRef.current) {
-                  reminderVoiceAudioRef.current.pause();
-                }
-                const audio = new Audio(`data:audio/wav;base64,${data.audioBase64}`);
-                audio.volume = storeRef.current.settings.voice.volume;
-                audio.playbackRate = storeRef.current.settings.voice.speechSpeed;
-                reminderVoiceAudioRef.current = audio;
-                audio.play().catch(() => {});
-              } else if (data?.fallback === 'browser' && 'speechSynthesis' in window) {
-                stopAppSound('task_reminder');
-                window.speechSynthesis.cancel();
-                const utter = new SpeechSynthesisUtterance(`Reminder: ${hit.text}`);
-                utter.volume = storeRef.current.settings.voice.volume;
-                utter.rate = storeRef.current.settings.voice.speechSpeed;
-                window.speechSynthesis.speak(utter);
-              }
-            })
-            .catch(() => {});
-        }, 1200);
       }
     };
 
@@ -511,9 +538,9 @@ export default function App() {
       window.clearInterval(interval);
       window.clearInterval(labelTick);
       document.removeEventListener('visibilitychange', onVisibilityChange);
-      if (voiceTimer) window.clearTimeout(voiceTimer);
+      if (reminderVoiceTimerRef.current) window.clearTimeout(reminderVoiceTimerRef.current);
     };
-  }, []);
+  }, [triggerTaskAlarmFeedback]);
 
   // Helper to complete a one-time task or advance a repeating (daily/weekdays/weekly) reminder to its next slot
   const applyTaskCompleteOrAdvance = useCallback((convId: string, taskId: string) => {
@@ -624,18 +651,60 @@ export default function App() {
     void syncPendingRemindersToPushServer(pending);
   }, [store.conversations]);
 
-  // Native Android APK background task alarms & notification Done/+5m actions
+  // Native Android APK background task alarms & notification Done/+5m/Received/Tap actions
   useEffect(() => {
     if (!isCapacitorNative()) return;
     void ensureNativeNotificationSetup(false);
-    return subscribeNativeNotificationActions(({ action, convId, taskId }) => {
-      if (action === 'complete') {
-        applyTaskCompleteOrAdvance(convId, taskId);
-      } else if (action === 'snooze') {
-        applyTaskSnooze5m(convId, taskId);
-      }
-    });
-  }, [applyTaskCompleteOrAdvance, applyTaskSnooze5m]);
+    return subscribeNativeNotificationActions(
+      ({ action, convId, taskId, body }) => {
+        if (action === 'complete') {
+          applyTaskCompleteOrAdvance(convId, taskId);
+        } else if (action === 'snooze') {
+          applyTaskSnooze5m(convId, taskId);
+        } else if (action === 'tap') {
+          const targetTask = storeRef.current.conversations
+            .find((c) => c.id === convId)
+            ?.tasks.find((t) => t.id === taskId);
+          if (targetTask && !targetTask.done) {
+            setActiveConversationId(convId);
+            setScreen('home');
+            triggerTaskAlarmFeedback({
+              convId,
+              taskId,
+              text: targetTask.text || body || 'Scheduled task reminder',
+              dueAt: targetTask.snoozedUntil || targetTask.dueAt || new Date().toISOString(),
+              repeat: targetTask.repeat,
+            });
+          }
+        }
+      },
+      undefined,
+      ({ convId, taskId, body, isTest }) => {
+        if (isTest) {
+          if (storeRef.current.settings.general.soundEffectsEnabled !== false) {
+            playAppSound('task_reminder', {
+              enabled: true,
+              volume: storeRef.current.settings.general.soundVolume ?? 0.85,
+              loop: false,
+            });
+          }
+          return;
+        }
+        const targetTask = storeRef.current.conversations
+          .find((c) => c.id === convId)
+          ?.tasks.find((t) => t.id === taskId);
+        if (targetTask && !targetTask.done) {
+          triggerTaskAlarmFeedback({
+            convId,
+            taskId,
+            text: targetTask.text || body || 'Scheduled task reminder',
+            dueAt: targetTask.snoozedUntil || targetTask.dueAt || new Date().toISOString(),
+            repeat: targetTask.repeat,
+          });
+        }
+      },
+    );
+  }, [applyTaskCompleteOrAdvance, applyTaskSnooze5m, setActiveConversationId, triggerTaskAlarmFeedback]);
 
   useEffect(() => {
     if (!isCapacitorNative() || !authReady || workspaceLoading || !firebaseUser || !isEmailVerified) {
@@ -2538,15 +2607,6 @@ export default function App() {
     setScreen(next);
   };
 
-  const hideMobileFooter = shouldHideMobileFooter({
-    screen,
-    settingsOpen,
-    isInputFocused: composerInputActive,
-    draftText: '',
-    isDictating: false,
-    isKeyboardOpen: virtualKeyboardOpen,
-  });
-
   const activeConvHasMessages = (activeConv?.messages.length ?? 0) > 0;
   const desktopHeaderTitle =
     screen === 'home' && activeConvHasMessages
@@ -2586,7 +2646,7 @@ export default function App() {
       const label = formatAssistantLabel(effectiveAssistant, store.settings);
       return (
         <div
-          className="flex h-[38px] shrink-0 items-center rounded-full p-1 sm:h-9"
+          className="flex h-10 shrink-0 items-center rounded-full p-1 md:h-9"
           style={{
             backgroundColor: topButtonBg,
             boxShadow: topButtonShadow,
@@ -2597,8 +2657,7 @@ export default function App() {
             type="button"
             onClick={() => setSettingsOpen(true)}
             aria-label={`Active assistant ${label}. Open AI preferences`}
-            title={`${label} (single-assistant mode — click to configure)`}
-            className="jv-press jv-focus flex h-full items-center gap-2 rounded-full border-0 px-3.5 text-[12.5px] font-semibold tracking-[-0.01em] whitespace-nowrap transition-all"
+            className="jv-press jv-focus flex h-full items-center gap-1.5 rounded-full border-0 px-3 text-[12px] font-semibold tracking-[-0.01em] whitespace-nowrap transition-all sm:gap-2 sm:px-3.5 sm:text-[12.5px]"
             style={{
               backgroundColor: p.accentHex,
               color: '#FFFFFF',
@@ -2619,7 +2678,8 @@ export default function App() {
       <div
         role="group"
         aria-label="Switch assistant"
-        className="relative flex h-[36px] shrink-0 items-center rounded-full p-[3px] sm:h-[38px] sm:p-1"
+        data-testid="assistant-switcher-pill"
+        className="relative flex h-10 shrink-0 items-center rounded-full p-[3px] md:h-9"
         style={{
           backgroundColor: topButtonBg,
           boxShadow: topButtonShadow,
@@ -2629,7 +2689,7 @@ export default function App() {
         {/* Sliding iOS active capsule */}
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute top-[3px] bottom-[3px] left-[3px] w-[calc(50%-3px)] rounded-full transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] sm:top-1 sm:bottom-1 sm:left-1 sm:w-[calc(50%-4px)]"
+          className="pointer-events-none absolute top-[3px] bottom-[3px] left-[3px] w-[calc(50%-3px)] rounded-full transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
           style={{
             transform: `translateX(${activeIdx * 100}%)`,
             background: `linear-gradient(180deg, ${activeProfile.accentHex} 0%, ${activeProfile.accentStrongHex} 100%)`,
@@ -2644,7 +2704,7 @@ export default function App() {
               type="button"
               aria-pressed={on}
               onClick={() => switchAssistant(id)}
-              className={`jv-press jv-focus relative z-10 flex h-full min-w-[54px] items-center justify-center gap-1 rounded-full border-0 bg-transparent px-2.5 text-[12px] tracking-[-0.01em] whitespace-nowrap transition-colors duration-200 sm:min-w-[78px] sm:gap-1.5 sm:px-3.5 sm:text-[12.5px] ${
+              className={`jv-press jv-focus relative z-10 flex h-full min-w-[52px] items-center justify-center gap-1 rounded-full border-0 bg-transparent px-2.5 text-[12px] tracking-[-0.01em] whitespace-nowrap transition-colors duration-200 sm:min-w-[74px] sm:gap-1.5 sm:px-3.5 sm:text-[12.5px] ${
                 on ? 'font-bold' : 'font-semibold'
               }`}
               style={{
@@ -2839,7 +2899,25 @@ export default function App() {
     [firebaseUser?.uid, showLiquidToast],
   );
 
-  if (previewSkeleton || !authReady || workspaceLoading) {
+  const isLocalhostAutostart =
+    typeof window !== 'undefined' &&
+    !isCapacitorNative() &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') &&
+    new URLSearchParams(window.location.search).get('autostart') === '1';
+
+  const effectivePreviewUser =
+    firebaseUser ??
+    (isLocalhostAutostart
+      ? ({
+          uid: 'local-preview',
+          email: 'preview@localhost',
+          displayName: 'Preview',
+          emailVerified: true,
+          providerData: [{ providerId: 'password' }],
+        } as unknown as User)
+      : null);
+
+  if (previewSkeleton || (!isLocalhostAutostart && (!authReady || workspaceLoading))) {
     return (
       <WorkspaceSkeleton
         effectiveTheme={effectiveTheme}
@@ -2849,7 +2927,7 @@ export default function App() {
     );
   }
 
-  if (!firebaseUser || !isEmailVerified) {
+  if (!effectivePreviewUser || (!isLocalhostAutostart && !isEmailVerified)) {
     return (
       <>
         <AuthView
@@ -2864,16 +2942,16 @@ export default function App() {
     );
   }
 
-  if (userProfile && !userProfile.onboardingCompleted) {
+  if (!isLocalhostAutostart && userProfile && !userProfile.onboardingCompleted) {
     return (
       <OnboardingView
-        user={firebaseUser}
-        initialName={userProfile.preferredName || firebaseUser.displayName || ''}
+        user={effectivePreviewUser}
+        initialName={userProfile.preferredName || effectivePreviewUser.displayName || ''}
         initialInterests={userProfile.interests}
         onSignOut={handleSignOut}
         onComplete={async (preferredName, interests) => {
           const result = await completeUserOnboarding({
-            user: firebaseUser,
+            user: effectivePreviewUser,
             preferredName,
             interests,
             existingProfile: userProfile,
@@ -2895,7 +2973,7 @@ export default function App() {
               settings: result.profile.settings,
             };
             prevSyncSnapshotRef.current = nextState;
-            saveCachedWorkspaceSnapshot(firebaseUser.uid, result.profile, nextState);
+            saveCachedWorkspaceSnapshot(effectivePreviewUser.uid, result.profile, nextState);
             return nextState;
           });
           syncEnabledRef.current = true;
@@ -2904,10 +2982,10 @@ export default function App() {
     );
   }
 
-  const providerLabel = firebaseUser.providerData.some((p) => p.providerId === 'google.com')
+  const providerLabel = effectivePreviewUser.providerData.some((p) => p.providerId === 'google.com')
     ? 'Google'
     : 'Email';
-  const accountPhotoUrl = userProfile?.photoDataUrl || firebaseUser.photoURL || null;
+  const accountPhotoUrl = userProfile?.photoDataUrl || effectivePreviewUser.photoURL || null;
 
   return (
     <div
@@ -3151,15 +3229,15 @@ export default function App() {
             </div>
           ) : (
             <>
-              {/* Left slot: circular 2-line sidebar button + back + active title */}
-              <div className="flex min-w-0 shrink-0 items-center gap-2 sm:flex-1 sm:pr-20">
+              {/* Left slot: circular 2-line sidebar button (40px aligned on mobile) + back + active title */}
+              <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:flex-1 sm:gap-2 sm:pr-20">
                 <Tooltip content="Open sidebar (Ctrl+B)" side="bottom">
                   <button
                     type="button"
                     onClick={() => setLeftOpen(true)}
                     aria-label="Open sidebar"
-                    title="Open sidebar (Ctrl+B)"
-                    className="jv-press jv-focus flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-0 transition-all hover:scale-[1.03] lg:hidden"
+                    data-testid="mobile-sidebar-button"
+                    className="jv-press jv-focus flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-0 transition-all hover:scale-[1.03] lg:hidden"
                     style={{
                       backgroundColor: topButtonBg,
                       color: isVoiceDark ? '#FFE9D2' : 'var(--text-primary)',
@@ -3167,7 +3245,7 @@ export default function App() {
                       ...topButtonBlur,
                     }}
                   >
-                    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                       <line
                         x1="4.5"
                         y1="7"
@@ -3194,7 +3272,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setScreen('home')}
-                    className="jv-press jv-focus flex h-11 shrink-0 items-center gap-1.5 rounded-full border-0 px-3.5 text-[13px] font-semibold transition-all md:h-9"
+                    className="jv-press jv-focus flex h-10 shrink-0 items-center gap-1.5 rounded-full border-0 px-3 text-[13px] font-semibold transition-all md:h-9"
                     style={{
                       backgroundColor: topButtonBg,
                       color: 'var(--text-secondary)',
@@ -3217,19 +3295,20 @@ export default function App() {
                 )}
               </div>
 
-              {/* Center slot: Flex-centered on small mobile (<640px) so it NEVER collides at 320/360px, mathematically dead-center on sm+ */}
+              {/* Center slot: Flex-centered on small mobile (<640px) matching 40px height, dead-center on sm+ */}
               <div className="pointer-events-none z-10 flex min-w-0 flex-1 justify-center sm:absolute sm:top-1/2 sm:left-1/2 sm:flex-none sm:-translate-x-1/2 sm:-translate-y-1/2">
                 <div className="pointer-events-auto">{renderAssistantSwitch()}</div>
               </div>
 
-              {/* Right slot: Compact 44px touch target pill */}
+              {/* Right slot: Uniform 40px Claude-style action capsule */}
               <div className="relative z-20 flex shrink-0 items-center justify-end gap-1 sm:gap-1.5">
                 <PWAInstallButton />
 
                 <div
                   role="group"
                   aria-label="Workspace actions"
-                  className="flex shrink-0 items-center gap-0.5 rounded-full p-0.5 md:gap-[3px] md:p-[3px]"
+                  data-testid="header-actions-pill"
+                  className="flex h-10 shrink-0 items-center gap-0.5 rounded-full p-[3px] md:h-9 md:gap-[3px]"
                   style={{
                     backgroundColor: topButtonBg,
                     boxShadow: topButtonShadow,
@@ -3241,14 +3320,13 @@ export default function App() {
                       type="button"
                       onClick={handleOpenInlineSearch}
                       aria-label="Search chats"
-                      title="Search chats (Ctrl+K)"
                       data-testid="header-search-button"
-                      className="jv-press jv-focus flex h-11 w-11 items-center justify-center rounded-full border-0 bg-transparent transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] md:h-[30px] md:w-[34px]"
+                      className="jv-press jv-focus flex h-[34px] w-[34px] items-center justify-center rounded-full border-0 bg-transparent transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] md:h-[30px] md:w-[34px]"
                       style={{
                         color: isVoiceDark ? '#FFE9D2' : 'var(--text-primary)',
                       }}
                     >
-                      <Search size={16} strokeWidth={2} />
+                      <Search size={15.5} strokeWidth={2} />
                     </button>
                   </Tooltip>
 
@@ -3263,7 +3341,7 @@ export default function App() {
                         aria-label={winterEnabled ? 'Turn off snowfall' : 'Turn on snowfall'}
                         aria-pressed={winterEnabled}
                         data-testid="snow-toggle-button"
-                        className="jv-press jv-focus hidden h-11 w-11 shrink-0 items-center justify-center rounded-full border-0 transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] min-[405px]:flex md:h-[30px] md:w-[34px]"
+                        className="jv-press jv-focus flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full border-0 transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] md:h-[30px] md:w-[34px]"
                         style={{
                           backgroundColor: winterEnabled
                             ? isDarkUi || isVoiceDark
@@ -3278,7 +3356,7 @@ export default function App() {
                             : 'none',
                         }}
                       >
-                        <SnowflakeToggleIcon active={winterEnabled} size={16} />
+                        <SnowflakeToggleIcon active={winterEnabled} size={15.5} />
                       </button>
                     </Tooltip>
                   )}
@@ -3293,8 +3371,8 @@ export default function App() {
                         onClick={() => setRightOpen((v) => !v)}
                         aria-label={rightOpen ? 'Close panel' : 'Open panel'}
                         aria-pressed={rightOpen}
-                        title={rightOpen ? 'Hide panel (Ctrl+Alt+B)' : 'Show panel (Ctrl+Alt+B)'}
-                        className="jv-press jv-focus flex h-11 w-11 items-center justify-center rounded-full border-0 transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] md:h-[30px] md:w-[34px]"
+                        data-testid="header-panel-toggle"
+                        className="jv-press jv-focus flex h-[34px] w-[34px] items-center justify-center rounded-full border-0 transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] md:h-[30px] md:w-[34px]"
                         style={{
                           backgroundColor: rightOpen
                             ? isDarkUi
@@ -3309,7 +3387,7 @@ export default function App() {
                             : 'none',
                         }}
                       >
-                        <PanelRight size={16} strokeWidth={2} />
+                        <PanelRight size={15.5} strokeWidth={2} />
                       </button>
                     </Tooltip>
                   )}
@@ -3324,8 +3402,7 @@ export default function App() {
                         onClick={() => setLiveTranscriptOpen((v) => !v)}
                         aria-label={liveTranscriptOpen ? 'Close transcript' : 'Open transcript'}
                         aria-pressed={liveTranscriptOpen}
-                        title="Transcript"
-                        className="jv-press jv-focus flex h-11 w-11 items-center justify-center rounded-full border-0 transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] md:h-[30px] md:w-[34px]"
+                        className="jv-press jv-focus flex h-[34px] w-[34px] items-center justify-center rounded-full border-0 transition-all hover:bg-black/[0.06] dark:hover:bg-white/[0.10] md:h-[30px] md:w-[34px]"
                         style={{
                           backgroundColor: liveTranscriptOpen
                             ? isVoiceDark
@@ -3344,7 +3421,7 @@ export default function App() {
                             : 'none',
                         }}
                       >
-                        <MessageSquare size={16} strokeWidth={2} />
+                        <MessageSquare size={15.5} strokeWidth={2} />
                       </button>
                     </Tooltip>
                   )}
@@ -3367,10 +3444,10 @@ export default function App() {
               : screen === 'home' && !inlineSearchOpen
                 ? undefined
                 : 'var(--bg-editor)',
-            borderColor: isVoiceDark && !inlineSearchOpen ? '#24180D' : 'var(--border-soft)',
+            borderColor: isVoiceDark && !inlineSearchOpen ? '#24202B' : 'var(--border-soft)',
             boxShadow: isVoiceDark && !inlineSearchOpen
               ? '0 8px 32px rgba(0,0,0,0.65)'
-              : '0 -1px 16px rgba(42,31,23,0.04)',
+              : '0 -1px 16px rgba(31,24,18,0.04)',
           }}
         >
           {inlineSearchOpen && (
@@ -3380,7 +3457,7 @@ export default function App() {
                 activeConversationId={activeConv?.id || ''}
                 query={inlineSearchQuery}
                 effectiveTheme={effectiveTheme}
-                footerHidden={hideMobileFooter}
+                footerHidden={true}
                 recentSearches={recentSearches}
                 onSelectRecentSearch={(term) => {
                   setInlineSearchQuery(term);
@@ -3655,6 +3732,72 @@ export default function App() {
                 }))
               }
               onOpenLiveVoice={() => setScreen('live-voice')}
+              onAppendLiveMessage={(role, text, via, attachments) => {
+                const now = new Date().toISOString();
+                const voiceSkills = deriveTurnSkills({
+                  settings: storeRef.current.settings,
+                  hasImages: Boolean(attachments?.some((a) => a.kind === 'image')),
+                  via,
+                  memoryCount: storeRef.current.memories.length,
+                  responseContent: text,
+                });
+                let targetId = activeConv?.id;
+                const newMsg = {
+                  id: `lv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+                  role,
+                  assistantId:
+                    role === 'assistant'
+                      ? resolveAllowedAssistant(
+                          storeRef.current.activeAssistant,
+                          storeRef.current.settings.ai.assistantAccess,
+                        )
+                      : undefined,
+                  content: text,
+                  timestamp: now,
+                  via,
+                  status: 'done' as const,
+                  skillsUsed: voiceSkills,
+                  ...(attachments && attachments.length > 0 ? { attachments } : {}),
+                };
+                if (!targetId) {
+                  const created = createEmptyConversation();
+                  created.title = deriveConversationTitle(text) || 'Live Voice Chat';
+                  created.messages = [newMsg];
+                  targetId = created.id;
+                  setStore((prev) => ({
+                    ...prev,
+                    conversations: [created, ...prev.conversations],
+                  }));
+                  setActiveConversationId(created.id);
+                } else {
+                  setStore((prev) => ({
+                    ...prev,
+                    conversations: prev.conversations.map((c) =>
+                      c.id === targetId
+                        ? {
+                            ...c,
+                            updatedAt: now,
+                            messages: [...c.messages, newMsg],
+                          }
+                        : c,
+                    ),
+                  }));
+                }
+                if (role === 'assistant' && text.trim()) {
+                  const convSnap = storeRef.current.conversations.find((c) => c.id === targetId);
+                  const lastUser = [...(convSnap?.messages ?? [])]
+                    .reverse()
+                    .find((m) => m.role === 'user');
+                  void analyzeWorkspaceTurn(targetId, {
+                    userMessage: lastUser?.content ?? '',
+                    assistantReply: text,
+                    assistantId: resolveAllowedAssistant(
+                      storeRef.current.activeAssistant,
+                      storeRef.current.settings.ai.assistantAccess,
+                    ),
+                  });
+                }
+              }}
               onOpenProjectInIde={(projectId) => {
                 setActiveProjectId(projectId);
                 setScreen('ide');
@@ -3882,29 +4025,15 @@ export default function App() {
         </div>
       </div>
 
-      {/* Seamless Claude-Style Icons-Only Mobile Footer */}
-      <MobileFooterNav
-        screen={screen}
-        settingsOpen={settingsOpen}
-        activeAssistant={effectiveAssistant}
-        effectiveTheme={effectiveTheme}
-        hidden={hideMobileFooter}
-        onSelectScreen={handleSelectScreen}
-        onOpenSettings={() => {
-          setComposerInputActive(false);
-          setSettingsOpen(true);
-        }}
-      />
-
       {/* Centered Claude AI-style Settings Modal */}
       {settingsOpen && (
         <SettingsView
           settings={store.settings}
           memories={store.memories}
           userAccount={{
-            uid: firebaseUser.uid,
-            email: firebaseUser.email || '',
-            displayName: userProfile?.preferredName || firebaseUser.displayName || '',
+            uid: effectivePreviewUser.uid,
+            email: effectivePreviewUser.email || '',
+            displayName: userProfile?.preferredName || effectivePreviewUser.displayName || '',
             photoURL: accountPhotoUrl,
             interests: userProfile?.interests || [],
             providerLabel,
@@ -4071,7 +4200,7 @@ export default function App() {
             return true;
           }}
           onResetAllData={() => {
-            const uid = firebaseUser.uid;
+            const uid = effectivePreviewUser.uid;
             const memIds = Array.from(remoteMemoryIdsRef.current);
             const convIds = Array.from(
               new Set([

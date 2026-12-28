@@ -93,12 +93,20 @@ import {
   mapNativeGoogleError,
 } from '../nativeGoogleAuth.ts';
 import {
+  ALARM_CHANNEL_ID,
+  ALARM_RAW_SOUND,
   buildNativeAlarmScheduleSpecs,
   getLocalNotificationsPlugin,
   hashTaskNotificationId,
   subscribeNativeNotificationActions,
   TEST_NOTIFICATION_ID,
 } from '../nativeNotifications.ts';
+import { canShowHoverTooltip, hasDesktopFinePointer } from '../tooltip.ts';
+import {
+  formatConversationLiveHistory,
+  resolveLiveProxyWsUrl,
+  smoothAudioEnergy,
+} from '../liveVoice.ts';
 import type { Conversation, Project } from '../../types.ts';
 
 test('assistant profiles share memory and keep distinct voices', () => {
@@ -2612,5 +2620,212 @@ test('subscribeNativeNotificationActions handles both sync Capacitor handles and
   assert.doesNotThrow(() => unsubThrow());
 });
 
+test('tooltip gating blocks touch and coarse pointers while allowing desktop mouse hover', () => {
+  assert.equal(
+    hasDesktopFinePointer({
+      matchMedia: (q: string) => ({ matches: q.includes('pointer: fine') }),
+    }),
+    true,
+  );
+  assert.equal(
+    hasDesktopFinePointer({
+      matchMedia: () => ({ matches: false }),
+    }),
+    false,
+  );
 
+  assert.equal(
+    canShowHoverTooltip({
+      hasContent: true,
+      finePointer: true,
+      recentTouch: false,
+      pointerType: 'mouse',
+    }),
+    true,
+  );
+  assert.equal(
+    canShowHoverTooltip({
+      hasContent: true,
+      finePointer: false,
+      recentTouch: false,
+      pointerType: 'mouse',
+    }),
+    false,
+  );
+  assert.equal(
+    canShowHoverTooltip({
+      hasContent: true,
+      finePointer: true,
+      recentTouch: true,
+      pointerType: 'mouse',
+    }),
+    false,
+  );
+  assert.equal(
+    canShowHoverTooltip({
+      hasContent: true,
+      finePointer: true,
+      recentTouch: false,
+      pointerType: 'touch',
+    }),
+    false,
+  );
+  assert.equal(
+    canShowHoverTooltip({
+      hasContent: false,
+      finePointer: true,
+      recentTouch: false,
+      pointerType: 'mouse',
+    }),
+    false,
+  );
+});
 
+test('live voice proxy WS resolution handles Capacitor native host, Vercel serverless, and local dev', () => {
+  assert.equal(
+    resolveLiveProxyWsUrl('https://jarvis-dual-ai.vercel.app', {
+      protocol: 'https:',
+      host: 'localhost',
+      hostname: 'localhost',
+    }),
+    'wss://jarvis-dual-ai.vercel.app/api/live',
+  );
+  assert.equal(
+    resolveLiveProxyWsUrl('', {
+      protocol: 'https:',
+      host: 'jarvis-dual-ai.vercel.app',
+      hostname: 'jarvis-dual-ai.vercel.app',
+    }),
+    null,
+  );
+  assert.equal(
+    resolveLiveProxyWsUrl('', {
+      protocol: 'http:',
+      host: 'localhost:3000',
+      hostname: 'localhost',
+    }),
+    'ws://localhost:3000/api/live',
+  );
+
+  const rising = smoothAudioEnergy(0.1, 0.9, 0.5, 0.1);
+  const falling = smoothAudioEnergy(0.9, 0.1, 0.5, 0.1);
+  assert.ok(rising > 0.4 && rising < 0.6);
+  assert.ok(falling > 0.8 && falling < 0.85);
+
+  const hist = formatConversationLiveHistory([
+    {
+      id: 'm1',
+      role: 'user',
+      content: 'Remind me about standup',
+      timestamp: '2026-12-27T10:00:00.000Z',
+    },
+    {
+      id: 'm2',
+      role: 'assistant',
+      assistantId: 'hania',
+      content: 'Done! Scheduled standup.',
+      timestamp: '2026-12-27T10:00:02.000Z',
+    },
+  ]);
+  assert.match(hist, /User: Remind me about standup/);
+  assert.match(hist, /HANIA: Done! Scheduled standup\./);
+});
+
+test('native Android alarms configure v2 channel sound and fire onReceived callbacks', async () => {
+  assert.equal(ALARM_CHANNEL_ID, 'jarvis_task_alarms_v2');
+  assert.equal(ALARM_RAW_SOUND, 'task_reminder.mp3');
+
+  let receivedCb:
+    | ((ev: {
+        id?: number;
+        title?: string;
+        body?: string;
+        extra?: Record<string, unknown>;
+      }) => void)
+    | undefined;
+  const fired: Array<{ convId: string; taskId: string; isTest?: boolean }> = [];
+
+  const mockWin = {
+    Capacitor: {
+      isNativePlatform: () => true,
+      Plugins: {
+        LocalNotifications: {
+          schedule: async () => ({}),
+          cancel: async () => undefined,
+          getPending: async () => ({ notifications: [] }),
+          checkPermissions: async () => ({ display: 'granted' }),
+          requestPermissions: async () => ({ display: 'granted' }),
+          addListener: (eventName: string, cb: (ev: Record<string, unknown>) => void) => {
+            if (eventName === 'localNotificationReceived') {
+              receivedCb = cb as typeof receivedCb;
+            }
+            return { remove: () => undefined };
+          },
+        },
+      },
+    },
+  };
+
+  const unsub = subscribeNativeNotificationActions(
+    () => undefined,
+    mockWin,
+    (payload) => fired.push({ convId: payload.convId, taskId: payload.taskId, isTest: payload.isTest }),
+  );
+  await Promise.resolve();
+  assert.ok(receivedCb);
+  receivedCb({
+    id: 1001,
+    title: 'Task Alarm',
+    body: 'Call client',
+    extra: { convId: 'conv_9', taskId: 'task_9' },
+  });
+  receivedCb({
+    id: TEST_NOTIFICATION_ID,
+    title: 'Test',
+    body: 'Ring test',
+    extra: { kind: 'jarvis_task_alarm_test' },
+  });
+  assert.deepEqual(fired, [
+    { convId: 'conv_9', taskId: 'task_9', isTest: false },
+    { convId: '', taskId: '', isTest: true },
+  ]);
+  unsub();
+});
+
+test('prepareLiveTurnInput packages inline text, camera photos, and file attachments cleanly', async () => {
+  const { prepareLiveTurnInput } = await import('../liveVoice.ts');
+
+  const empty = prepareLiveTurnInput('   ');
+  assert.equal(empty.displayText, '');
+  assert.equal(empty.hasMedia, false);
+  assert.equal(empty.images.length, 0);
+
+  const photoOnly = prepareLiveTurnInput('', [
+    {
+      id: 'cam_1',
+      kind: 'image',
+      name: 'camera.jpg',
+      mimeType: 'image/jpeg',
+      sizeBytes: 1234,
+      dataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+    },
+  ]);
+  assert.equal(photoOnly.displayText, 'Look at this photo');
+  assert.equal(photoOnly.hasMedia, true);
+  assert.deepEqual(photoOnly.images, [{ data: '/9j/4AAQSkZJRg==', mimeType: 'image/jpeg' }]);
+
+  const textWithFile = prepareLiveTurnInput('Summarize this spec', [
+    {
+      id: 'doc_1',
+      kind: 'file',
+      name: 'notes.txt',
+      mimeType: 'text/plain',
+      sizeBytes: 42,
+      textContent: 'Release targets Friday',
+    },
+  ]);
+  assert.equal(textWithFile.displayText, 'Summarize this spec');
+  assert.equal(textWithFile.hasMedia, true);
+  assert.equal(textWithFile.images.length, 0);
+  assert.match(textWithFile.modelPrompt, /Release targets Friday/);
+});

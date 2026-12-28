@@ -1,7 +1,8 @@
 import type { Conversation, TaskRepeat } from '../types.ts';
 import { isCapacitorNative } from './appRelease.ts';
 
-export const ALARM_CHANNEL_ID = 'jarvis_task_alarms';
+export const ALARM_CHANNEL_ID = 'jarvis_task_alarms_v2';
+export const ALARM_RAW_SOUND = 'task_reminder.mp3';
 export const ALARM_ACTION_TYPE_ID = 'JARVIS_TASK_REMINDER';
 export const TEST_NOTIFICATION_ID = 999001;
 const MAX_PENDING_NATIVE_ALARMS = 60;
@@ -20,6 +21,7 @@ interface LocalNotificationScheduleInput {
   id: number;
   title: string;
   body: string;
+  sound?: string;
   channelId?: string;
   actionTypeId?: string;
   schedule: {
@@ -33,6 +35,7 @@ interface PendingNotificationRecord {
   id: number;
   title?: string;
   body?: string;
+  sound?: string;
   schedule?: { at?: string | Date };
   extra?: Record<string, unknown>;
 }
@@ -45,6 +48,7 @@ export interface LocalNotificationsPluginLike {
     id: string;
     name: string;
     description?: string;
+    sound?: string;
     importance?: number;
     visibility?: number;
     lights?: boolean;
@@ -59,10 +63,14 @@ export interface LocalNotificationsPluginLike {
   checkExactNotificationSetting?: () => Promise<{ exact_alarm?: string }>;
   changeExactNotificationSetting?: () => Promise<{ exact_alarm?: string }>;
   addListener?: (
-    eventName: 'localNotificationActionPerformed',
+    eventName: 'localNotificationActionPerformed' | 'localNotificationReceived',
     cb: (event: {
       actionId?: string;
-      notification?: { id?: number; extra?: Record<string, unknown> };
+      id?: number;
+      title?: string;
+      body?: string;
+      extra?: Record<string, unknown>;
+      notification?: { id?: number; title?: string; body?: string; extra?: Record<string, unknown> };
     }) => void,
   ) =>
     | Promise<{ remove?: () => Promise<void> | void }>
@@ -175,6 +183,7 @@ export async function ensureNativeNotificationSetup(requestIfPrompt = false): Pr
         id: ALARM_CHANNEL_ID,
         name: 'Task & Alarm Reminders',
         description: 'Scheduled background alarms and reminders from JARVIS & HANIA',
+        sound: ALARM_RAW_SOUND,
         importance: 5,
         visibility: 1,
         lights: true,
@@ -339,6 +348,7 @@ export async function sendTestNativeAlarmNotification(delaySeconds = 2): Promise
           id: TEST_NOTIFICATION_ID,
           title: 'JARVIS & HANIA Alarm Test',
           body: 'Background task alarms are active! Done and +5m quick actions ready.',
+          sound: ALARM_RAW_SOUND,
           channelId: ALARM_CHANNEL_ID,
           actionTypeId: ALARM_ACTION_TYPE_ID,
           schedule: {
@@ -439,6 +449,7 @@ export function syncNativeTaskAlarms(
           id: spec.id,
           title: spec.title,
           body: spec.body,
+          sound: ALARM_RAW_SOUND,
           channelId: ALARM_CHANNEL_ID,
           actionTypeId: ALARM_ACTION_TYPE_ID,
           schedule: {
@@ -473,15 +484,24 @@ export function subscribeNativeNotificationActions(
     action: 'complete' | 'snooze' | 'tap';
     convId: string;
     taskId: string;
+    title?: string;
+    body?: string;
   }) => void,
   win?: unknown,
+  onReceived?: (payload: {
+    convId: string;
+    taskId: string;
+    title?: string;
+    body?: string;
+    isTest?: boolean;
+  }) => void,
 ): () => void {
   if (win === undefined && !isCapacitorNative()) return () => undefined;
   const plugin = getLocalNotificationsPlugin(win);
   if (!plugin || typeof plugin.addListener !== 'function') return () => undefined;
 
   let disposed = false;
-  let handle: { remove?: () => Promise<void> | void } | null = null;
+  const handles: Array<{ remove?: () => Promise<void> | void }> = [];
 
   const removeSafely = (target: { remove?: () => Promise<void> | void } | null | undefined) => {
     if (!target || typeof target.remove !== 'function') return;
@@ -495,41 +515,77 @@ export function subscribeNativeNotificationActions(
     }
   };
 
-  try {
-    const maybeHandleOrPromise = plugin.addListener('localNotificationActionPerformed', (event) => {
-      if (disposed) return;
-      const extra = event?.notification?.extra;
-      const convId = typeof extra?.convId === 'string' ? extra.convId : '';
-      const taskId = typeof extra?.taskId === 'string' ? extra.taskId : '';
-      if (!convId || !taskId) return;
-      const action =
-        event.actionId === 'complete'
-          ? 'complete'
-          : event.actionId === 'snooze'
-            ? 'snooze'
-            : 'tap';
-      onAction({ action, convId, taskId });
-    });
-
+  const trackHandle = (maybeHandleOrPromise: unknown) => {
     Promise.resolve(maybeHandleOrPromise)
       .then((listenerHandle) => {
         if (!listenerHandle || typeof listenerHandle !== 'object') return;
+        const h = listenerHandle as { remove?: () => Promise<void> | void };
         if (disposed) {
-          removeSafely(listenerHandle);
+          removeSafely(h);
         } else {
-          handle = listenerHandle;
+          handles.push(h);
         }
       })
       .catch(() => undefined);
+  };
+
+  try {
+    trackHandle(
+      plugin.addListener('localNotificationActionPerformed', (event) => {
+        if (disposed) return;
+        const extra = event?.notification?.extra;
+        const convId = typeof extra?.convId === 'string' ? extra.convId : '';
+        const taskId = typeof extra?.taskId === 'string' ? extra.taskId : '';
+        if (!convId || !taskId) return;
+        const action =
+          event.actionId === 'complete'
+            ? 'complete'
+            : event.actionId === 'snooze'
+              ? 'snooze'
+              : 'tap';
+        onAction({
+          action,
+          convId,
+          taskId,
+          ...(typeof event?.notification?.title === 'string'
+            ? { title: event.notification.title }
+            : {}),
+          ...(typeof event?.notification?.body === 'string'
+            ? { body: event.notification.body }
+            : {}),
+        });
+      }),
+    );
+
+    if (onReceived) {
+      trackHandle(
+        plugin.addListener('localNotificationReceived', (event) => {
+          if (disposed) return;
+          const notif = event?.notification ?? event;
+          const extra = notif?.extra;
+          const isTest = extra?.kind === 'jarvis_task_alarm_test';
+          const convId = typeof extra?.convId === 'string' ? extra.convId : '';
+          const taskId = typeof extra?.taskId === 'string' ? extra.taskId : '';
+          if (!isTest && (!convId || !taskId)) return;
+          onReceived({
+            convId,
+            taskId,
+            title: notif?.title,
+            body: notif?.body,
+            isTest,
+          });
+        }),
+      );
+    }
   } catch {
     // Prevent native bridge differences from crashing the workspace UI
   }
 
   return () => {
     disposed = true;
-    if (handle) {
-      removeSafely(handle);
-      handle = null;
+    while (handles.length > 0) {
+      const h = handles.pop();
+      removeSafely(h);
     }
   };
 }

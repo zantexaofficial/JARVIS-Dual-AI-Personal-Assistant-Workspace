@@ -138,7 +138,7 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
 
   return (
     <main className="flex-1 overflow-y-auto bg-transparent">
-      <div className="mx-auto max-w-[1120px] px-5 pt-6 pb-20 sm:px-8 md:pb-6">
+      <div className="mx-auto max-w-[1120px] px-5 pt-6 pb-[calc(24px+env(safe-area-inset-bottom))] sm:px-8 md:pb-6">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>

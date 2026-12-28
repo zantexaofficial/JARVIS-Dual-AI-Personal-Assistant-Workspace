@@ -11,15 +11,11 @@ import {
   X,
 } from 'lucide-react';
 import type { AppSettings, AssistantId, ChatMessage, MemoryItem } from '../types.ts';
-import {
-  formatAssistantLabel,
-  getVoiceForAssistant,
-  resolveAssistantDisplayName,
-} from '../utils/assistant.ts';
+import { formatAssistantLabel, resolveAssistantDisplayName } from '../utils/assistant.ts';
 import { MiniOrbDot } from './JarvisLogo.tsx';
 import { HologramCanvas } from './HologramCanvas.tsx';
-import { playAppSound } from '../utils/sounds.ts';
-import { apiUrl } from '../utils/appRelease.ts';
+import { Tooltip } from './Tooltip.tsx';
+import { useLiveVoiceSession } from '../utils/useLiveVoiceSession.ts';
 import type { DrawerDragTargets } from '../utils/navigation.ts';
 
 interface LiveVoiceViewProps {
@@ -36,53 +32,12 @@ interface LiveVoiceViewProps {
   drawerDragTargetsRef?: React.MutableRefObject<DrawerDragTargets>;
 }
 
-type ConnState = 'idle' | 'connecting' | 'live' | 'error';
-type OrbMode = 'listening' | 'thinking' | 'speaking';
-
 interface LiveTranscriptItem {
   id: string;
   role: 'sys' | 'user' | 'assistant';
   assistantId?: AssistantId;
   via: 'voice' | 'typed';
   text: string;
-}
-
-function floatTo16BitPcmBase64(input: Float32Array): string {
-  const pcm = new Int16Array(input.length);
-  for (let i = 0; i < input.length; i++) {
-    const s = Math.max(-1, Math.min(1, input[i]));
-    pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-  }
-  const bytes = new Uint8Array(pcm.buffer);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary);
-}
-
-function base64PcmToFloat32(base64: string): Float32Array {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  const view = new DataView(bytes.buffer);
-  const samples = Math.floor(bytes.byteLength / 2);
-  const float32 = new Float32Array(samples);
-  for (let i = 0; i < samples; i++) {
-    float32[i] = view.getInt16(i * 2, true) / 32768;
-  }
-  return float32;
-}
-
-function base64ToArrayBuffer(base64: string): ArrayBuffer {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes.buffer;
 }
 
 export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
@@ -98,11 +53,6 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
   onAppendSharedMessage,
   drawerDragTargetsRef,
 }) => {
-  const [conn, setConn] = useState<ConnState>('idle');
-  const [mode, setMode] = useState<OrbMode>('listening');
-  const [previewPlaying, setPreviewPlaying] = useState(false);
-  const [muted, setMuted] = useState(false);
-  const [speakerOn, setSpeakerOn] = useState(true);
   const [internalChatOpen, setInternalChatOpen] = useState(false);
   const chatOpen = controlledChatOpen ?? internalChatOpen;
   const setChatOpen = (next: boolean | ((prev: boolean) => boolean)) => {
@@ -112,9 +62,6 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
   };
   const [draft, setDraft] = useState('');
   const [transcriptFocused, setTranscriptFocused] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [micLevel, setMicLevel] = useState(0);
-  const [holoPulseNonce, setHoloPulseNonce] = useState(0);
   const [items, setItems] = useState<LiveTranscriptItem[]>([
     {
       id: 'sys_start',
@@ -124,7 +71,6 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
     },
   ]);
 
-  const wsRef = useRef<WebSocket | null>(null);
   const liveTouchRef = useRef<{ x: number; y: number; active: boolean; lastDx: number } | null>(null);
   const liveAsideRef = useRef<HTMLElement | null>(null);
   const liveBackdropRef = useRef<HTMLDivElement | null>(null);
@@ -136,30 +82,70 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
     liveBackdropRef.current = el;
     if (drawerDragTargetsRef) drawerDragTargetsRef.current.backdrop = el;
   };
-  const wsModeRef = useRef<'direct' | 'proxy'>('direct');
-  const wsReadyForAudioRef = useRef(false);
-  const inputCtxRef = useRef<AudioContext | null>(null);
-  const outputCtxRef = useRef<AudioContext | null>(null);
-  const inputAnalyserRef = useRef<AnalyserNode | null>(null);
-  const outputAnalyserRef = useRef<AnalyserNode | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const processorRef = useRef<AudioNode | null>(null);
-  const workletUrlRef = useRef<string | null>(null);
-  const activeSourcesRef = useRef<Set<AudioScheduledSourceNode>>(new Set());
-  const nextStartTimeRef = useRef<number>(0);
-  const mutedRef = useRef(muted);
-  const speakerRef = useRef(speakerOn);
-  const volumeRef = useRef(settings.voice.volume);
-  const assistantRef = useRef(activeAssistant);
-  const connRef = useRef(conn);
-  const previewTimerRef = useRef<number | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement>(null);
-
-  mutedRef.current = muted;
-  speakerRef.current = speakerOn;
-  volumeRef.current = settings.voice.volume;
+  const streamingReplyIdRef = useRef<string | null>(null);
+  const assistantRef = useRef(activeAssistant);
   assistantRef.current = activeAssistant;
-  connRef.current = conn;
+
+  const live = useLiveVoiceSession({
+    activeAssistant,
+    memories,
+    sharedMessages,
+    settings,
+    onAppendMessage: (role, text, via) => {
+      if (role === 'assistant') {
+        const streamId = streamingReplyIdRef.current;
+        if (streamId) {
+          streamingReplyIdRef.current = null;
+          setItems((prev) => prev.map((it) => (it.id === streamId ? { ...it, text } : it)));
+        } else {
+          setItems((prev) => {
+            const last = prev[prev.length - 1];
+            if (last && last.role === 'assistant' && last.via === 'voice' && via === 'voice') {
+              return [...prev.slice(0, -1), { ...last, text: `${last.text} ${text}`.trim() }];
+            }
+            return [
+              ...prev,
+              {
+                id: `at_${Date.now()}_${Math.random()}`,
+                role: 'assistant',
+                assistantId: assistantRef.current,
+                via,
+                text,
+              },
+            ];
+          });
+        }
+      } else {
+        setItems((prev) => [
+          ...prev,
+          { id: `ut_${Date.now()}_${Math.random()}`, role: 'user', via, text },
+        ]);
+      }
+      onAppendSharedMessage(role, text, via);
+    },
+    onAssistantDelta: (partialText) => {
+      const existingId = streamingReplyIdRef.current;
+      if (!existingId) {
+        const nextId = `at_stream_${Date.now()}`;
+        streamingReplyIdRef.current = nextId;
+        setItems((prev) => [
+          ...prev,
+          {
+            id: nextId,
+            role: 'assistant',
+            assistantId: assistantRef.current,
+            via: 'voice',
+            text: partialText,
+          },
+        ]);
+        return;
+      }
+      setItems((prev) =>
+        prev.map((it) => (it.id === existingId ? { ...it, text: partialText } : it)),
+      );
+    },
+  });
 
   const isHania = activeAssistant === 'hania';
   const assistantDisplayName = resolveAssistantDisplayName(activeAssistant, settings);
@@ -173,752 +159,75 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
     onInputActiveChange?.(transcriptFocused || draft.trim().length > 0);
   }, [transcriptFocused, draft, onInputActiveChange]);
 
-  const ensureOutputAudioReady = () => {
-    let outCtx = outputCtxRef.current;
-    if (!outCtx || outCtx.state === 'closed') {
-      outCtx = new AudioContext({ sampleRate: 24000 });
-      outputCtxRef.current = outCtx;
-      nextStartTimeRef.current = outCtx.currentTime;
-      outputAnalyserRef.current = null;
-    }
-    if (outCtx.state === 'suspended') {
-      outCtx.resume().catch(() => {});
-    }
-    if (!outputAnalyserRef.current) {
-      const outAnalyser = outCtx.createAnalyser();
-      outAnalyser.fftSize = 512;
-      outAnalyser.smoothingTimeConstant = 0.72;
-      outAnalyser.connect(outCtx.destination);
-      outputAnalyserRef.current = outAnalyser;
-    }
-    return { outCtx, outAnalyser: outputAnalyserRef.current };
-  };
-
-  const stopAudioPlayback = () => {
-    if (previewTimerRef.current) {
-      window.clearTimeout(previewTimerRef.current);
-      previewTimerRef.current = null;
-    }
-    setPreviewPlaying(false);
-    for (const src of activeSourcesRef.current) {
-      try {
-        src.stop();
-      } catch {
-        // Ignore already stopped sources
-      }
-    }
-    activeSourcesRef.current.clear();
-    if (outputCtxRef.current && outputCtxRef.current.state !== 'closed') {
-      nextStartTimeRef.current = outputCtxRef.current.currentTime;
-    }
-  };
-
-  const cleanupSession = () => {
-    wsReadyForAudioRef.current = false;
-    stopAudioPlayback();
-
-    try {
-      processorRef.current?.disconnect();
-    } catch {
-      // ignore
-    }
-    processorRef.current = null;
-    if (workletUrlRef.current) {
-      URL.revokeObjectURL(workletUrlRef.current);
-      workletUrlRef.current = null;
-    }
-
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
-
-    if (inputCtxRef.current) {
-      inputCtxRef.current.close().catch(() => {});
-      inputCtxRef.current = null;
-    }
-    if (outputCtxRef.current) {
-      outputCtxRef.current.close().catch(() => {});
-      outputCtxRef.current = null;
-    }
-    inputAnalyserRef.current = null;
-    outputAnalyserRef.current = null;
-
-    if (wsRef.current) {
-      const ws = wsRef.current;
-      wsRef.current = null;
-      if (ws.readyState === WebSocket.OPEN && wsModeRef.current === 'proxy') {
-        try {
-          ws.send(JSON.stringify({ type: 'stop' }));
-        } catch {
-          // ignore
-        }
-      }
-      ws.close();
-    }
-    setMicLevel(0);
-  };
-
   useEffect(() => {
     return () => {
       onInputActiveChange?.(false);
-      cleanupSession();
     };
   }, [onInputActiveChange]);
 
-  const playAudioBuffer = (buffer: AudioBuffer) => {
-    if (!speakerRef.current) return;
-    const { outCtx, outAnalyser } = ensureOutputAudioReady();
-    const src = outCtx.createBufferSource();
-    src.buffer = buffer;
-
-    const gain = outCtx.createGain();
-    gain.gain.value = Math.max(0.05, volumeRef.current);
-    src.connect(gain);
-    gain.connect(outAnalyser);
-
-    const startAt = Math.max(outCtx.currentTime, nextStartTimeRef.current);
-    src.start(startAt);
-    nextStartTimeRef.current = startAt + buffer.duration;
-    activeSourcesRef.current.add(src);
-    setMode('speaking');
-
-    src.onended = () => {
-      activeSourcesRef.current.delete(src);
-      if (activeSourcesRef.current.size === 0) {
-        setPreviewPlaying(false);
-        setMode('listening');
-      }
-    };
-  };
-
-  const schedulePcmChunk = (base64: string) => {
-    if (!speakerRef.current) return;
-    const { outCtx } = ensureOutputAudioReady();
-    const floatData = base64PcmToFloat32(base64);
-    const buffer = outCtx.createBuffer(1, floatData.length, 24000);
-    buffer.getChannelData(0).set(floatData);
-    playAudioBuffer(buffer);
-  };
-
-  const playEncodedTtsAudio = async (base64Audio: string) => {
-    if (!speakerRef.current) return;
-    try {
-      const { outCtx } = ensureOutputAudioReady();
-      const decoded = await outCtx.decodeAudioData(base64ToArrayBuffer(base64Audio));
-      playAudioBuffer(decoded);
-    } catch {
-      // Ignore audio decode fallback failures
-    }
-  };
-
-  // Real Web Audio multi-harmonic voice formant synthesis routed directly through outputAnalyserRef
-  const handlePreviewVoice = () => {
-    if (previewPlaying) {
-      stopAudioPlayback();
-      setMode('listening');
-      return;
-    }
-
-    const { outCtx, outAnalyser } = ensureOutputAudioReady();
-    stopAudioPlayback();
-    setErrorMsg(null);
-    setPreviewPlaying(true);
-    setMode('speaking');
-    setHoloPulseNonce((n) => n + 1);
-
-    const now = outCtx.currentTime;
-    const duration = 1.8;
-    const masterGain = outCtx.createGain();
-    masterGain.gain.setValueAtTime(0.0001, now);
-    masterGain.gain.exponentialRampToValueAtTime(Math.max(0.08, volumeRef.current * 0.24), now + 0.14);
-    masterGain.gain.setValueAtTime(Math.max(0.08, volumeRef.current * 0.24), now + 0.55);
-    masterGain.gain.exponentialRampToValueAtTime(Math.max(0.04, volumeRef.current * 0.14), now + 0.78);
-    masterGain.gain.exponentialRampToValueAtTime(Math.max(0.08, volumeRef.current * 0.26), now + 1.05);
-    masterGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-
-    const formantFilter = outCtx.createBiquadFilter();
-    formantFilter.type = 'bandpass';
-    formantFilter.Q.value = 2.4;
-    formantFilter.frequency.setValueAtTime(isHania ? 620 : 440, now);
-    formantFilter.frequency.exponentialRampToValueAtTime(isHania ? 1180 : 860, now + 0.6);
-    formantFilter.frequency.exponentialRampToValueAtTime(isHania ? 780 : 540, now + 1.2);
-    formantFilter.frequency.exponentialRampToValueAtTime(isHania ? 1040 : 720, now + duration);
-
-    formantFilter.connect(masterGain);
-    masterGain.connect(outAnalyser);
-
-    const freqs = isHania ? [220, 330, 554.37] : [130.81, 196, 329.63];
-    freqs.forEach((f, idx) => {
-      const osc = outCtx.createOscillator();
-      osc.type = idx === 0 ? 'sawtooth' : idx === 1 ? 'triangle' : 'sine';
-      osc.frequency.setValueAtTime(f, now);
-      osc.frequency.exponentialRampToValueAtTime(f * 1.12, now + 0.55);
-      osc.frequency.exponentialRampToValueAtTime(f * 0.96, now + 1.15);
-      osc.frequency.exponentialRampToValueAtTime(f * 1.05, now + duration);
-      osc.connect(formantFilter);
-      activeSourcesRef.current.add(osc);
-      osc.onended = () => {
-        activeSourcesRef.current.delete(osc);
-      };
-      osc.start(now);
-      osc.stop(now + duration);
-    });
-
-    previewTimerRef.current = window.setTimeout(() => {
-      setPreviewPlaying(false);
-      if (activeSourcesRef.current.size === 0) {
-        setMode('listening');
-      }
-    }, duration * 1000 + 60);
-  };
-
-  const sendAudioChunk = (channel: Float32Array) => {
-    let sum = 0;
-    for (let i = 0; i < channel.length; i++) sum += channel[i] * channel[i];
-    const rms = Math.sqrt(sum / channel.length);
-    setMicLevel(mutedRef.current ? 0 : Math.min(1, rms * 5.2));
-
-    if (
-      !mutedRef.current &&
-      wsReadyForAudioRef.current &&
-      wsRef.current?.readyState === WebSocket.OPEN
-    ) {
-      const data = floatTo16BitPcmBase64(channel);
-      if (wsModeRef.current === 'direct') {
-        wsRef.current.send(
-          JSON.stringify({
-            realtimeInput: {
-              audio: { mimeType: 'audio/pcm;rate=16000', data },
-            },
-          }),
-        );
-      } else {
-        wsRef.current.send(JSON.stringify({ type: 'audio', audio: data }));
-      }
-    }
-  };
-
-  const attachMicAnalyser = async (stream: MediaStream) => {
-    const inCtx = new AudioContext({ sampleRate: 16000 });
-    inputCtxRef.current = inCtx;
-    if (inCtx.state === 'suspended') {
-      inCtx.resume().catch(() => {});
-    }
-
-    const source = inCtx.createMediaStreamSource(stream);
-    const inAnalyser = inCtx.createAnalyser();
-    inAnalyser.fftSize = 512;
-    inAnalyser.smoothingTimeConstant = 0.74;
-    source.connect(inAnalyser);
-    inputAnalyserRef.current = inAnalyser;
-
-    // Route through a muted GainNode so capture stays alive with zero speaker echo
-    const zeroGain = inCtx.createGain();
-    zeroGain.gain.value = 0;
-    zeroGain.connect(inCtx.destination);
-
-    // Prefer modern AudioWorkletNode (avoids ScriptProcessorNode deprecation warning)
-    if (inCtx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
-      const workletCode = `
-        class PcmCaptureProcessor extends AudioWorkletProcessor {
-          constructor() {
-            super();
-            this._buf = new Float32Array(2048);
-            this._offset = 0;
-          }
-          process(inputs) {
-            const ch = inputs[0] && inputs[0][0];
-            if (!ch) return true;
-            for (let i = 0; i < ch.length; i++) {
-              this._buf[this._offset++] = ch[i];
-              if (this._offset >= this._buf.length) {
-                this.port.postMessage(this._buf.slice(0));
-                this._offset = 0;
-              }
-            }
-            return true;
-          }
-        }
-        registerProcessor('pcm-capture-processor', PcmCaptureProcessor);
-      `;
-      const blobUrl = URL.createObjectURL(
-        new Blob([workletCode], { type: 'application/javascript' }),
-      );
-      workletUrlRef.current = blobUrl;
-      await inCtx.audioWorklet.addModule(blobUrl);
-      const workletNode = new AudioWorkletNode(inCtx, 'pcm-capture-processor');
-      workletNode.port.onmessage = (ev: MessageEvent<Float32Array>) => {
-        if (ev.data) sendAudioChunk(ev.data);
-      };
-      source.connect(workletNode);
-      workletNode.connect(zeroGain);
-      processorRef.current = workletNode;
-      return;
-    }
-
-    // Legacy fallback only for browsers without AudioWorklet
-    const legacy = inCtx.createScriptProcessor(4096, 1, 1);
-    legacy.onaudioprocess = (e) => {
-      sendAudioChunk(e.inputBuffer.getChannelData(0));
-    };
-    source.connect(legacy);
-    legacy.connect(zeroGain);
-    processorRef.current = legacy;
-  };
-
-  const handleAssistantTranscript = (rawText: string) => {
-    const text = rawText.trim();
-    if (!text) return;
-    setItems((prev) => {
-      const last = prev[prev.length - 1];
-      if (last && last.role === 'assistant' && last.via === 'voice') {
-        return [...prev.slice(0, -1), { ...last, text: `${last.text} ${text}`.trim() }];
-      }
-      return [
+  useEffect(() => {
+    if (live.conn === 'live') {
+      setItems((prev) => [
         ...prev,
         {
-          id: `at_${Date.now()}_${Math.random()}`,
-          role: 'assistant',
-          assistantId: assistantRef.current,
+          id: `sys_${Date.now()}`,
+          role: 'sys',
           via: 'voice',
-          text,
+          text: `Connected to ${resolveAssistantDisplayName(assistantRef.current, settings)}`,
         },
-      ];
-    });
-    onAppendSharedMessage('assistant', text, 'voice');
-  };
-
-  const handleUserTranscript = (rawText: string) => {
-    const text = rawText.trim();
-    if (!text) return;
-    setItems((prev) => [
-      ...prev,
-      { id: `ut_${Date.now()}_${Math.random()}`, role: 'user', via: 'voice', text },
-    ]);
-    onAppendSharedMessage('user', text, 'voice');
-    setMode('thinking');
-  };
-
-  const markConnected = () => {
-    wsReadyForAudioRef.current = true;
-    setConn('live');
-    setMode('listening');
-    if (settings.general.soundEffectsEnabled !== false) {
-      playAppSound('voice_connect', {
-        enabled: true,
-        volume: settings.general.soundVolume ?? 0.85,
-      });
+      ]);
     }
-    setItems((prev) => [
-      ...prev,
-      {
-        id: `sys_${Date.now()}`,
-        role: 'sys',
-        via: 'voice',
-        text: `Connected to ${resolveAssistantDisplayName(assistantRef.current, settings)}`,
-      },
-    ]);
-  };
-
-  const decodeWsJson = async (data: unknown): Promise<Record<string, unknown> | null> => {
-    try {
-      if (typeof data === 'string') return JSON.parse(data) as Record<string, unknown>;
-      if (data instanceof Blob) return JSON.parse(await data.text()) as Record<string, unknown>;
-      if (data instanceof ArrayBuffer) {
-        return JSON.parse(new TextDecoder().decode(data)) as Record<string, unknown>;
-      }
-    } catch {
-      return null;
-    }
-    return null;
-  };
-
-  const startProxyWebSocket = (historySummary: string) => {
-    wsModeRef.current = 'proxy';
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${protocol}//${window.location.host}/api/live`);
-    wsRef.current = ws;
-
-    ws.onopen = () => {
-      const voice = getVoiceForAssistant(assistantRef.current, settings);
-      ws.send(
-        JSON.stringify({
-          type: 'start',
-          assistantId: assistantRef.current,
-          voice,
-          addressMeAs: settings.general.addressMeAs,
-          replyLanguage: settings.ai.replyLanguage,
-          memories: settings.ai.useMemoryInReplies ? memories : [],
-          useMemory: settings.ai.useMemoryInReplies,
-          jarvisName: settings.ai.jarvisName,
-          haniaName: settings.ai.haniaName,
-          assistantAccess: settings.ai.assistantAccess,
-          historySummary,
-        }),
-      );
-    };
-
-    ws.onmessage = async (ev) => {
-      const msg = await decodeWsJson(ev.data);
-      if (!msg) return;
-      if (msg.type === 'connected') {
-        markConnected();
-      } else if (msg.type === 'audio' && typeof msg.audio === 'string') {
-        schedulePcmChunk(msg.audio);
-      } else if (msg.type === 'inputTranscript' && typeof msg.text === 'string') {
-        handleUserTranscript(msg.text);
-      } else if (msg.type === 'outputTranscript' && typeof msg.text === 'string') {
-        handleAssistantTranscript(msg.text);
-      } else if (msg.type === 'interrupted') {
-        stopAudioPlayback();
-        setMode('listening');
-      } else if (msg.type === 'turnComplete') {
-        if (activeSourcesRef.current.size === 0) setMode('listening');
-      } else if (msg.type === 'error' && typeof msg.error === 'string') {
-        setErrorMsg(msg.error);
-        setConn('error');
-        cleanupSession();
-      } else if (msg.type === 'closed') {
-        setConn((prev) => (prev === 'error' ? prev : 'idle'));
-      }
-    };
-
-    ws.onerror = () => {
-      setErrorMsg('Unable to connect to live voice. Check server configuration or type below.');
-      setConn('error');
-      cleanupSession();
-    };
-
-    ws.onclose = () => {
-      wsReadyForAudioRef.current = false;
-      setConn((prev) => (prev === 'connecting' || prev === 'live' ? 'idle' : prev));
-    };
-  };
-
-  const startLive = async () => {
-    cleanupSession();
-    setErrorMsg(null);
-    setConn('connecting');
-    setMode('listening');
-
-    // Unlock output Web Audio context synchronously during click gesture
-    ensureOutputAudioReady();
-
-    // 1. Acquire microphone and attach real-time AudioWorklet + AnalyserNode
-    let stream: MediaStream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      streamRef.current = stream;
-      await attachMicAnalyser(stream);
-    } catch {
-      setConn('error');
-      setErrorMsg(
-        'Microphone access was denied or unavailable. Type a prompt in Conversation or tap Test Voice to run spoken audio.',
-      );
-      return;
-    }
-
-    const historySummary = sharedMessages
-      .slice(-8)
-      .map(
-        (m) =>
-          `${m.role === 'user' ? 'User' : (m.assistantId || 'jarvis').toUpperCase()}: ${m.content.slice(0, 260)}`,
-      )
-      .join('\n');
-
-    // 2. Mint single-use constrained ephemeral token (works on Vercel serverless & Node alike)
-    try {
-      const voice = getVoiceForAssistant(assistantRef.current, settings);
-      const tokenResp = await fetch(apiUrl('/api/live-token'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          assistantId: assistantRef.current,
-          voice,
-          addressMeAs: settings.general.addressMeAs,
-          replyLanguage: settings.ai.replyLanguage,
-          memories: settings.ai.useMemoryInReplies ? memories : [],
-          useMemory: settings.ai.useMemoryInReplies,
-          jarvisName: settings.ai.jarvisName,
-          haniaName: settings.ai.haniaName,
-          assistantAccess: settings.ai.assistantAccess,
-          historySummary,
-        }),
-      });
-
-      if (!tokenResp.ok) {
-        throw new Error(`live-token unavailable (${tokenResp.status})`);
-      }
-      const tokenData = (await tokenResp.json()) as {
-        token?: string;
-        wsUrl?: string;
-        model?: string;
-      };
-      if (!tokenData.token || !tokenData.wsUrl || !tokenData.model) {
-        throw new Error('Invalid live session token response.');
-      }
-
-      wsModeRef.current = 'direct';
-      const ws = new WebSocket(
-        `${tokenData.wsUrl}?access_token=${encodeURIComponent(tokenData.token)}`,
-      );
-      wsRef.current = ws;
-
-      ws.onopen = () => {
-        ws.send(JSON.stringify({ setup: { model: tokenData.model } }));
-      };
-
-      ws.onmessage = async (ev) => {
-        const msg = await decodeWsJson(ev.data);
-        if (!msg) return;
-
-        if (msg.setupComplete) {
-          markConnected();
-          return;
-        }
-
-        const sc = msg.serverContent as
-          | {
-              inputTranscription?: { text?: string };
-              outputTranscription?: { text?: string };
-              modelTurn?: { parts?: Array<{ inlineData?: { data?: string } }> };
-              interrupted?: boolean;
-              turnComplete?: boolean;
-            }
-          | undefined;
-
-        if (sc?.inputTranscription?.text) {
-          handleUserTranscript(sc.inputTranscription.text);
-        }
-        if (sc?.outputTranscription?.text) {
-          handleAssistantTranscript(sc.outputTranscription.text);
-        }
-        for (const part of sc?.modelTurn?.parts ?? []) {
-          if (part.inlineData?.data) {
-            schedulePcmChunk(part.inlineData.data);
-          }
-        }
-        if (sc?.interrupted) {
-          stopAudioPlayback();
-          setMode('listening');
-        }
-        if (sc?.turnComplete && activeSourcesRef.current.size === 0) {
-          setMode('listening');
-        }
-      };
-
-      ws.onerror = () => {
-        setErrorMsg('Live voice connection interrupted. Please try again or type below.');
-        setConn('error');
-        cleanupSession();
-      };
-
-      ws.onclose = (ev) => {
-        wsReadyForAudioRef.current = false;
-        if (ev.code !== 1000 && ev.code !== 1005 && connRef.current !== 'error') {
-          setErrorMsg(ev.reason || 'Live voice session closed unexpectedly.');
-          setConn('error');
-          cleanupSession();
-          return;
-        }
-        setConn((prev) => (prev === 'connecting' || prev === 'live' ? 'idle' : prev));
-      };
-    } catch {
-      // Fallback to Node server WebSocket proxy (/api/live) when running on dedicated Node host
-      startProxyWebSocket(historySummary);
-    }
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live.conn]);
 
   const handleEnd = () => {
-    cleanupSession();
-    setConn('idle');
-    setMode('listening');
-    setMuted(false);
+    live.end();
     setChatOpen(false);
-    setErrorMsg(null);
   };
 
   const handleSendText = async () => {
     const text = draft.trim();
     if (!text) return;
-
-    ensureOutputAudioReady();
     setDraft('');
-    setErrorMsg(null);
-    setItems((prev) => [
-      ...prev,
-      { id: `u_${Date.now()}`, role: 'user', via: 'typed', text },
-    ]);
-    onAppendSharedMessage('user', text, 'typed');
-
-    if (conn === 'live' && wsRef.current?.readyState === WebSocket.OPEN) {
-      setMode('thinking');
-      if (wsModeRef.current === 'direct') {
-        wsRef.current.send(JSON.stringify({ realtimeInput: { text } }));
-      } else {
-        wsRef.current.send(JSON.stringify({ type: 'text', text }));
-      }
-      return;
-    }
-
-    // Also allow full spoken AI replies via /api/chat + /api/tts when typing while not in mic session
-    setMode('thinking');
-    const replyId = `at_${Date.now()}_${Math.random()}`;
-    const curAssistant = assistantRef.current;
-
-    try {
-      const resp = await fetch(apiUrl('/api/chat'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: text,
-          assistantId: curAssistant,
-          addressMeAs: settings.general.addressMeAs,
-          responseStyle: 'friendly',
-          replyLanguage: settings.ai.replyLanguage,
-          memories: settings.ai.useMemoryInReplies ? memories : [],
-          useMemory: settings.ai.useMemoryInReplies,
-          webSearchEnabled: settings.ai.webSearchEnabled,
-          jarvisName: settings.ai.jarvisName,
-          haniaName: settings.ai.haniaName,
-          assistantAccess: settings.ai.assistantAccess,
-          clientLocalTime: new Date().toLocaleString(),
-          history: sharedMessages.slice(-10).map((m) => ({
-            role: m.role,
-            assistantId: m.assistantId,
-            content: m.content,
-            hasSources: Array.isArray(m.sources) && m.sources.length > 0,
-          })),
-        }),
-      });
-
-      if (!resp.ok || !resp.body) {
-        const errJson = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errJson.error || `Request failed (${resp.status}).`);
-      }
-
-      setItems((prev) => [
-        ...prev,
-        { id: replyId, role: 'assistant', assistantId: curAssistant, via: 'voice', text: '' },
-      ]);
-
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = '';
-      let fullReply = '';
-
-      const parseEv = (rawEv: string) => {
-        const line = rawEv.split('\n').find((l) => l.startsWith('data:'));
-        if (!line) return;
-        const jsonStr = line.slice(5).trim();
-        if (!jsonStr) return;
-        const payload = JSON.parse(jsonStr) as { type: string; text?: string; error?: string };
-        if (payload.type === 'delta' && payload.text) {
-          fullReply += payload.text;
-          const snap = fullReply;
-          setItems((prev) => prev.map((it) => (it.id === replyId ? { ...it, text: snap } : it)));
-        } else if (payload.type === 'error') {
-          throw new Error(payload.error || 'AI service error.');
-        }
-      };
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const parts = buf.split('\n\n');
-        buf = parts.pop() ?? '';
-        for (const p of parts) parseEv(p);
-      }
-      if (buf.trim()) parseEv(buf);
-
-      if (fullReply.trim()) {
-        onAppendSharedMessage('assistant', fullReply, 'voice');
-        if (speakerRef.current) {
-          const voice = getVoiceForAssistant(curAssistant, settings);
-          const ttsResp = await fetch(apiUrl('/api/tts'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text: fullReply, assistantId: curAssistant, voice }),
-          });
-          if (ttsResp.ok) {
-            const ttsData = (await ttsResp.json()) as { audioBase64?: string | null; fallback?: string };
-            if (ttsData.audioBase64) {
-              await playEncodedTtsAudio(ttsData.audioBase64);
-              return;
-            }
-            if (ttsData.fallback === 'browser' && 'speechSynthesis' in window) {
-              window.speechSynthesis.cancel();
-              const utter = new SpeechSynthesisUtterance(
-                fullReply.replace(/```[\s\S]*?```/g, ' ').replace(/[#*_`>]/g, '').slice(0, 1200),
-              );
-              utter.volume = settings.voice.volume;
-              utter.rate = settings.voice.speechSpeed;
-              utter.onstart = () => setMode('speaking');
-              utter.onend = () => setMode('listening');
-              utter.onerror = () => setMode('listening');
-              window.speechSynthesis.speak(utter);
-              return;
-            }
-          }
-        }
-      }
-      setMode('listening');
-    } catch (err) {
-      setMode('listening');
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to reach voice AI service.');
-    }
+    await live.sendText(text);
   };
-
-  const orbState: 'idle' | 'connecting' | OrbMode = previewPlaying
-    ? 'speaking'
-    : conn === 'idle' || conn === 'error'
-      ? mode === 'thinking' || mode === 'speaking'
-        ? mode
-        : 'idle'
-      : conn === 'connecting'
-        ? 'connecting'
-        : muted && mode === 'listening'
-          ? 'idle'
-          : mode;
 
   const accentGold = isHania ? '#FF8FB1' : '#FFC145';
   const accentGlow = isHania ? 'rgba(255, 143, 177, 0.45)' : 'rgba(255, 166, 48, 0.45)';
   const accentBorder = isHania ? '#59293D' : '#523414';
 
   const stateLabels = {
-    idle: conn === 'error' ? 'DISCONNECTED' : 'STANDBY',
+    idle: live.conn === 'error' ? 'DISCONNECTED' : 'STANDBY',
     connecting: 'CONNECTING',
-    listening: muted ? 'MIC MUTED' : 'LISTENING',
+    listening: live.muted ? 'MIC MUTED' : 'LISTENING',
     thinking: 'THINKING',
-    speaking: previewPlaying ? 'VOICE ACTIVE' : 'SPEAKING',
+    speaking: live.previewPlaying ? 'VOICE ACTIVE' : 'SPEAKING',
   };
 
   const isDark = effectiveTheme === 'dark';
 
   let capMain = `Talk to ${assistantDisplayName}`;
   let capSub = 'Tap Start live voice to speak hands-free, or test hologram visualization.';
-  if (previewPlaying) {
+  if (live.previewPlaying) {
     capMain = `${assistantDisplayName} vocal waveform active`;
     capSub = 'Real-time frequency and time-domain modulation driving the 3D hologram.';
-  } else if (conn === 'connecting') {
+  } else if (live.conn === 'connecting') {
     capMain = `Connecting to ${assistantDisplayName}…`;
     capSub = 'Opening a live audio session.';
-  } else if (conn === 'error') {
+  } else if (live.conn === 'error') {
     capMain = 'Voice session interrupted';
-    capSub = errorMsg || 'Check microphone permission and try again.';
-  } else if (orbState === 'thinking') {
+    capSub = live.errorMsg || 'Check microphone permission and try again.';
+  } else if (live.orbState === 'thinking') {
     capMain = 'Thinking…';
     capSub = 'Processing your request…';
-  } else if (orbState === 'speaking') {
+  } else if (live.orbState === 'speaking') {
     capMain = `${assistantDisplayName} is speaking…`;
     capSub = 'Listen on the 3D hologram or open transcript to view chat.';
-  } else if (conn === 'live' && muted && mode === 'listening') {
+  } else if (live.conn === 'live' && live.muted && live.mode === 'listening') {
     capMain = 'Your mic is muted';
     capSub = 'Unmute to speak, or type in the conversation drawer.';
-  } else if (conn === 'live' && mode === 'listening') {
-    capMain = `Listening to you…`;
+  } else if (live.conn === 'live' && live.mode === 'listening') {
+    capMain = live.interimTranscript ? `"${live.interimTranscript}"` : 'Listening to you…';
     capSub = 'Speak naturally, or tap transcript to view chat.';
   }
 
@@ -946,13 +255,13 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
           <HologramCanvas
             assistant={activeAssistant}
             assistantLabel={assistantDisplayLabel}
-            state={orbState}
-            micLevel={micLevel}
-            muted={muted}
-            inputAnalyserRef={inputAnalyserRef}
-            outputAnalyserRef={outputAnalyserRef}
-            pulseNonce={holoPulseNonce}
-            onClick={() => setHoloPulseNonce((n) => n + 1)}
+            state={live.orbState}
+            micLevel={live.micLevel}
+            muted={live.muted}
+            inputAnalyserRef={live.inputAnalyserRef}
+            outputAnalyserRef={live.outputAnalyserRef}
+            pulseNonce={live.holoPulseNonce}
+            onClick={live.pulseOrb}
           />
         </div>
 
@@ -961,23 +270,23 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
           <div
             className="inline-flex items-center gap-2 text-[11px] font-bold tracking-[0.26em]"
             style={{
-              color: conn === 'error' ? '#FF8F86' : accentGold,
+              color: live.conn === 'error' ? '#FF8F86' : accentGold,
             }}
           >
             <span
               className={`h-1.5 w-1.5 rounded-full ${
-                conn === 'live' || previewPlaying ? 'pulse-soft' : ''
+                live.conn === 'live' || live.previewPlaying ? 'pulse-soft' : ''
               }`}
               style={{
                 backgroundColor:
-                  previewPlaying || conn === 'live'
+                  live.previewPlaying || live.conn === 'live'
                     ? '#4CD08A'
-                    : conn === 'error'
+                    : live.conn === 'error'
                       ? '#FF8F86'
                       : accentGold,
               }}
             />
-            {stateLabels[orbState]}
+            {stateLabels[live.orbState]}
           </div>
           <div
             className={`text-[18px] leading-snug font-semibold sm:text-[20px] ${
@@ -997,11 +306,11 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
 
         {/* Bottom Dock */}
         <div className="absolute right-0 bottom-[calc(68px+env(safe-area-inset-bottom))] left-0 flex items-center justify-center gap-3 px-4 lg:bottom-[max(1.5rem,env(safe-area-inset-bottom))]">
-          {(conn === 'idle' || conn === 'error') && (
+          {(live.conn === 'idle' || live.conn === 'error') && (
             <>
               <button
                 type="button"
-                onClick={startLive}
+                onClick={() => void live.start()}
                 className="jv-press jv-focus flex h-13 items-center gap-2.5 rounded-full border-0 px-7 text-[15px] font-extrabold text-[#120A03] transition-transform hover:scale-[1.02]"
                 style={{
                   background: isHania
@@ -1013,32 +322,44 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
                 <Mic size={19} /> Start live voice
               </button>
 
-              <button
-                type="button"
-                onClick={handlePreviewVoice}
-                aria-label={previewPlaying ? 'Stop voice hologram test' : 'Test voice hologram'}
-                title={previewPlaying ? 'Stop voice test' : 'Test live voice visualization'}
-                aria-pressed={previewPlaying}
-                className="jv-press jv-focus flex h-13 w-13 items-center justify-center rounded-full border transition-colors"
-                style={{
-                  backgroundColor: previewPlaying
-                    ? isHania
-                      ? 'rgba(255, 143, 177, 0.2)'
-                      : 'rgba(255, 193, 69, 0.2)'
-                    : isDark
-                      ? 'rgba(255, 255, 255, 0.06)'
-                      : 'var(--bg-card-solid)',
-                  borderColor: previewPlaying ? accentGold : isDark ? accentBorder : 'var(--border-card)',
-                  color: previewPlaying ? accentGold : isDark ? '#FFF3DC' : 'var(--text-primary)',
-                  boxShadow: isDark ? 'none' : 'var(--shadow-card)',
-                }}
+              <Tooltip
+                content={live.previewPlaying ? 'Stop voice test' : 'Test live voice visualization'}
+                side="top"
               >
-                <AudioLines size={20} />
-              </button>
+                <button
+                  type="button"
+                  onClick={live.togglePreviewVoice}
+                  aria-label={live.previewPlaying ? 'Stop voice hologram test' : 'Test voice hologram'}
+                  aria-pressed={live.previewPlaying}
+                  className="jv-press jv-focus flex h-13 w-13 items-center justify-center rounded-full border transition-colors"
+                  style={{
+                    backgroundColor: live.previewPlaying
+                      ? isHania
+                        ? 'rgba(255, 143, 177, 0.2)'
+                        : 'rgba(255, 193, 69, 0.2)'
+                      : isDark
+                        ? 'rgba(255, 255, 255, 0.06)'
+                        : 'var(--bg-card-solid)',
+                    borderColor: live.previewPlaying
+                      ? accentGold
+                      : isDark
+                        ? accentBorder
+                        : 'var(--border-card)',
+                    color: live.previewPlaying
+                      ? accentGold
+                      : isDark
+                        ? '#FFF3DC'
+                        : 'var(--text-primary)',
+                    boxShadow: isDark ? 'none' : 'var(--shadow-card)',
+                  }}
+                >
+                  <AudioLines size={20} />
+                </button>
+              </Tooltip>
             </>
           )}
 
-          {conn === 'connecting' && (
+          {live.conn === 'connecting' && (
             <button
               type="button"
               disabled
@@ -1054,67 +375,76 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
             </button>
           )}
 
-          {conn === 'live' && (
+          {live.conn === 'live' && (
             <>
-              <button
-                type="button"
-                onClick={() => setMuted((m) => !m)}
-                aria-label={muted ? 'Unmute microphone' : 'Mute microphone'}
-                aria-pressed={muted}
-                className="jv-focus flex h-[52px] w-[52px] items-center justify-center rounded-full border"
-                style={{
-                  backgroundColor: muted
-                    ? 'rgba(217,58,47,0.22)'
-                    : isDark
-                      ? 'rgba(255,255,255,0.07)'
-                      : 'var(--bg-card-solid)',
-                  borderColor: muted ? '#D93A2F' : isDark ? accentBorder : 'var(--border-card)',
-                  color: muted ? '#FF8F86' : isDark ? '#FFF3DC' : 'var(--text-primary)',
-                  boxShadow: isDark ? 'none' : 'var(--shadow-card)',
-                }}
-              >
-                {muted ? <MicOff size={21} /> : <Mic size={21} />}
-              </button>
+              <Tooltip content={live.muted ? 'Unmute mic' : 'Mute mic'} side="top">
+                <button
+                  type="button"
+                  onClick={live.toggleMute}
+                  aria-label={live.muted ? 'Unmute microphone' : 'Mute microphone'}
+                  aria-pressed={live.muted}
+                  className="jv-focus flex h-[52px] w-[52px] items-center justify-center rounded-full border"
+                  style={{
+                    backgroundColor: live.muted
+                      ? 'rgba(217,58,47,0.22)'
+                      : isDark
+                        ? 'rgba(255,255,255,0.07)'
+                        : 'var(--bg-card-solid)',
+                    borderColor: live.muted
+                      ? '#D93A2F'
+                      : isDark
+                        ? accentBorder
+                        : 'var(--border-card)',
+                    color: live.muted ? '#FF8F86' : isDark ? '#FFF3DC' : 'var(--text-primary)',
+                    boxShadow: isDark ? 'none' : 'var(--shadow-card)',
+                  }}
+                >
+                  {live.muted ? <MicOff size={21} /> : <Mic size={21} />}
+                </button>
+              </Tooltip>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setSpeakerOn((s) => {
-                    if (s) stopAudioPlayback();
-                    return !s;
-                  });
-                }}
-                aria-label={speakerOn ? 'Mute assistant voice' : 'Unmute assistant voice'}
-                aria-pressed={speakerOn}
-                className="jv-focus flex h-[52px] w-[52px] items-center justify-center rounded-full border"
-                style={{
-                  backgroundColor: isDark ? 'rgba(255,255,255,0.07)' : 'var(--bg-card-solid)',
-                  borderColor: isDark ? accentBorder : 'var(--border-card)',
-                  color: isDark ? '#FFF3DC' : 'var(--text-primary)',
-                  boxShadow: isDark ? 'none' : 'var(--shadow-card)',
-                }}
-              >
-                {speakerOn ? <Volume2 size={21} /> : <VolumeX size={21} />}
-              </button>
+              <Tooltip content={live.speakerOn ? 'Mute speaker' : 'Unmute speaker'} side="top">
+                <button
+                  type="button"
+                  onClick={live.toggleSpeaker}
+                  aria-label={live.speakerOn ? 'Mute assistant voice' : 'Unmute assistant voice'}
+                  aria-pressed={live.speakerOn}
+                  className="jv-focus flex h-[52px] w-[52px] items-center justify-center rounded-full border"
+                  style={{
+                    backgroundColor: isDark ? 'rgba(255,255,255,0.07)' : 'var(--bg-card-solid)',
+                    borderColor: isDark ? accentBorder : 'var(--border-card)',
+                    color: isDark ? '#FFF3DC' : 'var(--text-primary)',
+                    boxShadow: isDark ? 'none' : 'var(--shadow-card)',
+                  }}
+                >
+                  {live.speakerOn ? <Volume2 size={21} /> : <VolumeX size={21} />}
+                </button>
+              </Tooltip>
 
-              <button
-                type="button"
-                onClick={() => setChatOpen((v) => !v)}
-                aria-label="Toggle conversation"
-                className="jv-focus flex h-[52px] w-[52px] items-center justify-center rounded-full border"
-                style={{
-                  backgroundColor: chatOpen
-                    ? 'rgba(255,193,69,0.2)'
-                    : isDark
-                      ? 'rgba(255,255,255,0.07)'
-                      : 'var(--bg-card-solid)',
-                  borderColor: chatOpen ? accentGold : isDark ? accentBorder : 'var(--border-card)',
-                  color: isDark ? '#FFF3DC' : 'var(--text-primary)',
-                  boxShadow: isDark ? 'none' : 'var(--shadow-card)',
-                }}
-              >
-                <MessageSquare size={21} />
-              </button>
+              <Tooltip content={chatOpen ? 'Hide transcript' : 'Show transcript'} side="top">
+                <button
+                  type="button"
+                  onClick={() => setChatOpen((v) => !v)}
+                  aria-label="Toggle conversation"
+                  className="jv-focus flex h-[52px] w-[52px] items-center justify-center rounded-full border"
+                  style={{
+                    backgroundColor: chatOpen
+                      ? 'rgba(255,193,69,0.2)'
+                      : isDark
+                        ? 'rgba(255,255,255,0.07)'
+                        : 'var(--bg-card-solid)',
+                    borderColor: chatOpen
+                      ? accentGold
+                      : isDark
+                        ? accentBorder
+                        : 'var(--border-card)',
+                    color: isDark ? '#FFF3DC' : 'var(--text-primary)',
+                    boxShadow: isDark ? 'none' : 'var(--shadow-card)',
+                  }}
+                >
+                  <MessageSquare size={21} />
+                </button>
+              </Tooltip>
 
               <button
                 type="button"
@@ -1144,7 +474,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
         }`}
       />
 
-      {/* Slide-out Live Conversation Drawer (smooth mobile slide-over + desktop width transition) */}
+      {/* Slide-out Live Conversation Drawer */}
       <aside
         ref={setLiveAsideNode}
         data-open={chatOpen}
@@ -1245,7 +575,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
               >
                 Conversation
               </span>
-              {conn === 'live' && (
+              {live.conn === 'live' && (
                 <span className="flex items-center gap-1.5 text-[11px] font-extrabold text-[#4CD08A]">
                   <span className="pulse-soft h-1.5 w-1.5 rounded-full bg-[#4CD08A]" />
                   Live
@@ -1338,7 +668,7 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
             <div ref={transcriptEndRef} />
           </div>
 
-          <div className="shrink-0 p-3.5 pt-1 pb-[calc(64px+env(safe-area-inset-bottom))] md:pb-3.5">
+          <div className="shrink-0 p-3.5 pt-1 pb-[calc(14px+env(safe-area-inset-bottom))] md:pb-3.5">
             <div
               className={`px-1 pb-2 text-[11.5px] font-semibold ${
                 isDark ? 'text-[#A89378]' : 'text-[var(--text-muted)]'

@@ -37,7 +37,6 @@ import {
   formatChatRelativeTime,
   formatConversationShareText,
   LONG_PRESS_DURATION_MS,
-  MOBILE_FOOTER_ITEMS,
   PRIMARY_NAV_ITEMS,
   shouldCancelLongPress,
   type DrawerDragTargets,
@@ -878,18 +877,19 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
               {formatAssistantLabel(activeAssistant, assistantNames)}
             </button>
 
-            <button
-              type="button"
-              tabIndex={open ? 0 : -1}
-              onClick={onCloseSidebar}
-              aria-label="Collapse sidebar"
-              title="Collapse sidebar (Ctrl+B)"
-              className="jv-hover jv-focus flex h-11 w-11 items-center justify-center rounded-full border-0 bg-transparent lg:h-8 lg:w-8"
-              style={{ color: textMuted }}
-            >
-              <PanelLeftClose size={17} className="hidden lg:block" />
-              <X size={18} className="lg:hidden" />
-            </button>
+            <Tooltip content="Collapse sidebar (Ctrl+B)" side="bottom">
+              <button
+                type="button"
+                tabIndex={open ? 0 : -1}
+                onClick={onCloseSidebar}
+                aria-label="Collapse sidebar"
+                className="jv-hover jv-focus flex h-11 w-11 items-center justify-center rounded-full border-0 bg-transparent lg:h-8 lg:w-8"
+                style={{ color: textMuted }}
+              >
+                <PanelLeftClose size={17} className="hidden lg:block" />
+                <X size={18} className="lg:hidden" />
+              </button>
+            </Tooltip>
           </div>
 
           {/* Primary Top Actions: New Chat at TOP + Search Pill */}
@@ -959,29 +959,29 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
               const Icon = NAV_ICONS[item.id];
               const isActive = screen === item.id && !settingsOpen;
               return (
-                <button
-                  key={item.id}
-                  type="button"
-                  tabIndex={open ? 0 : -1}
-                  onClick={() => {
-                    onSelectScreen(item.id);
-                    closeOnMobile();
-                  }}
-                  aria-label={item.label}
-                  title={item.label}
-                  aria-current={isActive ? 'page' : undefined}
-                  className="jv-hover jv-press jv-focus flex h-9 items-center justify-center rounded-xl border-0 transition-colors"
-                  style={{
-                    backgroundColor: isActive
-                      ? isVoiceDark
-                        ? 'rgba(255,169,77,0.16)'
-                        : 'var(--bg-subtle)'
-                      : 'transparent',
-                    color: isActive ? (isVoiceDark ? '#FFC24D' : textMain) : textMuted,
-                  }}
-                >
-                  <Icon size={17} strokeWidth={isActive ? 2.2 : 1.8} />
-                </button>
+                <Tooltip key={item.id} content={item.label} side="bottom">
+                  <button
+                    type="button"
+                    tabIndex={open ? 0 : -1}
+                    onClick={() => {
+                      onSelectScreen(item.id);
+                      closeOnMobile();
+                    }}
+                    aria-label={item.label}
+                    aria-current={isActive ? 'page' : undefined}
+                    className="jv-hover jv-press jv-focus flex h-9 w-full items-center justify-center rounded-xl border-0 transition-colors"
+                    style={{
+                      backgroundColor: isActive
+                        ? isVoiceDark
+                          ? 'rgba(255,169,77,0.16)'
+                          : 'var(--bg-subtle)'
+                        : 'transparent',
+                      color: isActive ? (isVoiceDark ? '#FFC24D' : textMain) : textMuted,
+                    }}
+                  >
+                    <Icon size={17} strokeWidth={isActive ? 2.2 : 1.8} />
+                  </button>
+                </Tooltip>
               );
             })}
           </nav>
@@ -1066,23 +1066,27 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
               <span className="text-[12px] font-semibold" style={{ color: textMuted }}>
                 Recents
               </span>
-              <button
-                type="button"
-                tabIndex={open ? 0 : -1}
-                onClick={() =>
-                  setRecentSortMode((m) => (m === 'recent' ? 'active-only' : 'recent'))
-                }
-                aria-label={
-                  recentSortMode === 'active-only' ? 'Show all chats' : 'Filter active chats'
-                }
-                title={recentSortMode === 'active-only' ? 'Showing active chats' : 'Filter chats'}
-                className="jv-hover jv-focus flex h-7 w-7 items-center justify-center rounded-full border-0 bg-transparent"
-                style={{
-                  color: recentSortMode === 'active-only' ? 'var(--accent-strong)' : textMuted,
-                }}
+              <Tooltip
+                content={recentSortMode === 'active-only' ? 'Showing active chats' : 'Filter chats'}
+                side="left"
               >
-                <ListFilter size={15} />
-              </button>
+                <button
+                  type="button"
+                  tabIndex={open ? 0 : -1}
+                  onClick={() =>
+                    setRecentSortMode((m) => (m === 'recent' ? 'active-only' : 'recent'))
+                  }
+                  aria-label={
+                    recentSortMode === 'active-only' ? 'Show all chats' : 'Filter active chats'
+                  }
+                  className="jv-hover jv-focus flex h-7 w-7 items-center justify-center rounded-full border-0 bg-transparent"
+                  style={{
+                    color: recentSortMode === 'active-only' ? 'var(--accent-strong)' : textMuted,
+                  }}
+                >
+                  <ListFilter size={15} />
+                </button>
+              </Tooltip>
             </div>
 
             <div className="space-y-0.5 pb-3">
@@ -1138,32 +1142,34 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
             </button>
 
             <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                tabIndex={open ? 0 : -1}
-                onClick={onToggleTheme}
-                aria-label={isDarkUi ? 'Switch to light mode' : 'Switch to dark mode'}
-                title={isDarkUi ? 'Light mode' : 'Dark mode'}
-                className="jv-hover jv-press jv-focus flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border-0 bg-transparent"
-                style={{ color: textMuted }}
-              >
-                {isDarkUi ? <Sun size={16} strokeWidth={1.9} /> : <Moon size={16} strokeWidth={1.9} />}
-              </button>
+              <Tooltip content={isDarkUi ? 'Light mode' : 'Dark mode'} side="top">
+                <button
+                  type="button"
+                  tabIndex={open ? 0 : -1}
+                  onClick={onToggleTheme}
+                  aria-label={isDarkUi ? 'Switch to light mode' : 'Switch to dark mode'}
+                  className="jv-hover jv-press jv-focus flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border-0 bg-transparent"
+                  style={{ color: textMuted }}
+                >
+                  {isDarkUi ? <Sun size={16} strokeWidth={1.9} /> : <Moon size={16} strokeWidth={1.9} />}
+                </button>
+              </Tooltip>
 
-              <button
-                type="button"
-                tabIndex={open ? 0 : -1}
-                onClick={() => {
-                  onOpenSettings();
-                  closeOnMobile();
-                }}
-                aria-label="Open settings"
-                title="Settings"
-                className="jv-hover jv-press jv-focus flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border-0 bg-transparent"
-                style={{ color: settingsOpen ? 'var(--accent-strong)' : textMuted }}
-              >
-                <Settings size={16} strokeWidth={1.9} />
-              </button>
+              <Tooltip content="Settings" side="top">
+                <button
+                  type="button"
+                  tabIndex={open ? 0 : -1}
+                  onClick={() => {
+                    onOpenSettings();
+                    closeOnMobile();
+                  }}
+                  aria-label="Open settings"
+                  className="jv-hover jv-press jv-focus flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border-0 bg-transparent"
+                  style={{ color: settingsOpen ? 'var(--accent-strong)' : textMuted }}
+                >
+                  <Settings size={16} strokeWidth={1.9} />
+                </button>
+              </Tooltip>
 
               <button
                 type="button"
@@ -1174,7 +1180,6 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
                   closeOnMobile();
                 }}
                 aria-label="Compose new chat"
-                title="New chat (Ctrl+N)"
                 className="jv-press jv-focus flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-0 transition-transform lg:hidden"
                 style={{
                   backgroundColor: primaryCtaBg,
@@ -1314,87 +1319,5 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
         }}
       />
     </>
-  );
-};
-
-interface MobileFooterNavProps {
-  screen: ScreenId;
-  settingsOpen: boolean;
-  activeAssistant?: AssistantId;
-  effectiveTheme?: 'light' | 'dark';
-  hidden?: boolean;
-  onSelectScreen: (screen: ScreenId) => void;
-  onOpenSettings: () => void;
-}
-
-export const MobileFooterNav: React.FC<MobileFooterNavProps> = ({
-  screen,
-  settingsOpen,
-  activeAssistant = 'jarvis',
-  effectiveTheme = 'light',
-  hidden = false,
-  onSelectScreen,
-  onOpenSettings,
-}) => {
-  const isVoiceDark = screen === 'live-voice' && effectiveTheme === 'dark';
-  const voiceBg = activeAssistant === 'hania' ? '#060305' : '#030202';
-
-  return (
-    <nav
-      aria-label="Navigation"
-      aria-hidden={hidden}
-      className={`fixed right-0 bottom-0 left-0 z-30 grid h-[calc(3.5rem+env(safe-area-inset-bottom))] grid-cols-5 items-center border-0 px-3 pb-[env(safe-area-inset-bottom)] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] transition-[transform,opacity] duration-200 ease-out md:hidden ${
-        hidden ? 'pointer-events-none translate-y-full opacity-0' : 'translate-y-0 opacity-100'
-      }`}
-      style={{
-        backgroundColor: isVoiceDark ? voiceBg : 'var(--bg-editor)',
-      }}
-    >
-      {MOBILE_FOOTER_ITEMS.map((item) => {
-        const Icon = NAV_ICONS[item.id];
-        const isActive = item.id === 'settings' ? settingsOpen : screen === item.id && !settingsOpen;
-        return (
-          <button
-            key={item.id}
-            type="button"
-            tabIndex={hidden ? -1 : 0}
-            onClick={() => {
-              if (item.id === 'settings') onOpenSettings();
-              else onSelectScreen(item.id);
-            }}
-            aria-label={item.label}
-            title={item.label}
-            aria-current={isActive ? 'page' : undefined}
-            className="jv-press jv-focus flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border-0 bg-transparent p-0 transition-colors"
-            style={{
-              color: isActive
-                ? isVoiceDark
-                  ? activeAssistant === 'hania'
-                    ? '#FF8FB1'
-                    : '#FFC145'
-                  : 'var(--text-primary)'
-                : isVoiceDark
-                  ? '#A89378'
-                  : 'var(--text-muted)',
-            }}
-          >
-            <span
-              className="flex h-9 w-14 items-center justify-center rounded-full transition-colors"
-              style={{
-                backgroundColor: isActive
-                  ? isVoiceDark
-                    ? activeAssistant === 'hania'
-                      ? 'rgba(255,143,177,0.18)'
-                      : 'rgba(255,193,69,0.18)'
-                    : 'var(--bg-subtle)'
-                  : 'transparent',
-              }}
-            >
-              <Icon size={21} strokeWidth={isActive ? 2.25 : 1.8} />
-            </span>
-          </button>
-        );
-      })}
-    </nav>
   );
 };

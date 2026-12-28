@@ -25,11 +25,11 @@ export const ASSISTANT_PROFILES: Record<AssistantId, AssistantProfile> = {
     defaultVoice: 'Charon',
     voiceStyle: 'Calm, confident, articulate male assistant',
     greetingHint: 'Ask anything, or hand JARVIS a task and watch it work.',
-    accentHex: '#C2511F',
-    accentStrongHex: '#B4481A',
-    orbRing: 'conic-gradient(from 0deg, #FFC48F, #F27A3D, #F2A5A0, #FFD79A, #FFC48F)',
+    accentHex: '#C8521D',
+    accentStrongHex: '#B54514',
+    orbRing: 'conic-gradient(from 0deg, #FFC994, #F78A3E, #F9B2AC, #FFE0A8, #FFC994)',
     orbCore:
-      'radial-gradient(circle at 30% 26%, rgba(255,255,255,.95), rgba(255,255,255,.55) 24%, rgba(255,255,255,0) 56%), radial-gradient(circle at 70% 78%, rgba(194,81,31,.55), rgba(194,81,31,0) 60%), linear-gradient(160deg, #FFD9B8, #F58A4B)',
+      'radial-gradient(circle at 30% 26%, rgba(255,255,255,.95), rgba(255,255,255,.55) 24%, rgba(255,255,255,0) 56%), radial-gradient(circle at 70% 78%, rgba(200,82,29,.55), rgba(200,82,29,0) 60%), linear-gradient(160deg, #FFDEC2, #F58A4B)',
   },
   hania: {
     id: 'hania',
@@ -40,11 +40,11 @@ export const ASSISTANT_PROFILES: Record<AssistantId, AssistantProfile> = {
     defaultVoice: 'Kore',
     voiceStyle: 'Warm, natural, intelligent female assistant',
     greetingHint: 'Speak or write freely — HANIA shares your full memory and context.',
-    accentHex: '#B84267',
-    accentStrongHex: '#9E3355',
-    orbRing: 'conic-gradient(from 0deg, #FFD7B8, #E86F88, #F2A5A0, #FFE0CC, #FFD7B8)',
+    accentHex: '#C03568',
+    accentStrongHex: '#A12654',
+    orbRing: 'conic-gradient(from 0deg, #FFE0CE, #F06A98, #F9A8C6, #FFE6DC, #FFE0CE)',
     orbCore:
-      'radial-gradient(circle at 30% 26%, rgba(255,255,255,.95), rgba(255,255,255,.52) 24%, rgba(255,255,255,0) 56%), radial-gradient(circle at 70% 78%, rgba(158,51,85,.50), rgba(158,51,85,0) 60%), linear-gradient(160deg, #FFE1DF, #E86F88)',
+      'radial-gradient(circle at 30% 26%, rgba(255,255,255,.95), rgba(255,255,255,.52) 24%, rgba(255,255,255,0) 56%), radial-gradient(circle at 70% 78%, rgba(161,38,84,.50), rgba(161,38,84,0) 60%), linear-gradient(160deg, #FFE4EC, #E85E90)',
   },
 };
 

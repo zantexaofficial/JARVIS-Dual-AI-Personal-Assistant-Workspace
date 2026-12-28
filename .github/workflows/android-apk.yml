@@ -59,12 +59,15 @@ jobs:
           VITE_ANDROID_APK_URL: ${{ inputs.android_apk_url || vars.VITE_ANDROID_APK_URL || '' }}
         run: npm run build
 
-      - name: Add & sync Capacitor Android project
+      - name: Add & sync Capacitor Android project & copy native alarm sounds
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
           fi
           npx cap sync android
+          mkdir -p android/app/src/main/res/raw
+          cp -f public/sounds/*.mp3 public/sounds/*.wav android/app/src/main/res/raw/
+          ls -la android/app/src/main/res/raw/
           grep -q "capawesome-capacitor-google-sign-in" android/capacitor.settings.gradle
           grep -q "capacitor-local-notifications" android/capacitor.settings.gradle
 
@@ -88,6 +91,7 @@ jobs:
               "android.permission.MODIFY_AUDIO_SETTINGS" \
               "android.permission.POST_NOTIFICATIONS" \
               "android.permission.SCHEDULE_EXACT_ALARM" \
+              "android.permission.USE_FULL_SCREEN_INTENT" \
               "android.permission.RECEIVE_BOOT_COMPLETED" \
               "android.permission.WAKE_LOCK" \
               "android.permission.VIBRATE"; do
