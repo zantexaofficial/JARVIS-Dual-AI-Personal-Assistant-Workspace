@@ -2842,3 +2842,110 @@ test('prepareLiveTurnInput packages inline text, camera photos, and file attachm
   assert.equal(textWithFile.images.length, 0);
   assert.match(textWithFile.modelPrompt, /Release targets Friday/);
 });
+
+test('liveVision helpers compute mirrored Lens crops, classify QR/barcodes safely, and throttle video frames', async () => {
+  const {
+    buildLensFocusPrompt,
+    classifyScannedPayload,
+    computeLensTapCrop,
+    sanitizeScannableUrl,
+    shouldStreamLiveVideoFrame,
+  } = await import('../liveVision.ts');
+
+  // Unmirrored rear camera tap on top-left
+  const rearCrop = computeLensTapCrop(1280, 720, 0.2, 0.25, false, 0.5);
+  assert.equal(rearCrop.sw, 640);
+  assert.equal(rearCrop.sh, 360);
+  assert.equal(rearCrop.sx, 0);
+  assert.equal(rearCrop.sy, 0);
+  assert.equal(rearCrop.quadrantLabel, 'top-left');
+
+  // Mirrored front selfie camera flips horizontal crop origin to match user tap visually
+  const frontCrop = computeLensTapCrop(1280, 720, 0.15, 0.5, true, 0.4);
+  assert.ok(frontCrop.sx > 600);
+  assert.equal(frontCrop.quadrantLabel, 'middle-left');
+
+  // QR / Barcode payload classification + URL XSS safety
+  assert.equal(sanitizeScannableUrl('javascript:alert(1)'), null);
+  assert.equal(sanitizeScannableUrl('www.zantexa.com/docs'), 'https://www.zantexa.com/docs');
+
+  const urlScan = classifyScannedPayload('https://example.com/item?id=9', 'qr_code');
+  assert.equal(urlScan.kind, 'url');
+  assert.equal(urlScan.formatLabel, 'QR Code');
+  assert.equal(urlScan.safeHref, 'https://example.com/item?id=9');
+
+  const wifiScan = classifyScannedPayload('WIFI:T:WPA;S:ZantexaLab;P:secret;;', 'qr_code');
+  assert.equal(wifiScan.kind, 'wifi');
+  assert.equal(wifiScan.wifiSsid, 'ZantexaLab');
+  assert.match(wifiScan.displayValue, /ZantexaLab/);
+
+  const productScan = classifyScannedPayload('8901491101837', 'ean_13');
+  assert.equal(productScan.kind, 'product');
+  assert.equal(productScan.formatLabel, 'EAN-13 Barcode');
+
+  const lensPrompt = buildLensFocusPrompt({
+    quadrantLabel: 'center',
+    barcode: urlScan,
+  });
+  assert.match(lensPrompt, /center/);
+  assert.match(lensPrompt, /https:\/\/example\.com\/item\?id=9/);
+
+  // 1 FPS video frame throttle
+  assert.equal(
+    shouldStreamLiveVideoFrame({
+      visionActive: true,
+      streamReady: true,
+      conn: 'live',
+      tabHidden: false,
+      lastSentAt: 1000,
+      now: 2300,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldStreamLiveVideoFrame({
+      visionActive: true,
+      streamReady: true,
+      conn: 'live',
+      tabHidden: false,
+      lastSentAt: 1000,
+      now: 1500,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldStreamLiveVideoFrame({
+      visionActive: false,
+      streamReady: true,
+      conn: 'live',
+      tabHidden: false,
+      lastSentAt: 0,
+      now: 5000,
+    }),
+    false,
+  );
+
+  const {
+    formatVisionReplySnippet,
+  } = await import('../liveVision.ts');
+
+  assert.equal(
+    formatVisionReplySnippet('### Error\n```text\nt.addListener(...)\n```\n**Bold** `code`'),
+    'Error t.addListener(...) Bold code',
+  );
+  assert.equal(formatVisionReplySnippet('   '), undefined);
+
+  // Attachment history preserves image markers for follow-up live turns
+  const histWithImg = formatConversationLiveHistory([
+    {
+      id: 'm_img',
+      role: 'user',
+      content: 'Look at this photo',
+      timestamp: '2026-12-28T10:00:00.000Z',
+      attachments: [
+        { id: 'a1', kind: 'image', name: 'receipt.jpg', mimeType: 'image/jpeg' },
+      ],
+    },
+  ]);
+  assert.match(histWithImg, /\[Image: receipt\.jpg\]/);
+});

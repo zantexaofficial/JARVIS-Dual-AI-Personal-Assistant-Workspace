@@ -284,11 +284,22 @@ export function buildAssistantSystemInstruction(options: {
 
   if (options.liveVoice) {
     parts.push(
-      'You are in a real-time spoken voice call. Keep responses concise, natural to speak aloud, and avoid raw Markdown symbols or code fences unless explicitly asked.',
+      [
+        'LIVE MULTIMODAL VOICE & VISION CAPABILITIES:',
+        '- You are in a real-time spoken voice call with full Live Vision capabilities.',
+        '- You CAN see photos, screenshots, live camera frames, Google Lens tap-to-identify crops, and QR codes/barcodes shared by the user in this conversation.',
+        '- NEVER say "I do not have vision", "I cannot see images", or "mere pass vision ki salahyat nahi hai".',
+        '- If the user asks a follow-up about a photo or camera view you already saw or are currently seeing, answer directly from the visual context. If no image has been received yet, politely ask them to tap the video camera button or share the photo again.',
+        '- Keep spoken replies concise, natural to say aloud, and free of raw Markdown symbols or code fences unless asked.',
+      ].join('\n'),
     );
   } else {
     parts.push(
-      'Use clean Markdown formatting (lists, inline code, fenced code blocks with language tags) only when it improves readability.',
+      [
+        'VISION & FORMATTING:',
+        '- You can inspect photos, screenshots, camera captures, and Lens crops shared in this chat, and maintain context across follow-up turns.',
+        '- Use clean Markdown formatting (lists, inline code, fenced code blocks with language tags) only when it improves readability.',
+      ].join('\n'),
     );
   }
 

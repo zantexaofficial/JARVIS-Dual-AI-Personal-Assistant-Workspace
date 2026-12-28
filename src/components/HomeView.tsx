@@ -137,6 +137,7 @@ import { WinterSnowOverlay, type WinterSnowHandle } from './WinterSnowOverlay.ts
 import { HologramCanvas } from './HologramCanvas.tsx';
 import { GeminiAuroraWave } from './GeminiAuroraWave.tsx';
 import { Tooltip } from './Tooltip.tsx';
+import { LiveVisionStage } from './LiveVisionStage.tsx';
 import { useLiveVoiceSession } from '../utils/useLiveVoiceSession.ts';
 
 interface HomeViewProps {
@@ -625,6 +626,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const winterEnabled = settings.appearance.winterTheme !== false;
 
   const [inChatLiveOpen, setInChatLiveOpen] = useState(false);
+  const [inChatVisionOpen, setInChatVisionOpen] = useState(false);
   const [liveTypeOpen, setLiveTypeOpen] = useState(false);
   const [liveTypeDraft, setLiveTypeDraft] = useState('');
 
@@ -660,10 +662,27 @@ export const HomeView: React.FC<HomeViewProps> = ({
     },
   });
 
+  const latestLiveReplySnippet = useMemo(() => {
+    const msgs = activeConv?.messages ?? [];
+    for (let i = msgs.length - 1; i >= 0; i -= 1) {
+      if (msgs[i].role === 'assistant' && msgs[i].content?.trim()) {
+        return msgs[i].content.trim();
+      }
+    }
+    return undefined;
+  }, [activeConv?.messages]);
+
+  const setInChatLiveVisionActive = inChatLive.setVisionActive;
+
+  useEffect(() => {
+    setInChatLiveVisionActive(inChatLiveOpen && inChatVisionOpen);
+  }, [inChatLiveOpen, inChatVisionOpen, setInChatLiveVisionActive]);
+
   const startInChatLive = () => {
     setPlusMenuOpen(false);
     setLiveTypeOpen(false);
     setLiveTypeDraft('');
+    setInChatVisionOpen(false);
     setInChatLiveOpen(true);
     void inChatLive.start();
   };
@@ -671,6 +690,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const endInChatLive = () => {
     inChatLive.end();
     setInChatLiveOpen(false);
+    setInChatVisionOpen(false);
     setLiveTypeOpen(false);
     setLiveTypeDraft('');
   };
@@ -1452,8 +1472,27 @@ export const HomeView: React.FC<HomeViewProps> = ({
           isDark={effectiveDark}
         />
 
+        {/* Google Lens-Style Live Vision Theater (inside mobile curve / Pro studio view on desktop) */}
+        <LiveVisionStage
+          open={inChatLiveOpen && inChatVisionOpen}
+          assistant={activeAssistant}
+          assistantName={activeDisplayName}
+          accentHex={profile.accentHex}
+          orbState={inChatLive.orbState}
+          conn={inChatLive.conn}
+          muted={inChatLive.muted}
+          interimTranscript={inChatLive.interimTranscript}
+          latestReplySnippet={latestLiveReplySnippet}
+          isDesktopViewport={isDesktopViewport}
+          photoInputId={photoInputId}
+          onClose={() => setInChatVisionOpen(false)}
+          onStreamVideoFrame={inChatLive.sendVideoFrame}
+          onSyncBarcodeContext={inChatLive.syncBarcodeContext}
+          onLensInspect={(opts) => void inChatLive.sendLensInspect(opts)}
+        />
+
         {/* Compact Top 3D Orb Dock during Active Chat Live Voice */}
-        {inChatLiveOpen && hasMessages && (
+        {inChatLiveOpen && hasMessages && !inChatVisionOpen && (
           <div
             data-testid="home-live-compact-dock"
             className="jv-home-orb-stage relative z-[16] w-full max-w-[720px] shrink-0 px-3 pt-1.5 sm:px-6"
@@ -1543,7 +1582,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
           onTouchMove={handleChatTouchMove}
           onTouchEnd={handleChatTouchEnd}
           onTouchCancel={resetPullGesture}
-          className={`relative z-[12] flex min-h-0 w-full flex-col items-center overscroll-y-contain px-4 sm:px-6 ${
+          className={`relative z-[12] min-h-0 w-full flex-col items-center overscroll-y-contain px-4 sm:px-6 ${
+            inChatLiveOpen && inChatVisionOpen ? 'hidden' : 'flex'
+          } ${
             !hasMessages
               ? 'flex-1 overflow-y-auto md:mt-auto md:shrink md:overflow-y-auto'
               : 'flex-1 overflow-y-auto'
@@ -2170,7 +2211,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
 
         {/* Floating Scroll to Bottom button (appears only when user scrolls > 80px above bottom) */}
-        {hasMessages && showScrollBottom && (
+        {hasMessages && showScrollBottom && !(inChatLiveOpen && inChatVisionOpen) && (
           <div className="pointer-events-none relative z-[26] flex w-full max-w-[720px] shrink-0 justify-center">
             <button
               type="button"
@@ -2539,14 +2580,26 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       </button>
                     </Tooltip>
 
-                    {/* 2. Camera */}
-                    <Tooltip content="Open camera" side="top">
+                    {/* 2. Live Video Vision (Google Lens Viewfinder) */}
+                    <Tooltip
+                      content={inChatVisionOpen ? 'Close live vision' : 'Live vision camera'}
+                      side="top"
+                    >
                       <button
                         type="button"
                         data-testid="inchat-live-camera-btn"
-                        onClick={handleOpenCamera}
-                        aria-label="Open camera"
-                        className="jv-gemini-pill-btn jv-focus relative z-10 flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-0 bg-transparent sm:h-11 sm:w-11"
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          setInChatVisionOpen((prev) => !prev);
+                        }}
+                        aria-label={inChatVisionOpen ? 'Close live vision' : 'Open live vision camera'}
+                        aria-pressed={inChatVisionOpen}
+                        className="jv-gemini-pill-btn jv-focus relative z-10 flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-0 sm:h-11 sm:w-11"
+                        style={{
+                          backgroundColor: inChatVisionOpen ? profile.accentHex : 'transparent',
+                          color: inChatVisionOpen ? '#FFFFFF' : undefined,
+                          boxShadow: inChatVisionOpen ? `0 4px 16px ${profile.accentHex}66` : undefined,
+                        }}
                       >
                         <Video size={20} strokeWidth={1.85} />
                       </button>

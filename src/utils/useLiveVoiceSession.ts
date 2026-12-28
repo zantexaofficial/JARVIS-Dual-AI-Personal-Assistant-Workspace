@@ -90,6 +90,9 @@ export function useLiveVoiceSession({
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const turnAbortRef = useRef<AbortController | null>(null);
   const handsfreeLoopRef = useRef(false);
+  const latestVisionImagesRef = useRef<Array<{ data: string; mimeType: string; capturedAt: number }>>([]);
+  const visionActiveRef = useRef(false);
+  const latestBarcodeNoteRef = useRef<string>('');
 
   const mutedRef = useRef(muted);
   const speakerRef = useRef(speakerOn);
@@ -120,6 +123,85 @@ export function useLiveVoiceSession({
   onDeltaRef.current = onAssistantDelta;
 
   const isHania = activeAssistant === 'hania';
+
+  // Keep latest image attachments from shared chat history synchronized for seamless voice follow-ups
+  useEffect(() => {
+    for (let i = sharedMessages.length - 1; i >= 0; i -= 1) {
+      const m = sharedMessages[i];
+      const imgAtts = (m.attachments ?? []).filter(
+        (a) => a.kind === 'image' && typeof a.dataUrl === 'string' && a.dataUrl.includes(','),
+      );
+      if (imgAtts.length > 0) {
+        const extracted = imgAtts
+          .slice(0, 2)
+          .map((a) => {
+            const url = a.dataUrl || '';
+            const idx = url.indexOf(',');
+            const raw = idx >= 0 ? url.slice(idx + 1) : '';
+            return {
+              data: raw,
+              mimeType: a.mimeType || 'image/jpeg',
+              capturedAt: Date.now(),
+            };
+          })
+          .filter((x) => x.data.length > 0);
+        if (extracted.length > 0) {
+          latestVisionImagesRef.current = extracted;
+        }
+        break;
+      }
+    }
+  }, [sharedMessages]);
+
+  const sendRealtimeVideoPayload = useCallback((base64Data: string, mimeType = 'image/jpeg') => {
+    if (!base64Data || wsRef.current?.readyState !== WebSocket.OPEN) return false;
+    try {
+      if (wsModeRef.current === 'direct') {
+        wsRef.current.send(
+          JSON.stringify({
+            realtimeInput: {
+              video: { mimeType, data: base64Data },
+            },
+          }),
+        );
+      } else {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'video',
+            mimeType,
+            data: base64Data,
+          }),
+        );
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const sendVideoFrame = useCallback(
+    (base64Data: string, mimeType = 'image/jpeg') => {
+      if (!base64Data) return;
+      latestVisionImagesRef.current = [
+        { data: base64Data, mimeType, capturedAt: Date.now() },
+      ];
+      if (connRef.current === 'live') {
+        sendRealtimeVideoPayload(base64Data, mimeType);
+      }
+    },
+    [sendRealtimeVideoPayload],
+  );
+
+  const setVisionActive = useCallback((active: boolean) => {
+    visionActiveRef.current = active;
+    if (!active) {
+      latestBarcodeNoteRef.current = '';
+    }
+  }, []);
+
+  const syncBarcodeContext = useCallback((note: string | null) => {
+    latestBarcodeNoteRef.current = (note || '').trim();
+  }, []);
 
   const ensureOutputAudioReady = useCallback(() => {
     unlockAppAudio();
@@ -443,19 +525,31 @@ export function useLiveVoiceSession({
     processorRef.current = legacy;
   }, [sendAudioChunk]);
 
-  const markConnected = useCallback((kind: LiveSessionKind) => {
-    setSessionKind(kind);
-    wsReadyForAudioRef.current = kind !== 'handsfree-turn';
-    setConn('live');
-    setMode('listening');
-    const curSettings = settingsRef.current;
-    if (curSettings.general.soundEffectsEnabled !== false) {
-      playAppSound('voice_connect', {
-        enabled: true,
-        volume: curSettings.general.soundVolume ?? 0.85,
-      });
-    }
-  }, []);
+  const markConnected = useCallback(
+    (kind: LiveSessionKind) => {
+      setSessionKind(kind);
+      wsReadyForAudioRef.current = kind !== 'handsfree-turn';
+      setConn('live');
+      setMode('listening');
+
+      // Seed the newly connected Live WebSocket with the latest photo/frame if one exists in chat
+      if (kind !== 'handsfree-turn' && latestVisionImagesRef.current.length > 0) {
+        const recentImg = latestVisionImagesRef.current[0];
+        if (recentImg?.data) {
+          sendRealtimeVideoPayload(recentImg.data, recentImg.mimeType);
+        }
+      }
+
+      const curSettings = settingsRef.current;
+      if (curSettings.general.soundEffectsEnabled !== false) {
+        playAppSound('voice_connect', {
+          enabled: true,
+          volume: curSettings.general.soundVolume ?? 0.85,
+        });
+      }
+    },
+    [sendRealtimeVideoPayload],
+  );
 
   const decodeWsJson = async (data: unknown): Promise<Record<string, unknown> | null> => {
     try {
@@ -471,9 +565,27 @@ export function useLiveVoiceSession({
   };
 
   const runTurnChatAndSpeak = useCallback(
-    async (text: string, via: 'voice' | 'typed', attachments?: ChatAttachment[]) => {
+    async (
+      text: string,
+      via: 'voice' | 'typed',
+      attachments?: ChatAttachment[],
+      promptOverride?: string,
+    ) => {
       const prepared = prepareLiveTurnInput(text, attachments);
       if (!prepared.displayText && !prepared.hasMedia) return;
+
+      const effectivePrompt = (promptOverride || prepared.modelPrompt || prepared.displayText).trim();
+      const barcodeContext = latestBarcodeNoteRef.current
+        ? `\n[Live detected barcode/QR in view: ${latestBarcodeNoteRef.current}]`
+        : '';
+
+      if (prepared.images.length > 0) {
+        latestVisionImagesRef.current = prepared.images.map((img) => ({
+          data: img.data,
+          mimeType: img.mimeType,
+          capturedAt: Date.now(),
+        }));
+      }
 
       ensureOutputAudioReady();
       setErrorMsg(null);
@@ -484,16 +596,25 @@ export function useLiveVoiceSession({
         attachments && attachments.length > 0 ? attachments : undefined,
       );
 
+      const onlyImagesOrNoFiles = !attachments || attachments.every((a) => a.kind === 'image');
+
+      // When Live WebSocket is active and turn is voice/text/image (no non-image docs),
+      // stream visual frame(s) + prompt natively into the Live session so follow-up voice turns
+      // maintain full multimodal visual memory without losing live call awareness.
       if (
-        !prepared.hasMedia &&
+        onlyImagesOrNoFiles &&
         connRef.current === 'live' &&
         wsRef.current?.readyState === WebSocket.OPEN
       ) {
         setMode('thinking');
+        for (const img of prepared.images) {
+          sendRealtimeVideoPayload(img.data, img.mimeType);
+        }
+        const liveText = `${effectivePrompt}${barcodeContext}`.trim();
         if (wsModeRef.current === 'direct') {
-          wsRef.current.send(JSON.stringify({ realtimeInput: { text: prepared.displayText } }));
+          wsRef.current.send(JSON.stringify({ realtimeInput: { text: liveText } }));
         } else {
-          wsRef.current.send(JSON.stringify({ type: 'text', text: prepared.displayText }));
+          wsRef.current.send(JSON.stringify({ type: 'text', text: liveText }));
         }
         return;
       }
@@ -503,6 +624,22 @@ export function useLiveVoiceSession({
       const curSettings = settingsRef.current;
       const curMemories = memoriesRef.current;
       const curMessages = sharedMessagesRef.current;
+
+      // In fallback hands-free turn mode or document turns, keep the latest image or live camera
+      // frame attached automatically during follow-up turns so visual continuity never drops.
+      const recentVisionAgeMs =
+        latestVisionImagesRef.current.length > 0
+          ? Date.now() - latestVisionImagesRef.current[0].capturedAt
+          : Infinity;
+      const fallbackImages =
+        prepared.images.length > 0
+          ? prepared.images
+          : visionActiveRef.current || recentVisionAgeMs < 180_000
+            ? latestVisionImagesRef.current.slice(0, 1).map((img) => ({
+                data: img.data,
+                mimeType: img.mimeType,
+              }))
+            : [];
 
       turnAbortRef.current?.abort();
       const controller = new AbortController();
@@ -514,7 +651,7 @@ export function useLiveVoiceSession({
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
           body: JSON.stringify({
-            message: prepared.modelPrompt || prepared.displayText,
+            message: `${effectivePrompt}${barcodeContext}`.trim(),
             assistantId: curAssistant,
             addressMeAs: curSettings.general.addressMeAs,
             responseStyle: 'friendly',
@@ -526,111 +663,133 @@ export function useLiveVoiceSession({
             haniaName: curSettings.ai.haniaName,
             assistantAccess: curSettings.ai.assistantAccess,
             clientLocalTime: new Date().toLocaleString(),
-            images: prepared.images.length > 0 ? prepared.images : undefined,
+            images: fallbackImages.length > 0 ? fallbackImages : undefined,
             history: curMessages.slice(-10).map((m) => ({
               role: m.role,
               assistantId: m.assistantId,
-              content: m.content,
+              content:
+                m.attachments && m.attachments.length > 0
+                  ? `${m.content} [${m.attachments.map((a) => `${a.kind}: ${a.name}`).join(', ')}]`
+                  : m.content,
               hasSources: Array.isArray(m.sources) && m.sources.length > 0,
             })),
           }),
         });
 
-      if (!resp.ok || !resp.body) {
-        const errJson = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errJson.error || `Request failed (${resp.status}).`);
-      }
-
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = '';
-      let fullReply = '';
-
-      const parseEv = (rawEv: string) => {
-        const line = rawEv.split('\n').find((l) => l.startsWith('data:'));
-        if (!line) return;
-        const jsonStr = line.slice(5).trim();
-        if (!jsonStr) return;
-        const payload = JSON.parse(jsonStr) as { type: string; text?: string; error?: string };
-        if (payload.type === 'delta' && payload.text) {
-          fullReply += payload.text;
-          onDeltaRef.current?.(fullReply);
-        } else if (payload.type === 'error') {
-          throw new Error(payload.error || 'AI service error.');
+        if (!resp.ok || !resp.body) {
+          const errJson = (await resp.json().catch(() => ({}))) as { error?: string };
+          throw new Error(errJson.error || `Request failed (${resp.status}).`);
         }
-      };
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const parts = buf.split('\n\n');
-        buf = parts.pop() ?? '';
-        for (const p of parts) parseEv(p);
-      }
-      if (buf.trim()) parseEv(buf);
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        let fullReply = '';
 
-      if (fullReply.trim()) {
-        onAppendRef.current('assistant', fullReply, 'voice');
-        if (speakerRef.current) {
-          const voice = getVoiceForAssistant(curAssistant, curSettings);
-          try {
-            const ttsResp = await fetch(apiUrl('/api/tts'), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              signal: controller.signal,
-              body: JSON.stringify({ text: fullReply, assistantId: curAssistant, voice }),
-            });
-            if (ttsResp.ok) {
-              const ttsData = (await ttsResp.json()) as { audioBase64?: string | null; fallback?: string };
-              if (ttsData.audioBase64) {
-                const played = await playEncodedTtsAudio(ttsData.audioBase64);
-                if (played) return;
+        const parseEv = (rawEv: string) => {
+          const line = rawEv.split('\n').find((l) => l.startsWith('data:'));
+          if (!line) return;
+          const jsonStr = line.slice(5).trim();
+          if (!jsonStr) return;
+          const payload = JSON.parse(jsonStr) as { type: string; text?: string; error?: string };
+          if (payload.type === 'delta' && payload.text) {
+            fullReply += payload.text;
+            onDeltaRef.current?.(fullReply);
+          } else if (payload.type === 'error') {
+            throw new Error(payload.error || 'AI service error.');
+          }
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const parts = buf.split('\n\n');
+          buf = parts.pop() ?? '';
+          for (const p of parts) parseEv(p);
+        }
+        if (buf.trim()) parseEv(buf);
+
+        // Also seed any images analyzed via /api/chat into the Live WS session if open
+        if (
+          prepared.images.length > 0 &&
+          connRef.current === 'live' &&
+          wsRef.current?.readyState === WebSocket.OPEN
+        ) {
+          for (const img of prepared.images) {
+            sendRealtimeVideoPayload(img.data, img.mimeType);
+          }
+        }
+
+        if (fullReply.trim()) {
+          onAppendRef.current('assistant', fullReply, 'voice');
+          if (speakerRef.current) {
+            const voice = getVoiceForAssistant(curAssistant, curSettings);
+            try {
+              const ttsResp = await fetch(apiUrl('/api/tts'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                signal: controller.signal,
+                body: JSON.stringify({ text: fullReply, assistantId: curAssistant, voice }),
+              });
+              if (ttsResp.ok) {
+                const ttsData = (await ttsResp.json()) as { audioBase64?: string | null; fallback?: string };
+                if (ttsData.audioBase64) {
+                  const played = await playEncodedTtsAudio(ttsData.audioBase64);
+                  if (played) return;
+                }
               }
+            } catch {
+              // Fall through to browser speech synthesis below
             }
-          } catch {
-            // Fall through to browser speech synthesis below
-          }
 
-          if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-            window.speechSynthesis.cancel();
-            const utter = new SpeechSynthesisUtterance(
-              fullReply.replace(/```[\s\S]*?```/g, ' ').replace(/[#*_`>]/g, '').slice(0, 1200),
-            );
-            utter.volume = volumeRef.current;
-            utter.rate = speedRef.current;
-            utter.onstart = () => setMode('speaking');
-            utter.onend = () => {
-              setMode('listening');
-              if (handsfreeLoopRef.current && !mutedRef.current) {
-                scheduleTurnRestartRef.current();
-              }
-            };
-            utter.onerror = () => {
-              setMode('listening');
-              if (handsfreeLoopRef.current && !mutedRef.current) {
-                scheduleTurnRestartRef.current();
-              }
-            };
-            window.speechSynthesis.speak(utter);
-            return;
+            if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+              window.speechSynthesis.cancel();
+              const utter = new SpeechSynthesisUtterance(
+                fullReply.replace(/```[\s\S]*?```/g, ' ').replace(/[#*_`>]/g, '').slice(0, 1200),
+              );
+              utter.volume = volumeRef.current;
+              utter.rate = speedRef.current;
+              utter.onstart = () => setMode('speaking');
+              utter.onend = () => {
+                setMode('listening');
+                if (handsfreeLoopRef.current && !mutedRef.current) {
+                  scheduleTurnRestartRef.current();
+                }
+              };
+              utter.onerror = () => {
+                setMode('listening');
+                if (handsfreeLoopRef.current && !mutedRef.current) {
+                  scheduleTurnRestartRef.current();
+                }
+              };
+              window.speechSynthesis.speak(utter);
+              return;
+            }
           }
         }
-      }
 
-      setMode('listening');
-      if (handsfreeLoopRef.current && !mutedRef.current) {
-        scheduleTurnRestartRef.current();
+        setMode('listening');
+        if (handsfreeLoopRef.current && !mutedRef.current) {
+          scheduleTurnRestartRef.current();
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        setMode('listening');
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to reach voice AI service.');
+        if (handsfreeLoopRef.current && !mutedRef.current) {
+          scheduleTurnRestartRef.current();
+        }
       }
-    } catch (err) {
-      if ((err as { name?: string })?.name === 'AbortError') return;
-      setMode('listening');
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to reach voice AI service.');
-      if (handsfreeLoopRef.current && !mutedRef.current) {
-        scheduleTurnRestartRef.current();
-      }
-    }
-  }, [ensureOutputAudioReady, playEncodedTtsAudio]);
+    },
+    [ensureOutputAudioReady, playEncodedTtsAudio, sendRealtimeVideoPayload],
+  );
+
+  const sendLensInspect = useCallback(
+    (opts: { displayText: string; modelPrompt: string; attachments: ChatAttachment[] }) =>
+      runTurnChatAndSpeak(opts.displayText, 'voice', opts.attachments, opts.modelPrompt),
+    [runTurnChatAndSpeak],
+  );
 
   const startHandsFreeTurnMode = useCallback(() => {
     const win = window as unknown as {
@@ -920,6 +1079,8 @@ export function useLiveVoiceSession({
 
   const end = useCallback(() => {
     cleanupSession();
+    visionActiveRef.current = false;
+    latestBarcodeNoteRef.current = '';
     setConn('idle');
     setMode('listening');
     setMuted(false);
@@ -986,6 +1147,10 @@ export function useLiveVoiceSession({
     togglePreviewVoice,
     sendText: (txt: string, attachments?: ChatAttachment[]) =>
       runTurnChatAndSpeak(txt, 'typed', attachments),
+    sendVideoFrame,
+    sendLensInspect,
+    setVisionActive,
+    syncBarcodeContext,
     pulseOrb,
     stopAudioPlayback,
   };

@@ -72,10 +72,15 @@ export function base64ToArrayBuffer(base64: string): ArrayBuffer {
 export function formatConversationLiveHistory(messages: ChatMessage[], limit = 8): string {
   return messages
     .slice(-limit)
-    .map(
-      (m) =>
-        `${m.role === 'user' ? 'User' : (m.assistantId || 'jarvis').toUpperCase()}: ${m.content.slice(0, 260)}`,
-    )
+    .map((m) => {
+      const attSummary =
+        Array.isArray(m.attachments) && m.attachments.length > 0
+          ? ` [${m.attachments
+              .map((a) => `${a.kind === 'image' ? 'Image' : 'File'}: ${a.name}`)
+              .join(', ')}]`
+          : '';
+      return `${m.role === 'user' ? 'User' : (m.assistantId || 'jarvis').toUpperCase()}: ${m.content.slice(0, 260)}${attSummary}`;
+    })
     .join('\n');
 }
 

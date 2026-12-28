@@ -173,6 +173,21 @@ wss.on('connection', (clientWs: WebSocket) => {
       return;
     }
 
+    if (msg.type === 'video' && typeof msg.data === 'string' && msg.data.length > 0) {
+      const mimeType =
+        typeof msg.mimeType === 'string' && msg.mimeType.startsWith('image/')
+          ? msg.mimeType
+          : 'image/jpeg';
+      try {
+        session.sendRealtimeInput({
+          video: { data: msg.data, mimeType },
+        });
+      } catch {
+        // Ignore transient video frame send failures
+      }
+      return;
+    }
+
     if (msg.type === 'text' && typeof msg.text === 'string' && msg.text.trim()) {
       try {
         session.sendRealtimeInput({ text: msg.text.trim().slice(0, 4000) });
