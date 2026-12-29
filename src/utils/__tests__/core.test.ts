@@ -3103,4 +3103,56 @@ test('sanitizeAiWelcomePayload clamps long AI copy, validates icons, and rejects
   assert.equal(sanitized.starters[1].badge, undefined);
 });
 
+test('audioWaveform utilities format durations, extract levels, smooth bars, and merge drafts', async () => {
+  const {
+    buildAmbientWaveformBars,
+    computeScrollingWaveformSample,
+    computeWaveformLevels,
+    formatRecordingDuration,
+    mergeDictationDraft,
+    smoothWaveformBars,
+  } = await import('../audioWaveform.ts');
+
+  assert.equal(formatRecordingDuration(0), '00:00');
+  assert.equal(formatRecordingDuration(-4), '00:00');
+  assert.equal(formatRecordingDuration(Number.NaN), '00:00');
+  assert.equal(formatRecordingDuration(9.8), '00:09');
+  assert.equal(formatRecordingDuration(75), '01:15');
+  assert.equal(formatRecordingDuration(3725), '1:02:05');
+
+  // Time-domain silence (128 centered) produces near-zero levels; strong wave produces higher levels
+  const silence = new Uint8Array(64).fill(128);
+  const silentLevels = computeWaveformLevels(silence, 8, 'time');
+  assert.equal(silentLevels.length, 8);
+  assert.ok(silentLevels.every((v) => v === 0));
+
+  const loudWave = new Uint8Array(64).map((_, i) => (i % 2 === 0 ? 220 : 36));
+  const loudLevels = computeWaveformLevels(loudWave, 8, 'time');
+  assert.ok(loudLevels.every((v) => v > 0.6 && v <= 1));
+
+  // Frequency mode returns clamped [0..1] bars
+  const freqBins = new Uint8Array(32).fill(180);
+  const freqLevels = computeWaveformLevels(freqBins, 10, 'frequency');
+  assert.equal(freqLevels.length, 10);
+  assert.ok(freqLevels.every((v) => v > 0.5 && v <= 1));
+
+  const scrollSample = computeScrollingWaveformSample([0.2, 0.4, 0.8]);
+  assert.ok(scrollSample > 0.5 && scrollSample <= 1);
+  assert.equal(computeScrollingWaveformSample([]), 0);
+
+  // Fast attack vs gentle release
+  const attacked = smoothWaveformBars([0.1, 0.9], [0.9, 0.1], 0.5, 0.2);
+  assert.ok(Math.abs(attacked[0] - 0.5) < 1e-6);
+  assert.ok(Math.abs(attacked[1] - 0.74) < 1e-6);
+
+  const ambient = buildAmbientWaveformBars(12, 1.5, 0.3);
+  assert.equal(ambient.length, 12);
+  assert.ok(ambient.every((v) => v >= 0 && v <= 1));
+
+  assert.equal(mergeDictationDraft('Hello', 'world', 'today'), 'Hello world today');
+  assert.equal(mergeDictationDraft('  ', 'just spoken  ', ''), 'just spoken');
+  assert.equal(mergeDictationDraft('Draft:', '', 'interim'), 'Draft: interim');
+});
+
+
 

@@ -1657,13 +1657,48 @@
   animation: jvCitationPop 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+/* Composer Voice Dictation Recording Bar */
+@keyframes jvVoiceBarIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.988);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes jvRecDotPulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.45);
+  }
+  50% {
+    opacity: 0.72;
+    transform: scale(0.9);
+    box-shadow: 0 0 0 5px rgba(220, 38, 38, 0);
+  }
+}
+
+.jv-voice-bar-in {
+  animation: jvVoiceBarIn 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.jv-rec-dot {
+  animation: jvRecDotPulse 1.35s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .jv-welcome-swap,
   .jv-sheet-enter,
   .jv-sheet-exit,
   .jv-backdrop-enter,
   .jv-backdrop-exit,
-  .jv-citation-pop {
+  .jv-citation-pop,
+  .jv-voice-bar-in,
+  .jv-rec-dot {
     animation: none !important;
   }
   .jv-accordion {

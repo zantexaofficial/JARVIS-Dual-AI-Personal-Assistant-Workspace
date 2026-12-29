@@ -156,6 +156,8 @@ import { HologramCanvas } from './HologramCanvas.tsx';
 import { GeminiAuroraWave } from './GeminiAuroraWave.tsx';
 import { Tooltip } from './Tooltip.tsx';
 import { LiveVisionStage } from './LiveVisionStage.tsx';
+import { VoiceWaveformBar, useRecordingTimer } from './VoiceWaveformBar.tsx';
+import { mergeDictationDraft } from '../utils/audioWaveform.ts';
 import { useLiveVoiceSession } from '../utils/useLiveVoiceSession.ts';
 
 interface HomeViewProps {
@@ -399,11 +401,23 @@ async function compressDataUrlImage(
   });
 }
 
+interface SpeechRecognitionAlternativeItem {
+  transcript?: string;
+}
+
+interface SpeechRecognitionResultItem {
+  isFinal?: boolean;
+  0?: SpeechRecognitionAlternativeItem;
+}
+
 interface SpeechRecognitionInstance {
   lang: string;
   interimResults: boolean;
   continuous: boolean;
-  onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null;
+  onresult: ((ev: {
+    resultIndex?: number;
+    results: ArrayLike<SpeechRecognitionResultItem>;
+  }) => void) | null;
   onerror: ((ev: { error?: string }) => void) | null;
   onend: (() => void) | null;
   start: () => void;
@@ -540,6 +554,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [dictating, setDictating] = useState(false);
+  const [dictationInterim, setDictationInterim] = useState('');
   const [confirmClearConvId, setConfirmClearConvId] = useState<string | null>(null);
   const [activeSkillId, setActiveSkillId] = useState<SkillId | null>(null);
   const [savedChecklistMsgIds, setSavedChecklistMsgIds] = useState<Record<string, boolean>>({});
@@ -640,6 +655,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const lastPasteRef = useRef<{ sig: string; at: number } | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const dictationAudioCtxRef = useRef<AudioContext | null>(null);
+  const dictationStreamRef = useRef<MediaStream | null>(null);
+  const dictationAnalyserRef = useRef<AnalyserNode | null>(null);
+  const dictationBaseDraftRef = useRef<string>('');
+  const dictationFinalRef = useRef<string>('');
+  const dictationInterimRef = useRef<string>('');
+  const dictationStopIntentRef = useRef<'commit' | 'cancel' | null>(null);
+  const dictationActiveRef = useRef(false);
+  const dictationTimer = useRecordingTimer(dictating);
   const rightTouchRef = useRef<{ x: number; y: number; active: boolean; lastDx: number } | null>(null);
   const rightDrawerRef = useRef<HTMLElement | null>(null);
   const rightBackdropRef = useRef<HTMLDivElement | null>(null);
@@ -981,6 +1005,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
       }
     },
   });
+  const liveSessionTimer = useRecordingTimer(inChatLiveOpen && inChatLive.conn === 'live');
+  const liveMicLevelRef = useRef(inChatLive.micLevel);
+  liveMicLevelRef.current = inChatLive.micLevel;
 
   const latestLiveReplySnippet = useMemo(() => {
     const msgs = activeConv?.messages ?? [];
@@ -1740,10 +1767,78 @@ export const HomeView: React.FC<HomeViewProps> = ({
     }
   };
 
+  const releaseDictationAudio = () => {
+    if (dictationStreamRef.current) {
+      dictationStreamRef.current.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {}
+      });
+      dictationStreamRef.current = null;
+    }
+    dictationAnalyserRef.current = null;
+    if (dictationAudioCtxRef.current) {
+      const ctx = dictationAudioCtxRef.current;
+      dictationAudioCtxRef.current = null;
+      ctx.close().catch(() => {});
+    }
+  };
+
+  const finishDictation = (intent: 'commit' | 'cancel') => {
+    if (!dictationActiveRef.current && !recognitionRef.current && !dictationStreamRef.current) {
+      setDictating(false);
+      setDictationInterim('');
+      return;
+    }
+    dictationStopIntentRef.current = intent;
+    dictationActiveRef.current = false;
+
+    const rec = recognitionRef.current;
+    recognitionRef.current = null;
+    if (rec) {
+      try {
+        rec.onresult = null;
+        rec.onerror = null;
+        rec.onend = null;
+        rec.stop();
+      } catch {}
+    }
+
+    releaseDictationAudio();
+
+    if (intent === 'cancel') {
+      setDraft(dictationBaseDraftRef.current);
+    } else {
+      const merged = mergeDictationDraft(
+        dictationBaseDraftRef.current,
+        dictationFinalRef.current,
+        dictationInterimRef.current,
+      );
+      setDraft(merged);
+      window.requestAnimationFrame(() => textareaRef.current?.focus());
+    }
+
+    dictationFinalRef.current = '';
+    dictationInterimRef.current = '';
+    dictationStopIntentRef.current = null;
+    setDictationInterim('');
+    setDictating(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      dictationActiveRef.current = false;
+      try {
+        recognitionRef.current?.stop();
+      } catch {}
+      recognitionRef.current = null;
+      releaseDictationAudio();
+    };
+  }, []);
+
   const toggleDictation = () => {
     if (dictating) {
-      recognitionRef.current?.stop();
-      setDictating(false);
+      finishDictation('commit');
       return;
     }
     const win = window as unknown as {
@@ -1755,24 +1850,88 @@ export const HomeView: React.FC<HomeViewProps> = ({
       onOpenLiveVoice();
       return;
     }
+
+    dictationBaseDraftRef.current = draft;
+    dictationFinalRef.current = '';
+    dictationInterimRef.current = '';
+    dictationStopIntentRef.current = null;
+    dictationActiveRef.current = true;
+    setDictationInterim('');
+    setDictating(true);
+
+    // Attach real Web Audio analyser so the live waveform responds to mic amplitude
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+      navigator.mediaDevices
+        .getUserMedia({ audio: true })
+        .then((stream) => {
+          if (!dictationActiveRef.current) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          dictationStreamRef.current = stream;
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+          if (!AudioCtx) return;
+          const ctx = new AudioCtx();
+          const source = ctx.createMediaStreamSource(stream);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 128;
+          analyser.smoothingTimeConstant = 0.72;
+          source.connect(analyser);
+          dictationAudioCtxRef.current = ctx;
+          dictationAnalyserRef.current = analyser;
+          if (ctx.state === 'suspended') {
+            ctx.resume().catch(() => {});
+          }
+        })
+        .catch(() => {
+          // Gracefully continue with SpeechRecognition + subtle ambient wave if mic stream is blocked
+        });
+    }
+
     try {
       const rec = new SR();
       rec.lang = settings.voice.listeningLanguage === 'Urdu' ? 'ur-PK' : 'en-US';
-      rec.interimResults = false;
-      rec.continuous = false;
+      rec.interimResults = true;
+      rec.continuous = true;
       rec.onresult = (ev) => {
-        const transcript = ev.results?.[0]?.[0]?.transcript?.trim();
-        if (transcript) {
-          setDraft((prev) => (prev ? `${prev} ${transcript}` : transcript));
+        if (!dictationActiveRef.current) return;
+        let finalText = dictationFinalRef.current;
+        let interimText = '';
+        const startIdx = typeof ev.resultIndex === 'number' ? ev.resultIndex : 0;
+        for (let i = startIdx; i < ev.results.length; i += 1) {
+          const res = ev.results[i];
+          const text = res?.[0]?.transcript?.trim() ?? '';
+          if (!text) continue;
+          if (res?.isFinal) {
+            finalText = finalText ? `${finalText} ${text}` : text;
+          } else {
+            interimText = interimText ? `${interimText} ${text}` : text;
+          }
+        }
+        dictationFinalRef.current = finalText;
+        dictationInterimRef.current = interimText;
+        setDictationInterim(interimText);
+        setDraft(mergeDictationDraft(dictationBaseDraftRef.current, finalText, interimText));
+      };
+      rec.onerror = (ev) => {
+        if (!dictationActiveRef.current) return;
+        const code = ev?.error;
+        if (code === 'no-speech' || code === 'aborted') return;
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          setAttachmentNotice('Microphone permission denied. Allow mic access to use dictation.');
+          finishDictation('cancel');
         }
       };
-      rec.onerror = () => setDictating(false);
-      rec.onend = () => setDictating(false);
+      rec.onend = () => {
+        if (!dictationActiveRef.current || dictationStopIntentRef.current !== null) return;
+        finishDictation('commit');
+      };
       recognitionRef.current = rec;
-      setDictating(true);
       rec.start();
     } catch {
-      setDictating(false);
+      finishDictation('cancel');
     }
   };
 
@@ -3224,25 +3383,59 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           aria-label={`Type prompt for ${activeDisplayName}`}
                           className="jv-focus flex h-10 w-full min-w-0 items-center justify-center rounded-full border-0 bg-transparent px-2 text-center transition-colors hover:bg-[var(--pill-hover)] sm:h-11"
                         >
-                          <span
-                            className="truncate text-[14.5px] font-medium tracking-[-0.01em]"
-                            style={{
-                              color: inChatLive.interimTranscript
-                                ? 'var(--pill-ink)'
-                                : 'var(--pill-ink-muted)',
-                            }}
-                          >
-                            {inChatLive.interimTranscript
-                              ? `“${inChatLive.interimTranscript}”`
-                              : inChatLive.orbState === 'speaking'
-                                ? `${activeDisplayName} speaking…`
-                                : inChatLive.orbState === 'thinking'
-                                  ? `${activeDisplayName} thinking…`
-                                  : inChatLive.conn === 'connecting'
-                                    ? 'Connecting…'
-                                    : inChatLive.muted
-                                      ? `Mic muted · Ask ${activeDisplayName}`
-                                      : `Ask ${activeDisplayName}`}
+                          <span className="flex min-w-0 items-center justify-center gap-2">
+                            {inChatLive.conn === 'live' && !inChatLive.interimTranscript && (
+                              <VoiceWaveformBar
+                                active={inChatLive.conn === 'live'}
+                                assistant={activeAssistant}
+                                analyserRef={
+                                  inChatLive.orbState === 'speaking'
+                                    ? inChatLive.outputAnalyserRef
+                                    : inChatLive.inputAnalyserRef
+                                }
+                                fallbackLevelRef={liveMicLevelRef}
+                                muted={inChatLive.muted && inChatLive.orbState !== 'speaking'}
+                                isDark={effectiveDark}
+                                reduceMotion={settings.appearance.reduceMotion}
+                                variant="pill"
+                                className="h-[18px] w-[42px] shrink-0"
+                                testId="inchat-live-waveform"
+                              />
+                            )}
+                            <span
+                              className="truncate text-[14px] font-medium tracking-[-0.01em] sm:text-[14.5px]"
+                              style={{
+                                color: inChatLive.interimTranscript
+                                  ? 'var(--pill-ink)'
+                                  : 'var(--pill-ink-muted)',
+                              }}
+                            >
+                              {inChatLive.interimTranscript
+                                ? `“${inChatLive.interimTranscript}”`
+                                : inChatLive.orbState === 'speaking'
+                                  ? `${activeDisplayName}`
+                                  : inChatLive.orbState === 'thinking'
+                                    ? 'Thinking…'
+                                    : inChatLive.conn === 'connecting'
+                                      ? 'Connecting…'
+                                      : inChatLive.muted
+                                        ? 'Muted'
+                                        : `Ask ${activeDisplayName}`}
+                            </span>
+                            {inChatLive.conn === 'live' && (
+                              <span
+                                data-testid="inchat-live-timer"
+                                className="shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums"
+                                style={{
+                                  backgroundColor: effectiveDark
+                                    ? 'rgba(255,255,255,0.10)'
+                                    : 'rgba(42,31,23,0.07)',
+                                  color: 'var(--pill-ink)',
+                                }}
+                              >
+                                {liveSessionTimer.formatted}
+                              </span>
+                            )}
                           </span>
                         </button>
                       )}
@@ -3620,86 +3813,161 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </div>
               )}
 
-              <label className="block">
-                <span className="sr-only">Message {activeDisplayLabel}</span>
-                <textarea
-                  ref={(node) => {
-                    textareaRef.current = node;
-                    setTextareaEl(node);
-                  }}
-                  value={draft}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (winterEnabled && val.length > draft.length) {
-                      snowHandleRef.current?.triggerTypingTremor();
-                    }
-                    setDraft(val);
-                  }}
-                  enterKeyHint={isMobileTouch ? 'enter' : 'send'}
+              {dictating ? (
+                <div
+                  data-testid="voice-dictation-bar"
+                  role="region"
+                  aria-label="Voice recording active"
                   onKeyDown={(e) => {
-                    if (e.key === 'Backspace' && draft.length === 0 && activeSkillId) {
+                    if (e.key === 'Escape') {
                       e.preventDefault();
-                      setActiveSkillId(null);
-                      return;
+                      finishDictation('cancel');
                     }
-                    if (slashMenuOpen) {
-                      if (e.key === 'ArrowDown') {
+                  }}
+                  className="jv-voice-bar-in flex flex-col gap-2 py-0.5"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className="flex h-2.5 w-2.5 shrink-0 items-center justify-center rounded-full"
+                      aria-hidden="true"
+                    >
+                      <span
+                        className="jv-rec-dot h-2 w-2 rounded-full"
+                        style={{ backgroundColor: '#DC2626' }}
+                      />
+                    </span>
+
+                    <div
+                      className="flex min-w-0 flex-1 items-center rounded-full border px-3 py-1"
+                      style={{
+                        backgroundColor: effectiveDark
+                          ? 'rgba(255,255,255,0.045)'
+                          : 'rgba(42,31,23,0.035)',
+                        borderColor: 'var(--border-soft)',
+                      }}
+                    >
+                      <VoiceWaveformBar
+                        active={dictating}
+                        assistant={activeAssistant}
+                        analyserRef={dictationAnalyserRef}
+                        muted={false}
+                        isDark={effectiveDark}
+                        reduceMotion={settings.appearance.reduceMotion}
+                        variant="composer"
+                        className="h-7 w-full"
+                        testId="voice-dictation-waveform"
+                      />
+                    </div>
+
+                    <span
+                      data-testid="voice-dictation-timer"
+                      aria-live="off"
+                      className="min-w-[46px] shrink-0 text-right font-mono text-[13px] font-semibold tabular-nums"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {dictationTimer.formatted}
+                    </span>
+                  </div>
+
+                  <p
+                    data-testid="voice-dictation-transcript"
+                    className="min-h-[19px] truncate px-1 text-[13px] leading-snug"
+                    style={{
+                      color:
+                        dictationInterim || draft.trim()
+                          ? 'var(--text-secondary)'
+                          : 'var(--text-muted)',
+                    }}
+                  >
+                    {dictationInterim
+                      ? `“${dictationInterim}”`
+                      : draft.trim()
+                        ? draft
+                        : `Listening in ${settings.voice.listeningLanguage === 'Urdu' ? 'Urdu' : 'English'}… speak naturally`}
+                  </p>
+                </div>
+              ) : (
+                <label className="block">
+                  <span className="sr-only">Message {activeDisplayLabel}</span>
+                  <textarea
+                    ref={(node) => {
+                      textareaRef.current = node;
+                      setTextareaEl(node);
+                    }}
+                    value={draft}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (winterEnabled && val.length > draft.length) {
+                        snowHandleRef.current?.triggerTypingTremor();
+                      }
+                      setDraft(val);
+                    }}
+                    enterKeyHint={isMobileTouch ? 'enter' : 'send'}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Backspace' && draft.length === 0 && activeSkillId) {
                         e.preventDefault();
-                        if (matchedSlashSkills.length > 0) {
-                          setSlashIndex((i) => (i + 1) % matchedSlashSkills.length);
-                        }
+                        setActiveSkillId(null);
                         return;
                       }
-                      if (e.key === 'ArrowUp') {
-                        e.preventDefault();
-                        if (matchedSlashSkills.length > 0) {
-                          setSlashIndex((i) => (i - 1 + matchedSlashSkills.length) % matchedSlashSkills.length);
-                        }
-                        return;
-                      }
-                      if (e.key === 'Enter' || e.key === 'Tab') {
-                        const picked = matchedSlashSkills[slashIndex] ?? matchedSlashSkills[0];
-                        if (picked && !picked.comingSoon) {
+                      if (slashMenuOpen) {
+                        if (e.key === 'ArrowDown') {
                           e.preventDefault();
-                          applySlashSkill(picked);
+                          if (matchedSlashSkills.length > 0) {
+                            setSlashIndex((i) => (i + 1) % matchedSlashSkills.length);
+                          }
+                          return;
+                        }
+                        if (e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          if (matchedSlashSkills.length > 0) {
+                            setSlashIndex((i) => (i - 1 + matchedSlashSkills.length) % matchedSlashSkills.length);
+                          }
+                          return;
+                        }
+                        if (e.key === 'Enter' || e.key === 'Tab') {
+                          const picked = matchedSlashSkills[slashIndex] ?? matchedSlashSkills[0];
+                          if (picked && !picked.comingSoon) {
+                            e.preventDefault();
+                            applySlashSkill(picked);
+                            return;
+                          }
+                        }
+                        if (e.key === 'Escape') {
+                          e.preventDefault();
+                          setSlashDismissed(true);
                           return;
                         }
                       }
-                      if (e.key === 'Escape') {
+                      const submit = shouldSubmitOnEnterKey({
+                        key: e.key,
+                        shiftKey: e.shiftKey,
+                        ctrlKey: e.ctrlKey,
+                        metaKey: e.metaKey,
+                        altKey: e.altKey,
+                        isComposing: e.nativeEvent.isComposing,
+                        isMobileTouchDevice: isMobileTouch,
+                      });
+                      if (submit) {
                         e.preventDefault();
-                        setSlashDismissed(true);
-                        return;
+                        handleSubmit();
+                      } else if (e.key === 'Escape') {
+                        setPlusMenuOpen(false);
+                        e.currentTarget.blur();
                       }
+                    }}
+                    placeholder={
+                      activeSkill?.placeholder
+                        ? activeSkill.placeholder
+                        : !hasMessages
+                          ? `Type / for skills, or reply to ${activeDisplayLabel}…`
+                          : `Reply to ${activeDisplayLabel}…`
                     }
-                    const submit = shouldSubmitOnEnterKey({
-                      key: e.key,
-                      shiftKey: e.shiftKey,
-                      ctrlKey: e.ctrlKey,
-                      metaKey: e.metaKey,
-                      altKey: e.altKey,
-                      isComposing: e.nativeEvent.isComposing,
-                      isMobileTouchDevice: isMobileTouch,
-                    });
-                    if (submit) {
-                      e.preventDefault();
-                      handleSubmit();
-                    } else if (e.key === 'Escape') {
-                      setPlusMenuOpen(false);
-                      e.currentTarget.blur();
-                    }
-                  }}
-                  placeholder={
-                    activeSkill?.placeholder
-                      ? activeSkill.placeholder
-                      : !hasMessages
-                        ? `Type / for skills, or reply to ${activeDisplayLabel}…`
-                        : `Reply to ${activeDisplayLabel}…`
-                  }
-                  rows={1}
-                  className="max-h-[180px] min-h-[26px] w-full resize-none overflow-y-auto border-0 bg-transparent text-[15px] leading-[1.5] outline-none placeholder:opacity-65"
-                  style={{ color: 'var(--text-primary)' }}
-                />
-              </label>
+                    rows={1}
+                    className="max-h-[180px] min-h-[26px] w-full resize-none overflow-y-auto border-0 bg-transparent text-[15px] leading-[1.5] outline-none placeholder:opacity-65"
+                    style={{ color: 'var(--text-primary)' }}
+                  />
+                </label>
+              )}
 
               <div className="mt-2.5 flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
@@ -3757,23 +4025,61 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2">
-                  <Tooltip content={dictating ? 'Stop voice dictation' : 'Dictate message'} side="top">
-                    <button
-                      type="button"
-                      onClick={toggleDictation}
-                      aria-label={dictating ? 'Stop voice dictation' : 'Voice dictation'}
-                      className="jv-press jv-focus flex h-10 w-10 items-center justify-center rounded-full border transition-colors md:h-9 md:w-9"
-                      style={{
-                        backgroundColor: dictating ? 'var(--status-danger-bg)' : 'var(--bg-subtle)',
-                        borderColor: dictating ? 'var(--status-danger-border)' : 'var(--border-soft)',
-                        color: dictating ? 'var(--status-danger)' : 'var(--text-icon)',
-                      }}
-                    >
-                      {dictating ? <MicOff size={16} /> : <Mic size={16} />}
-                    </button>
-                  </Tooltip>
+                  {dictating ? (
+                    <>
+                      <Tooltip content="Cancel recording" side="top">
+                        <button
+                          type="button"
+                          data-testid="voice-dictation-cancel"
+                          onClick={() => finishDictation('cancel')}
+                          aria-label="Cancel voice recording"
+                          className="jv-press jv-focus flex h-10 w-10 items-center justify-center rounded-full border transition-colors md:h-9 md:w-9"
+                          style={{
+                            backgroundColor: 'var(--bg-subtle)',
+                            borderColor: 'var(--border-soft)',
+                            color: 'var(--text-secondary)',
+                          }}
+                        >
+                          <X size={16} />
+                        </button>
+                      </Tooltip>
+                      <Tooltip key="dictation-done-tip" content="Done recording" side="top">
+                        <button
+                          key="dictation-done-btn"
+                          type="button"
+                          data-testid="voice-dictation-done"
+                          onClick={() => finishDictation('commit')}
+                          aria-label="Done voice recording"
+                          className="jv-press jv-focus flex h-10 items-center gap-1.5 rounded-full border-0 px-3.5 text-[12.5px] font-semibold text-white transition-all md:h-9"
+                          style={{
+                            background: `linear-gradient(135deg, ${profile.accentHex}, ${profile.accentStrongHex})`,
+                            boxShadow: 'var(--shadow-cta)',
+                          }}
+                        >
+                          <Check size={15} strokeWidth={2.5} />
+                          <span>Done</span>
+                        </button>
+                      </Tooltip>
+                    </>
+                  ) : (
+                    <>
+                      <Tooltip content="Dictate message" side="top">
+                        <button
+                          type="button"
+                          onClick={toggleDictation}
+                          aria-label="Voice dictation"
+                          className="jv-press jv-focus flex h-10 w-10 items-center justify-center rounded-full border transition-colors md:h-9 md:w-9"
+                          style={{
+                            backgroundColor: 'var(--bg-subtle)',
+                            borderColor: 'var(--border-soft)',
+                            color: 'var(--text-icon)',
+                          }}
+                        >
+                          <Mic size={16} />
+                        </button>
+                      </Tooltip>
 
-                  {isStreaming ? (
+                      {isStreaming ? (
                     <Tooltip content="Stop generation" side="top">
                       <button
                         type="button"
@@ -3831,6 +4137,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         <AudioLines size={16} strokeWidth={2.2} />
                       </button>
                     </Tooltip>
+                  )}
+                    </>
                   )}
                 </div>
               </div>

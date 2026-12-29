@@ -15,6 +15,7 @@ import { formatAssistantLabel, resolveAssistantDisplayName } from '../utils/assi
 import { MiniOrbDot } from './JarvisLogo.tsx';
 import { HologramCanvas } from './HologramCanvas.tsx';
 import { Tooltip } from './Tooltip.tsx';
+import { VoiceWaveformBar, useRecordingTimer } from './VoiceWaveformBar.tsx';
 import { useLiveVoiceSession } from '../utils/useLiveVoiceSession.ts';
 import type { DrawerDragTargets } from '../utils/navigation.ts';
 
@@ -150,6 +151,9 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
   const isHania = activeAssistant === 'hania';
   const assistantDisplayName = resolveAssistantDisplayName(activeAssistant, settings);
   const assistantDisplayLabel = formatAssistantLabel(activeAssistant, settings);
+  const liveSessionTimer = useRecordingTimer(live.conn === 'live');
+  const liveMicLevelRef = useRef(live.micLevel);
+  liveMicLevelRef.current = live.micLevel;
 
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -287,7 +291,36 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
               }}
             />
             {stateLabels[live.orbState]}
+            {live.conn === 'live' && (
+              <span
+                data-testid="live-stage-timer"
+                className="ml-1 rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-semibold tracking-normal tabular-nums"
+                style={{
+                  borderColor: isDark ? accentBorder : 'var(--border-card)',
+                  backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : 'var(--bg-subtle)',
+                  color: isDark ? '#FFF3DC' : 'var(--text-primary)',
+                }}
+              >
+                {liveSessionTimer.formatted}
+              </span>
+            )}
           </div>
+          {(live.conn === 'live' || live.previewPlaying) && (
+            <VoiceWaveformBar
+              active={live.conn === 'live' || live.previewPlaying}
+              assistant={activeAssistant}
+              analyserRef={
+                live.orbState === 'speaking' ? live.outputAnalyserRef : live.inputAnalyserRef
+              }
+              fallbackLevelRef={liveMicLevelRef}
+              muted={live.muted && live.orbState !== 'speaking'}
+              isDark={isDark}
+              reduceMotion={settings.appearance.reduceMotion}
+              variant="stage"
+              className="mt-0.5 h-6 w-36"
+              testId="live-stage-waveform"
+            />
+          )}
           <div
             className={`text-[18px] leading-snug font-semibold sm:text-[20px] ${
               isDark ? 'text-[#FFF4DF]' : 'text-[var(--text-primary)]'
