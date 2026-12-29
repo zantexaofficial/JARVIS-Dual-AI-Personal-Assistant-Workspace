@@ -208,6 +208,7 @@ async function runInteractionAttempt(params: {
 }
 
 let lastHealthyTtsModel: string | null = null;
+let lastHealthyTextModel: string | null = null;
 
 export async function createInteractionWithFallback(params: {
   input: unknown;
@@ -223,7 +224,11 @@ export async function createInteractionWithFallback(params: {
 }) {
   const rawKeys = getApiKeys();
   if (rawKeys.length === 0) {
-    throw new Error('Server AI credentials are not configured yet. Please configure GEMINI_API_KEY in Vercel environment variables.');
+    throw new Error(
+      process.env.VERCEL
+        ? 'Server AI credentials are not configured yet. Please configure GEMINI_API_KEY in Vercel environment variables.'
+        : 'Server AI credentials are not configured yet. Please configure GEMINI_API_KEY in Settings > Secrets.',
+    );
   }
 
   const keys =
@@ -231,16 +236,25 @@ export async function createInteractionWithFallback(params: {
       ? [...rawKeys.slice(1), rawKeys[0]]
       : rawKeys;
 
-  const requestedModel = params.model || 'gemini-3.5-flash-lite';
+  const requestedModel = params.model || 'gemini-helium';
   const isTts = requestedModel.includes('tts');
   const ttsFallbackOrder = lastHealthyTtsModel
     ? Array.from(new Set([lastHealthyTtsModel, requestedModel, 'gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts']))
     : Array.from(new Set([requestedModel, 'gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts']));
+  const textFallbackOrder = lastHealthyTextModel
+    ? Array.from(new Set([lastHealthyTextModel, requestedModel, 'gemini-helium', 'gemini-3.5-flash-lite']))
+    : Array.from(new Set([requestedModel, 'gemini-helium', 'gemini-3.5-flash-lite']));
   const modelCandidates = isTts
     ? ttsFallbackOrder
     : params.preferFallback
-      ? Array.from(new Set(['gemini-3.5-flash-lite', 'gemini-helium']))
-      : Array.from(new Set([requestedModel, 'gemini-3.5-flash-lite', 'gemini-helium']));
+      ? Array.from(
+          new Set(
+            requestedModel === 'gemini-helium'
+              ? ['gemini-3.5-flash-lite', 'gemini-helium']
+              : ['gemini-helium', 'gemini-3.5-flash-lite'],
+          ),
+        )
+      : textFallbackOrder;
 
   const hasTools = Array.isArray(params.tools) && params.tools.length > 0;
   const now = Date.now();
@@ -298,10 +312,14 @@ export async function createInteractionWithFallback(params: {
   const maxAttempts = isTts ? Math.min(candidates.length, 8) : 8;
   const perAttemptTimeoutMs = isTts ? 18000 : isVercel ? 12000 : 14000;
   let skipRemainingTools = false;
+  const skippedRateLimitedPairs = new Set<string>();
 
-  for (const cand of candidates) {
+  for (let candIdx = 0; candIdx < candidates.length; candIdx++) {
+    const cand = candidates[candIdx];
     if (attempts >= maxAttempts) break;
     if (cand.useTools && skipRemainingTools) continue;
+    const candPairKey = `${keyFingerprint(cand.key)}:${cand.model}`;
+    if (skippedRateLimitedPairs.has(candPairKey)) continue;
     attempts += 1;
 
     try {
@@ -313,8 +331,13 @@ export async function createInteractionWithFallback(params: {
       if (cand.useTools && params.tools) {
         requestPayload.tools = params.tools;
       }
-      if (cand.model === 'gemini-helium' && !isTts && !params.generation_config) {
-        requestPayload.generation_config = { thinking_level: 'minimal', thinking_summaries: 'auto' };
+      if (cand.model === 'gemini-helium' && !isTts) {
+        const gc = params.generation_config && typeof params.generation_config === 'object'
+          ? { ...(params.generation_config as Record<string, unknown>) }
+          : {};
+        if (!gc.thinking_level) gc.thinking_level = 'minimal';
+        if (!gc.thinking_summaries) gc.thinking_summaries = 'auto';
+        requestPayload.generation_config = gc;
       }
       // gemini-3.5-flash-lite does not accept thinking_level from gemini-helium payloads,
       // but accepts thinking_summaries: 'auto'
@@ -333,11 +356,12 @@ export async function createInteractionWithFallback(params: {
         requestPayload,
         timeoutMs: perAttemptTimeoutMs,
       });
-      // Clear cooldown on success and remember the working TTS model for subsequent calls
-      const successKey = `${keyFingerprint(cand.key)}:${cand.model}`;
-      pairCooldownUntil.delete(successKey);
+      // Clear cooldown on success and remember the working model for subsequent calls
+      pairCooldownUntil.delete(candPairKey);
       if (isTts) {
         lastHealthyTtsModel = cand.model;
+      } else {
+        lastHealthyTextModel = cand.model;
       }
       return result;
     } catch (err) {
@@ -345,7 +369,15 @@ export async function createInteractionWithFallback(params: {
       const cooldownMs = classifyCooldownMs(err);
       const keyFp = keyFingerprint(cand.key);
       const fpKey = `${keyFp}:${cand.model}`;
+      const isQuotaErr = isQuotaOrRateLimitError(err);
       const isExpectedToolFallback = cand.useTools && isToolOrQuotaError(err);
+
+      if (isQuotaErr) {
+        skippedRateLimitedPairs.add(fpKey);
+        if (cooldownMs > 0) {
+          pairCooldownUntil.set(fpKey, Date.now() + cooldownMs);
+        }
+      }
 
       if (cand.useTools) {
         if (isToolOrQuotaError(err)) {
@@ -357,7 +389,7 @@ export async function createInteractionWithFallback(params: {
             toolsDisabledUntil.set(keyFp, Date.now() + disableMs);
             toolsDisabledUntil.set(fpKey, Date.now() + disableMs);
           } else {
-            // Transient timeout/503/429: cool down only briefly (60s) so Vercel search recovers quickly.
+            // Transient timeout/503/429: cool down only briefly (60s) so search recovers quickly.
             toolsDisabledUntil.set(fpKey, Date.now() + Math.max(cooldownMs, 60_000));
           }
         }
@@ -365,17 +397,29 @@ export async function createInteractionWithFallback(params: {
         pairCooldownUntil.set(fpKey, Date.now() + cooldownMs);
       }
 
+      const hasRemainingCandidate = candidates
+        .slice(candIdx + 1)
+        .some(
+          (next) =>
+            !(next.useTools && skipRemainingTools) &&
+            !skippedRateLimitedPairs.has(`${keyFingerprint(next.key)}:${next.model}`),
+        );
+
       if (isExpectedToolFallback) {
         console.info(
           `[GeminiMultiKey] Google Search tool unavailable on key #${cand.keyIdx + 1}; continuing without search tool.`,
         );
-      } else if (isTts && isQuotaOrRateLimitError(err)) {
+      } else if (isQuotaErr && hasRemainingCandidate) {
         console.info(
-          `[GeminiMultiKey] TTS key #${cand.keyIdx + 1} (${cand.model}) hit quota/rate limit; trying next fallback.`,
+          `[GeminiMultiKey] ${isTts ? 'TTS ' : ''}key #${cand.keyIdx + 1} (${cand.model}) hit quota/rate limit; trying next fallback.`,
+        );
+      } else if (hasRemainingCandidate) {
+        console.info(
+          `[GeminiMultiKey] Attempt #${attempts} (key #${cand.keyIdx + 1}, model ${cand.model}${cand.useTools ? ' +tools' : ''}) failed; trying next fallback.`,
         );
       } else {
         console.warn(
-          `[GeminiMultiKey] Attempt #${attempts} (key #${cand.keyIdx + 1} ${cand.key.slice(0, 6)}..., model ${cand.model}${cand.useTools ? ' +tools' : ''}) failed; trying next fallback:`,
+          `[GeminiMultiKey] All attempts exhausted after attempt #${attempts} (key #${cand.keyIdx + 1}, model ${cand.model}):`,
           extractReadableError(err),
         );
       }
@@ -641,16 +685,22 @@ export function extractReadableError(err: unknown): string {
       (err.message || 'Unknown error').replace(/AIza[0-9A-Za-z_-]+/g, '[REDACTED]'),
     );
     if (/free tier is not available|billing/i.test(rawMsg)) {
-      return 'The Gemini API free tier is unavailable for the current API project. Enable billing or check API keys in Vercel environment settings.';
+      return process.env.VERCEL
+        ? 'The Gemini API free tier is unavailable for the current API project. Enable billing or check API keys in Vercel environment settings.'
+        : 'The Gemini API free tier is unavailable for the current API project. Enable billing or select a paid key in Settings > Secrets.';
     }
     if (/tavily/i.test(rawMsg)) {
       return rawMsg.slice(0, 260);
     }
     if (/API key|API_KEY_INVALID|401|403|PERMISSION_DENIED/i.test(rawMsg)) {
-      return 'The Gemini API key is missing, invalid, or lacks permission. Check keys in Vercel environment settings.';
+      return process.env.VERCEL
+        ? 'The Gemini API key is missing, invalid, or lacks permission. Check keys in Vercel environment settings.'
+        : 'The Gemini API key is missing, invalid, or lacks permission. Check your API key in Settings > Secrets.';
     }
     if (/429|quota|RESOURCE_EXHAUSTED/i.test(rawMsg)) {
-      return 'Rate limit or quota reached across configured API keys. Please wait a moment or add additional keys in Vercel.';
+      return process.env.VERCEL
+        ? 'Rate limit or quota reached across configured API keys. Please wait a moment or add additional keys in Vercel.'
+        : 'Rate limit or quota reached right now. Please wait a moment and try again, or select a billing-enabled API key in Settings > Secrets.';
     }
     if (/404|NOT_FOUND/i.test(rawMsg)) {
       return 'The requested AI model was not found. Please check deployment settings.';
@@ -1509,7 +1559,7 @@ app.post('/api/chat', async (req, res) => {
       let stream: unknown;
       try {
         stream = await createInteractionWithFallback({
-          model: 'gemini-3.5-flash-lite',
+          model: 'gemini-helium',
           input: currentInput,
           system_instruction: systemInstruction,
           ...(tools.length > 0 ? { tools } : {}),
@@ -1524,7 +1574,7 @@ app.post('/api/chat', async (req, res) => {
           console.warn('[AI-TIMELINE] Combined search + function tools unsupported; retrying with search only.');
           combineSearchAndMemory = false;
           stream = await createInteractionWithFallback({
-            model: 'gemini-3.5-flash-lite',
+            model: 'gemini-helium',
             input: currentInput,
             system_instruction: systemInstruction,
             tools: [{ type: 'google_search' }],
@@ -1989,7 +2039,7 @@ app.post('/api/ide/assist', async (req, res) => {
 
   try {
     const interaction: any = await createInteractionWithFallback({
-      model: 'gemini-3.5-flash-lite',
+      model: 'gemini-helium',
       input: userTask,
       system_instruction: systemInstruction,
       store: false,
@@ -2360,7 +2410,7 @@ app.post('/api/workspace/analyze', async (req, res) => {
 
   try {
     const interaction: any = await createInteractionWithFallback({
-      model: 'gemini-3.5-flash-lite',
+      model: 'gemini-helium',
       input: inputPayload,
       system_instruction: systemInstruction,
       response_format: {
@@ -2617,7 +2667,7 @@ app.post('/api/workspace/memory-command', async (req, res) => {
 
   try {
     const interaction: any = await createInteractionWithFallback({
-      model: 'gemini-3.5-flash-lite',
+      model: 'gemini-helium',
       input: inputPayload,
       system_instruction: systemInstruction,
       response_format: {
