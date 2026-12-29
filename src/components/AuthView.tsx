@@ -1328,27 +1328,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     >
                       Reset View
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => toggleFullScreen3D(true)}
-                      id="fullscreen-3d-btn"
-                      className="px-3.5 py-1.5 rounded-full text-xs font-medium bg-jarvis/20 hover:bg-jarvis/30 border border-jarvis/40 text-jarvis transition-all inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      <svg
-                        className="w-3.5 h-3.5 shrink-0"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        viewBox="0 0 24 24"
-                      >
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4"
-                        />
-                      </svg>
-                      Full Screen 3D
-                    </button>
+
                   </div>
                 </div>
               </div>

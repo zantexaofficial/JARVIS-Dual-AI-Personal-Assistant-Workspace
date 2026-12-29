@@ -3385,20 +3385,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }
                   />
 
-                  {typeof document !== 'undefined' && Boolean(document.fullscreenEnabled) && (
-                    <ToggleRow
-                      label="Fullscreen mode"
-                      desc="Optional immersive toggle — keeps your scroll position and typed draft intact."
-                      checked={isFullscreen}
-                      onChange={(wantFull) => {
-                        if (wantFull && !document.fullscreenElement) {
-                          document.documentElement.requestFullscreen?.().catch(() => {});
-                        } else if (!wantFull && document.fullscreenElement) {
-                          document.exitFullscreen?.().catch(() => {});
-                        }
-                      }}
-                    />
-                  )}
+
                 </div>
               )}
 
