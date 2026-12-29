@@ -223,6 +223,27 @@ export function shouldCancelLongPress(
   return Math.hypot(current.x - start.x, current.y - start.y) > tolerancePx;
 }
 
+export function replaceUserMessageAndTruncate<
+  T extends { id: string; role: string; content: string; timestamp?: string },
+>(
+  messages: T[],
+  msgId: string,
+  newContent: string,
+): { updatedMessages: T[]; targetMessage: T } | null {
+  const idx = messages.findIndex((m) => m.id === msgId && m.role === 'user');
+  if (idx === -1) return null;
+  const trimmed = newContent.trim();
+  if (!trimmed) return null;
+  const updatedMsg: T = {
+    ...messages[idx],
+    content: trimmed,
+  };
+  return {
+    updatedMessages: [...messages.slice(0, idx), updatedMsg],
+    targetMessage: updatedMsg,
+  };
+}
+
 export function formatConversationShareText(conv: {
   title: string;
   messages: Array<{ role: string; content: string }>;

@@ -2191,7 +2191,7 @@ test('voicePreview sequences real Hania Kore and Jarvis Charon voices, caches au
   assert.equal(r2.audioBase64, 'UklGRCoalesced');
 });
 
-test('PWA manifest and display-mode helpers configure standalone layout with minimal-ui fallback', () => {
+test('PWA manifest and display-mode helpers configure minimal-ui layout with standalone fallback', () => {
   const manifestPath = path.resolve(process.cwd(), 'public/manifest.json');
   const manifestRaw = fs.readFileSync(manifestPath, 'utf8');
   const manifest = JSON.parse(manifestRaw) as {
@@ -2203,8 +2203,8 @@ test('PWA manifest and display-mode helpers configure standalone layout with min
     icons?: Array<{ src: string; sizes: string; purpose?: string }>;
   };
 
-  assert.equal(manifest.display, 'standalone');
-  assert.deepEqual(manifest.display_override, ['standalone', 'minimal-ui']);
+  assert.equal(manifest.display, 'minimal-ui');
+  assert.deepEqual(manifest.display_override, ['minimal-ui', 'standalone']);
   assert.ok((manifest.short_name || '').length <= 12);
   assert.equal(manifest.start_url, '/');
   assert.equal(manifest.scope, '/');
@@ -2949,3 +2949,158 @@ test('liveVision helpers compute mirrored Lens crops, classify QR/barcodes safel
   ]);
   assert.match(histWithImg, /\[Image: receipt\.jpg\]/);
 });
+
+test('replaceUserMessageAndTruncate updates target user message and drops later turns', async () => {
+  const { replaceUserMessageAndTruncate } = await import('../navigation.ts');
+  const msgs = [
+    { id: 'u1', role: 'user', content: 'First prompt' },
+    { id: 'a1', role: 'assistant', content: 'First answer' },
+    { id: 'u2', role: 'user', content: 'Second prompt' },
+    { id: 'a2', role: 'assistant', content: 'Second answer' },
+  ];
+
+  const res = replaceUserMessageAndTruncate(msgs, 'u1', '  Updated first prompt  ');
+  assert.ok(res);
+  assert.equal(res.targetMessage.content, 'Updated first prompt');
+  assert.equal(res.updatedMessages.length, 1);
+  assert.equal(res.updatedMessages[0].id, 'u1');
+
+  // Cannot edit assistant message or empty string
+  assert.equal(replaceUserMessageAndTruncate(msgs, 'a1', 'Hack'), null);
+  assert.equal(replaceUserMessageAndTruncate(msgs, 'u1', '   '), null);
+  assert.equal(replaceUserMessageAndTruncate(msgs, 'missing', 'Hello'), null);
+});
+
+test('dynamicWelcome adapts across time bands, year-end/new-year phases, moods, tasks, and real user interests', async () => {
+  const { buildDynamicWelcomeState, detectUserInterests } = await import('../dynamicWelcome.ts');
+
+  // Empty workspace produces universal trends cleanly without fabricated interests
+  const emptyInterests = detectUserInterests([], []);
+  assert.deepEqual(emptyInterests, []);
+
+  // Year-end winter greeting (Dec 28, 2026)
+  const yearEnd = buildDynamicWelcomeState({
+    now: new Date(2026, 11, 28, 9, 30),
+    addressMeAs: 'Ali',
+    assistantId: 'jarvis',
+    assistantName: 'JARVIS',
+    openTasksCount: 3,
+    completedTasksCount: 1,
+    recentConvTitles: ['Fix React animation bug', 'AI voice agent planning'],
+    memoryTexts: ['Loves clean mobile frosted UI design'],
+    mood: 'auto',
+    winterEnabled: true,
+  });
+  assert.equal(yearEnd.yearPhase, 'year-end');
+  assert.equal(yearEnd.seasonLabel, 'Winter');
+  assert.equal(yearEnd.timeBand, 'morning');
+  assert.ok(yearEnd.detectedInterests.includes('coding'));
+  assert.ok(yearEnd.detectedInterests.includes('ai'));
+  assert.ok(yearEnd.detectedInterests.includes('design'));
+  assert.match(yearEnd.greetings[0].subtitle, /days left in 2026/);
+  assert.ok(yearEnd.greetings.some((g) => g.id === 'tasks-open' && g.headline.includes('3 tasks')));
+  assert.ok(yearEnd.trends.some((t) => t.isPersonalized && t.label === 'Dev & Build'));
+  assert.equal(yearEnd.starters.length, 4);
+  assert.equal(yearEnd.starters[0].badge, '3 open');
+
+  // New Year greeting (Jan 2, 2027)
+  const newYear = buildDynamicWelcomeState({
+    now: new Date(2027, 0, 2, 20, 15),
+    addressMeAs: 'Sara',
+    assistantId: 'hania',
+    assistantName: 'HANIA',
+    openTasksCount: 0,
+    completedTasksCount: 0,
+    recentConvTitles: [],
+    memoryTexts: [],
+    mood: 'auto',
+    winterEnabled: false,
+  });
+  assert.equal(newYear.yearPhase, 'new-year');
+  assert.equal(newYear.timeBand, 'evening');
+  assert.match(newYear.greetings[0].headline, /Happy 2027, Sara/);
+  assert.equal(newYear.trends.every((t) => !t.isPersonalized), true);
+
+  // Mood override takes lead immediately
+  const focused = buildDynamicWelcomeState({
+    now: new Date(2026, 6, 14, 15, 0),
+    addressMeAs: 'Zain',
+    assistantId: 'jarvis',
+    assistantName: 'JARVIS',
+    openTasksCount: 2,
+    completedTasksCount: 0,
+    recentConvTitles: [],
+    memoryTexts: [],
+    mood: 'focused',
+    winterEnabled: false,
+  });
+  assert.equal(focused.greetings[0].id, 'mood-focused');
+  assert.equal(focused.seasonLabel, 'Summer');
+  assert.equal(focused.timeBand, 'afternoon');
+  assert.match(focused.greetings[0].headline, /Deep focus mode, Zain/);
+
+  // Late-night time band + relaxed mood starter swap
+  const calmNight = buildDynamicWelcomeState({
+    now: new Date(2026, 9, 10, 23, 30),
+    addressMeAs: '',
+    assistantId: 'hania',
+    assistantName: 'HANIA',
+    openTasksCount: 0,
+    completedTasksCount: 0,
+    recentConvTitles: [],
+    memoryTexts: [],
+    mood: 'relaxed',
+    winterEnabled: false,
+  });
+  assert.equal(calmNight.timeBand, 'late-night');
+  assert.equal(calmNight.seasonLabel, 'Autumn');
+  assert.equal(calmNight.greetings[0].id, 'mood-relaxed');
+  assert.equal(calmNight.starters[3].label, 'Learn something');
+});
+
+test('sanitizeAiWelcomePayload clamps long AI copy, validates icons, and rejects empty payloads', async () => {
+  const { sanitizeAiWelcomePayload } = await import('../dynamicWelcome.ts');
+
+  assert.equal(sanitizeAiWelcomePayload(null), null);
+  assert.equal(sanitizeAiWelcomePayload({ greetings: [], starters: [] }), null);
+
+  const sanitized = sanitizeAiWelcomePayload(
+    {
+      greetings: [
+        {
+          headline: 'A very long AI generated welcome headline that should be cleanly shortened',
+          subtitle: 'Short helpful subtitle that adapts smoothly to your day, projects, and active tasks.',
+          contextLabel: 'Active Project',
+          iconKey: 'rocket-invalid',
+        },
+        { headline: '', subtitle: 'Missing headline ignored', iconKey: 'sun' },
+      ],
+      starters: [
+        {
+          label: 'Ship Landing Page Fast Today',
+          prompt: '/code Review my landing page hero layout and polish spacing.',
+          iconKey: 'code',
+          badge: 'Project',
+        },
+        {
+          label: 'AI Trends',
+          prompt: '/research Latest AI updates today.',
+          iconKey: 'trending',
+          badge: '',
+        },
+      ],
+    },
+    12345,
+  );
+
+  assert.ok(sanitized);
+  assert.equal(sanitized.greetings.length, 1);
+  assert.ok(sanitized.greetings[0].headline.length <= 38);
+  assert.equal(sanitized.greetings[0].iconKey, 'sparkles');
+  assert.equal(sanitized.starters.length, 2);
+  assert.ok(sanitized.starters[0].label.length <= 22);
+  assert.equal(sanitized.starters[0].badge, 'Project');
+  assert.equal(sanitized.starters[1].badge, undefined);
+});
+
+

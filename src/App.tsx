@@ -5,6 +5,7 @@ import {
   Check,
   MessageSquare,
   PanelRight,
+  RefreshCw,
   Search,
   X,
 } from 'lucide-react';
@@ -123,6 +124,7 @@ import {
 } from './utils/assistant.ts';
 import {
   getInitialSidebarState,
+  replaceUserMessageAndTruncate,
   resolveHorizontalSwipeAction,
   sortConversationsByUpdatedAt,
   type DrawerDragTargets,
@@ -2329,6 +2331,49 @@ export default function App() {
     );
   };
 
+  const handleEditMessage = (msgId: string, newText: string) => {
+    const snap = storeRef.current;
+    const conv = snap.conversations.find((c) => c.id === activeConversationId);
+    if (!conv || isStreaming) return;
+    const result = replaceUserMessageAndTruncate(conv.messages, msgId, newText);
+    if (!result) return;
+    const now = new Date().toISOString();
+    setErrorBanner(null);
+    const nextStore: PersistedState = {
+      ...snap,
+      conversations: sortConversationsByUpdatedAt(
+        snap.conversations.map((c) =>
+          c.id === conv.id
+            ? {
+                ...c,
+                messages: result.updatedMessages,
+                updatedAt: now,
+                title:
+                  result.updatedMessages.length === 1
+                    ? deriveConversationTitle(result.targetMessage.content)
+                    : c.title,
+              }
+            : c,
+        ),
+      ),
+    };
+    setStore(nextStore);
+    storeRef.current = nextStore;
+    void streamAssistantReply(
+      conv.id,
+      buildModelPromptWithAttachments(
+        result.targetMessage.content,
+        result.targetMessage.attachments,
+      ),
+      resolveAllowedAssistant(nextStore.activeAssistant, nextStore.settings.ai.assistantAccess),
+      result.targetMessage.via ?? 'typed',
+      result.targetMessage.attachments,
+      result.targetMessage.activeSkillId
+        ? { skillId: result.targetMessage.activeSkillId }
+        : undefined,
+    );
+  };
+
   const handleRetryWithFallback = (failedAssistantMsgId?: string) => {
     if (isStreaming) return;
     const snap = storeRef.current;
@@ -2995,7 +3040,7 @@ export default function App() {
       onTouchMove={handleRootTouchMove}
       onTouchEnd={handleRootTouchEnd}
       onTouchCancel={handleRootTouchCancel}
-      className={`flex h-[100dvh] max-h-[100dvh] w-full overflow-hidden overscroll-none pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] ${
+      className={`flex h-[100dvh] max-h-[100dvh] w-full overflow-hidden overscroll-x-none pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] ${
         effectiveAssistant === 'hania' ? 'assistant-hania' : ''
       }`}
       style={{
@@ -3317,6 +3362,21 @@ export default function App() {
                     ...topButtonBlur,
                   }}
                 >
+                  <Tooltip content="Refresh app" side="bottom">
+                    <button
+                      type="button"
+                      onClick={() => window.location.reload()}
+                      aria-label="Refresh app"
+                      data-testid="header-refresh-button"
+                      className="jv-press jv-focus flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full border-0 bg-transparent transition-all hover:bg-black/[0.06] active:rotate-90 dark:hover:bg-white/[0.10] lg:hidden"
+                      style={{
+                        color: isVoiceDark ? '#FFE9D2' : 'var(--text-primary)',
+                      }}
+                    >
+                      <RefreshCw size={14} strokeWidth={2} />
+                    </button>
+                  </Tooltip>
+
                   <Tooltip content="Search chats (Ctrl+K)" side="bottom">
                     <button
                       type="button"
@@ -3721,6 +3781,7 @@ export default function App() {
                 }));
               }}
               onSendMessage={handleSendMessage}
+              onEditMessage={handleEditMessage}
               onStopGeneration={() => abortRef.current?.abort()}
               onRegenerateLast={handleRegenerateLast}
               onRetryWithFallback={handleRetryWithFallback}

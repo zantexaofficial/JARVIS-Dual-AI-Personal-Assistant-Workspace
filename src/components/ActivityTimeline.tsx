@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FloatingPortal } from '@floating-ui/react';
 import {
   AlertCircle,
   Brain,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { AiActivityEvent, MessageSource } from '../types.ts';
 import { formatSourcePublisherName, getSourceFaviconUrl } from '../utils/skills.ts';
+import { Tooltip } from './Tooltip.tsx';
 
 interface ActivityTimelineProps {
   events: AiActivityEvent[];
@@ -62,10 +64,8 @@ const SourceRow: React.FC<{ src: MessageSource }> = ({ src }) => {
       href={src.url}
       target="_blank"
       rel="noopener noreferrer"
-      className="jv-hover flex min-h-[44px] items-center gap-2.5 rounded-lg border px-2.5 py-1.5 no-underline transition-colors"
+      className="jv-frosted-card jv-press flex min-h-[46px] items-center gap-2.5 rounded-xl border px-2.5 py-2 no-underline transition-transform active:scale-[0.98]"
       style={{
-        borderColor: 'var(--border-soft)',
-        backgroundColor: 'var(--bg-subtle)',
         color: 'var(--text-primary)',
       }}
     >
@@ -102,14 +102,56 @@ export const ActivityTimeline: React.FC<ActivityTimelineProps> = ({
   isMobile = false,
 }) => {
   const [expanded, setExpanded] = useState(false);
-  const [sheetOpen, setSheetOpen] = useState(false);
+  const [sheetMounted, setSheetMounted] = useState(false);
+  const [sheetClosing, setSheetClosing] = useState(false);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
 
   // Direct DOM-ref drag handling for mobile bottom sheet (zero React re-renders during drag)
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const backdropRef = useRef<HTMLDivElement | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
   const dragRef = useRef<{ startY: number; lastDy: number; active: boolean } | null>(null);
+
+  const sheetOpen = sheetMounted && !sheetClosing;
+
+  const openMobileSheet = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    setSheetClosing(false);
+    setSheetMounted(true);
+  }, []);
+
+  const closeMobileSheet = useCallback((immediate = false) => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    const reduced =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    if (immediate || reduced) {
+      setSheetClosing(false);
+      setSheetMounted(false);
+      return;
+    }
+    setSheetClosing(true);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setSheetMounted(false);
+      setSheetClosing(false);
+    }, 230);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!isStreaming) {
@@ -132,15 +174,20 @@ export const ActivityTimeline: React.FC<ActivityTimelineProps> = ({
     prevStreamingRef.current = isStreaming;
   }, [isStreaming]);
 
-  // Close mobile sheet on Escape
+  // Close mobile sheet on Escape & lock background body scroll while open
   useEffect(() => {
-    if (!sheetOpen) return;
+    if (!sheetMounted) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSheetOpen(false);
+      if (e.key === 'Escape') closeMobileSheet();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [sheetOpen]);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [sheetMounted, closeMobileSheet]);
 
   const effectiveSuggestions = useMemo(() => {
     if (searchSuggestionsHtml && searchSuggestionsHtml.trim()) {
@@ -181,19 +228,35 @@ export const ActivityTimeline: React.FC<ActivityTimelineProps> = ({
     const drag = dragRef.current;
     dragRef.current = null;
     if (!drag) return;
-    const shouldClose = drag.lastDy > 90;
-    if (sheetRef.current) {
-      sheetRef.current.style.transition = 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)';
-      sheetRef.current.style.transform = shouldClose ? 'translate3d(0, 100%, 0)' : 'translate3d(0, 0, 0)';
-    }
-    if (backdropRef.current) {
-      backdropRef.current.style.transition = 'opacity 220ms ease';
-      backdropRef.current.style.opacity = shouldClose ? '0' : '1';
-    }
+    const shouldClose = drag.lastDy > 82;
     if (shouldClose) {
-      window.setTimeout(() => setSheetOpen(false), 220);
+      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+        try {
+          navigator.vibrate(10);
+        } catch {
+          // Ignore unsupported haptics
+        }
+      }
+      if (sheetRef.current) {
+        sheetRef.current.style.transition = 'transform 220ms cubic-bezier(0.4, 0, 1, 1)';
+        sheetRef.current.style.transform = 'translate3d(0, 100%, 0)';
+      }
+      if (backdropRef.current) {
+        backdropRef.current.style.transition = 'opacity 200ms ease-in';
+        backdropRef.current.style.opacity = '0';
+      }
+      window.setTimeout(() => closeMobileSheet(true), 210);
+    } else {
+      if (sheetRef.current) {
+        sheetRef.current.style.transition = 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)';
+        sheetRef.current.style.transform = 'translate3d(0, 0, 0)';
+      }
+      if (backdropRef.current) {
+        backdropRef.current.style.transition = 'opacity 220ms ease';
+        backdropRef.current.style.opacity = '1';
+      }
     }
-  }, []);
+  }, [closeMobileSheet]);
 
   const safeEvents = Array.isArray(events) ? events : [];
   if (safeEvents.length === 0 && !isStreaming && !effectiveSuggestions) {
@@ -231,7 +294,11 @@ export const ActivityTimeline: React.FC<ActivityTimelineProps> = ({
   const handleToggle = () => {
     if (safeEvents.length === 0) return;
     if (isMobile) {
-      setSheetOpen((v) => !v);
+      if (sheetOpen) {
+        closeMobileSheet();
+      } else {
+        openMobileSheet();
+      }
     } else {
       setExpanded((v) => !v);
     }
@@ -311,53 +378,61 @@ export const ActivityTimeline: React.FC<ActivityTimelineProps> = ({
               )}
             </button>
 
-            {isSelected && hasExtraDetail && (
+            {hasExtraDetail && (
               <div
-                className="space-y-2.5 px-3 pt-0 pb-3 pl-[38px] text-[12.5px]"
-                style={{ color: 'var(--text-primary)' }}
+                className="jv-accordion"
+                data-open={isSelected ? 'true' : 'false'}
+                aria-hidden={!isSelected}
               >
-                {ev.memoryTopic && (
-                  <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                    Topic: <span style={{ color: 'var(--text-primary)' }}>{ev.memoryTopic}</span>
-                  </div>
-                )}
-
-                {ev.memoryContent ? (
+                <div className="jv-accordion-inner">
                   <div
-                    className="whitespace-pre-wrap rounded-lg border px-2.5 py-2 text-[12px] leading-relaxed"
-                    style={{
-                      borderColor: 'var(--border-soft)',
-                      backgroundColor: 'var(--bg-subtle)',
-                      color: 'var(--text-primary)',
-                    }}
+                    className="space-y-2.5 px-3 pt-0 pb-3 pl-[38px] text-[12.5px]"
+                    style={{ color: 'var(--text-primary)' }}
                   >
-                    {ev.memoryContent}
-                  </div>
-                ) : ev.detail ? (
-                  <div
-                    className="whitespace-pre-wrap break-words rounded-lg border px-2.5 py-2 text-[12px] leading-relaxed"
-                    style={{
-                      borderColor: 'var(--border-soft)',
-                      backgroundColor: 'var(--bg-subtle)',
-                      color: ev.status === 'error' ? '#c44747' : 'var(--text-primary)',
-                    }}
-                  >
-                    {ev.detail}
-                  </div>
-                ) : null}
+                    {ev.memoryTopic && (
+                      <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                        Topic: <span style={{ color: 'var(--text-primary)' }}>{ev.memoryTopic}</span>
+                      </div>
+                    )}
 
-                {ev.results && ev.results.length > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-medium uppercase tracking-wider" style={{ color: 'var(--text-faint)' }}>
-                      Sources ({ev.results.length})
-                    </div>
-                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                      {ev.results.map((src, idx) => (
-                        <SourceRow key={`${src.url}-${idx}`} src={src} />
-                      ))}
-                    </div>
+                    {ev.memoryContent ? (
+                      <div
+                        className="whitespace-pre-wrap rounded-lg border px-2.5 py-2 text-[12px] leading-relaxed"
+                        style={{
+                          borderColor: 'var(--border-soft)',
+                          backgroundColor: 'var(--bg-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {ev.memoryContent}
+                      </div>
+                    ) : ev.detail ? (
+                      <div
+                        className="whitespace-pre-wrap break-words rounded-lg border px-2.5 py-2 text-[12px] leading-relaxed"
+                        style={{
+                          borderColor: 'var(--border-soft)',
+                          backgroundColor: 'var(--bg-subtle)',
+                          color: ev.status === 'error' ? '#c44747' : 'var(--text-primary)',
+                        }}
+                      >
+                        {ev.detail}
+                      </div>
+                    ) : null}
+
+                    {ev.results && ev.results.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-medium uppercase tracking-wider" style={{ color: 'var(--text-faint)' }}>
+                          Sources ({ev.results.length})
+                        </div>
+                        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                          {ev.results.map((src, idx) => (
+                            <SourceRow key={`${src.url}-${idx}`} src={src} />
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                )}
+                </div>
               </div>
             )}
           </div>
@@ -366,127 +441,172 @@ export const ActivityTimeline: React.FC<ActivityTimelineProps> = ({
     </div>
   );
 
+  const toggleTooltipText =
+    safeEvents.length === 0
+      ? ''
+      : expanded
+        ? 'Hide activity summary'
+        : `View activity summary (${safeEvents.length} ${safeEvents.length === 1 ? 'step' : 'steps'})`;
+
+  const toggleButton = (
+    <button
+      type="button"
+      onClick={handleToggle}
+      disabled={safeEvents.length === 0}
+      aria-expanded={isMobile ? sheetOpen : expanded}
+      data-testid="activity-summary-toggle"
+      className="jv-frosted-pill jv-press flex min-h-[38px] max-w-full items-center gap-2 rounded-full border px-3.5 py-1.5 text-left transition-all active:scale-[0.97] hover:brightness-[1.03] disabled:cursor-default md:min-h-[34px]"
+      style={{
+        color: 'var(--text-primary)',
+      }}
+    >
+      {isStreaming ? (
+        <span
+          className="h-2 w-2 shrink-0 animate-pulse rounded-full motion-reduce:animate-none"
+          style={{ backgroundColor: 'var(--accent)' }}
+          aria-hidden="true"
+        />
+      ) : hasError ? (
+        <AlertCircle size={13.5} className="shrink-0" style={{ color: '#c44747' }} aria-hidden="true" />
+      ) : (
+        <Brain size={13.5} className="shrink-0" style={{ color: 'var(--accent-strong)' }} aria-hidden="true" />
+      )}
+
+      <span className="min-w-0 truncate text-[12.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+        {headerTitle}
+      </span>
+
+      {isStreaming ? (
+        <span className="shrink-0 text-[11.5px] tabular-nums" style={{ color: 'var(--text-faint)' }}>
+          {elapsedSeconds}s
+        </span>
+      ) : totalElapsed ? (
+        <span className="shrink-0 text-[11.5px] tabular-nums" style={{ color: 'var(--text-faint)' }}>
+          {totalElapsed}
+        </span>
+      ) : null}
+
+      {safeEvents.length > 0 && (
+        <ChevronDown
+          size={14}
+          className="ml-0.5 shrink-0 transition-transform duration-200 motion-reduce:transition-none"
+          style={{
+            color: 'var(--text-faint)',
+            transform: !isMobile && expanded ? 'rotate(180deg)' : 'rotate(0deg)',
+          }}
+          aria-hidden="true"
+        />
+      )}
+    </button>
+  );
+
   return (
     <div className="my-2 w-full max-w-[680px]">
       {safeEvents.length > 0 || isStreaming ? (
         <>
-          <button
-            type="button"
-            onClick={handleToggle}
-            disabled={safeEvents.length === 0}
-            aria-expanded={isMobile ? sheetOpen : expanded}
-            className="jv-hover flex min-h-[36px] max-w-full items-center gap-2 rounded-xl border px-3 py-1.5 text-left transition-colors disabled:cursor-default"
-            style={{
-              borderColor: 'var(--border-card)',
-              backgroundColor: 'var(--bg-card-solid)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            {isStreaming ? (
-              <span
-                className="h-2 w-2 shrink-0 animate-pulse rounded-full motion-reduce:animate-none"
-                style={{ backgroundColor: 'var(--accent)' }}
-                aria-hidden="true"
-              />
-            ) : hasError ? (
-              <AlertCircle size={13.5} className="shrink-0" style={{ color: '#c44747' }} aria-hidden="true" />
-            ) : (
-              <Brain size={13.5} className="shrink-0" style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
-            )}
-
-            <span className="min-w-0 truncate text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
-              {headerTitle}
-            </span>
-
-            {isStreaming ? (
-              <span className="shrink-0 text-[11.5px] tabular-nums" style={{ color: 'var(--text-faint)' }}>
-                {elapsedSeconds}s
-              </span>
-            ) : totalElapsed ? (
-              <span className="shrink-0 text-[11.5px] tabular-nums" style={{ color: 'var(--text-faint)' }}>
-                {totalElapsed}
-              </span>
-            ) : null}
-
-            {safeEvents.length > 0 && (
-              <ChevronDown
-                size={14}
-                className="ml-0.5 shrink-0 transition-transform duration-200 motion-reduce:transition-none"
-                style={{
-                  color: 'var(--text-faint)',
-                  transform: !isMobile && expanded ? 'rotate(180deg)' : 'rotate(0deg)',
-                }}
-                aria-hidden="true"
-              />
-            )}
-          </button>
-
-          {/* Desktop inline bordered card */}
-          {!isMobile && expanded && safeEvents.length > 0 && (
-            <div
-              className="mt-1.5 overflow-hidden rounded-xl border"
-              style={{
-                borderColor: 'var(--border-card)',
-                backgroundColor: 'var(--bg-card-solid)',
-              }}
-            >
-              {renderEventRows()}
-            </div>
+          {!isMobile && toggleTooltipText ? (
+            <Tooltip content={toggleTooltipText} side="top">
+              {toggleButton}
+            </Tooltip>
+          ) : (
+            toggleButton
           )}
 
-          {/* Mobile bottom sheet with direct DOM-ref swipe-down to close */}
-          {isMobile && sheetOpen && safeEvents.length > 0 && (
-            <div className="fixed inset-0 z-[120] flex flex-col justify-end" role="dialog" aria-modal="true" aria-label="Activity details">
-              <div
-                ref={backdropRef}
-                onClick={() => setSheetOpen(false)}
-                className="absolute inset-0 bg-black/40 transition-opacity duration-200 motion-reduce:transition-none"
-              />
-              <div
-                ref={sheetRef}
-                className="relative z-10 flex max-h-[76dvh] flex-col overflow-hidden rounded-t-2xl border-t shadow-2xl transition-transform duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none will-change-transform"
-                style={{
-                  borderColor: 'var(--border-card)',
-                  backgroundColor: 'var(--bg-card-solid)',
-                  paddingBottom: 'max(env(safe-area-inset-bottom, 0px), 12px)',
-                }}
-              >
-                {/* Drag handle */}
-                <div
-                  onTouchStart={handleSheetTouchStart}
-                  onTouchMove={handleSheetTouchMove}
-                  onTouchEnd={handleSheetTouchEnd}
-                  className="flex shrink-0 flex-col items-center pt-2.5 pb-1.5 touch-none"
-                >
-                  <div className="h-1 w-10 rounded-full" style={{ backgroundColor: 'var(--border-card)' }} />
-                </div>
-
-                <div
-                  className="flex shrink-0 items-center justify-between border-b px-4 pb-2.5"
-                  style={{ borderColor: 'var(--border-soft)' }}
-                >
-                  <div className="flex items-center gap-2">
-                    <Brain size={15} style={{ color: 'var(--accent)' }} aria-hidden="true" />
-                    <span className="text-[14px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                      Activity ({safeEvents.length})
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setSheetOpen(false)}
-                    aria-label="Close activity details"
-                    className="jv-hover flex h-11 w-11 items-center justify-center rounded-xl border-0 bg-transparent"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    <X size={18} />
-                  </button>
-                </div>
-
-                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          {/* Desktop inline frosted glass accordion (smooth open + close) */}
+          {!isMobile && safeEvents.length > 0 && (
+            <div
+              className={`jv-accordion ${expanded ? 'mt-1.5' : 'mt-0 pointer-events-none'}`}
+              data-open={expanded ? 'true' : 'false'}
+              data-testid="activity-desktop-accordion"
+              aria-hidden={!expanded}
+              style={{
+                transitionProperty: 'grid-template-rows, opacity, transform, margin-top',
+              }}
+            >
+              <div className="jv-accordion-inner">
+                <div className="jv-frosted-card overflow-hidden rounded-2xl border">
                   {renderEventRows()}
                 </div>
               </div>
             </div>
+          )}
+
+          {/* Mobile frosted glass bottom sheet portaled to document.body so transforms/overflow never clip it */}
+          {isMobile && sheetMounted && safeEvents.length > 0 && (
+            <FloatingPortal>
+              <div
+                className="fixed inset-0 z-[145] flex flex-col justify-end px-2 pt-10 pb-[calc(10px+env(safe-area-inset-bottom))]"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Activity details"
+                data-testid="activity-mobile-sheet"
+              >
+                <div
+                  ref={backdropRef}
+                  onClick={() => closeMobileSheet()}
+                  className={`absolute inset-0 bg-black/40 backdrop-blur-[6px] ${
+                    sheetClosing ? 'jv-backdrop-exit' : 'jv-backdrop-enter'
+                  }`}
+                />
+                <div
+                  ref={sheetRef}
+                  onClick={(e) => e.stopPropagation()}
+                  className={`jv-frosted-sheet relative z-10 flex max-h-[78dvh] flex-col overflow-hidden rounded-[28px] border will-change-transform ${
+                    sheetClosing ? 'jv-sheet-exit' : 'jv-sheet-enter'
+                  }`}
+                  style={{
+                    paddingBottom: 'max(env(safe-area-inset-bottom, 0px), 12px)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  {/* Drag handle */}
+                  <div
+                    onTouchStart={handleSheetTouchStart}
+                    onTouchMove={handleSheetTouchMove}
+                    onTouchEnd={handleSheetTouchEnd}
+                    className="flex shrink-0 flex-col items-center pt-2.5 pb-1.5 touch-none cursor-grab active:cursor-grabbing"
+                  >
+                    <div className="h-1.5 w-11 rounded-full opacity-45" style={{ backgroundColor: 'var(--text-faint)' }} />
+                  </div>
+
+                  <div
+                    className="flex shrink-0 items-center justify-between border-b px-4 pb-3"
+                    style={{ borderColor: 'var(--border-soft)' }}
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span
+                        className="jv-frosted-pill flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border"
+                        style={{ color: 'var(--accent-strong)' }}
+                        aria-hidden="true"
+                      >
+                        <Brain size={15} />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="truncate text-[14.5px] font-bold" style={{ color: 'var(--text-primary)' }}>
+                          Activity ({safeEvents.length})
+                        </div>
+                        <div className="truncate text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                          {headerTitle}{totalElapsed ? ` · ${totalElapsed}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => closeMobileSheet()}
+                      aria-label="Close activity details"
+                      className="jv-frosted-pill jv-press flex h-9 w-9 shrink-0 items-center justify-center rounded-full border transition-transform active:scale-95"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      <X size={17} />
+                    </button>
+                  </div>
+
+                  <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain touch-pan-y">
+                    {renderEventRows()}
+                  </div>
+                </div>
+              </div>
+            </FloatingPortal>
           )}
         </>
       ) : null}

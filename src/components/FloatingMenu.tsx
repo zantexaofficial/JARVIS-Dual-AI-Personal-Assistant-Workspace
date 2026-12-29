@@ -174,6 +174,8 @@ export interface FloatingMenuProps {
   sheetFooter?: React.ReactNode;
   /** Optional quick action row rendered above list inside mobile bottom sheet. */
   sheetQuickActions?: React.ReactNode;
+  /** Use frosted glass surface styling on both desktop popover and mobile sheet. */
+  frosted?: boolean;
 }
 
 export const FloatingMenu: React.FC<FloatingMenuProps> = ({
@@ -200,6 +202,7 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({
   emptyMessage,
   sheetFooter,
   sheetQuickActions,
+  frosted = false,
 }) => {
   useMenuCoordinator(menuId, open, onClose);
   const isMobileSheet = useIsMobileSheetViewport();
@@ -494,7 +497,7 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({
               </span>
             )}
           </span>
-          {item.shortcut && (
+          {item.shortcut && !isSheet && (
             <span
               className="shrink-0 font-mono text-[11px]"
               style={{ color: 'var(--text-faint)' }}
@@ -659,7 +662,9 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({
           >
             {/* Inner animated card */}
             <div
-              className="liquid-island-glass liquid-sheet-in relative flex max-h-[82dvh] w-full flex-col overflow-hidden rounded-[28px] px-3.5 pt-1.5 pb-3.5"
+              className={`${
+                frosted ? 'jv-frosted-sheet border' : 'liquid-island-glass'
+              } liquid-sheet-in relative flex max-h-[82dvh] w-full flex-col overflow-hidden rounded-[28px] px-3.5 pt-1.5 pb-3.5`}
               style={{ color: 'var(--text-primary)' }}
             >
               {/* Drag Handle (generous 28px touch target) */}
@@ -756,12 +761,14 @@ export const FloatingMenu: React.FC<FloatingMenuProps> = ({
       {...getFloatingProps()}
     >
       <div
-        className="jv-menu-pop flex max-h-[inherit] w-full flex-col overflow-hidden rounded-2xl border p-1.5"
+        className={`jv-menu-pop flex max-h-[inherit] w-full flex-col overflow-hidden rounded-2xl border p-1.5 ${
+          frosted ? 'jv-frosted-sheet' : ''
+        }`}
         style={{
           transformOrigin: getTransformOriginFromPlacement(resolvedPlacement),
-          backgroundColor: 'var(--bg-card-solid)',
-          borderColor: 'var(--border-card)',
-          boxShadow: 'var(--shadow-menu)',
+          backgroundColor: frosted ? undefined : 'var(--bg-card-solid)',
+          borderColor: frosted ? undefined : 'var(--border-card)',
+          boxShadow: frosted ? undefined : 'var(--shadow-menu)',
           color: 'var(--text-primary)',
           maxHeight: `${computedMaxHeight}px`,
         }}

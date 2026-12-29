@@ -73,8 +73,7 @@ export function usePWAInstall() {
   const [isIOS, setIsIOS] = useState(false);
 
   const isInstalled = isAppInstalledShell(displayMode, acceptedInstall, isNativeApp);
-  const isFullscreenPwa =
-    isNativeApp || displayMode === 'fullscreen' || displayMode === 'standalone';
+  const isFullscreenPwa = isNativeApp || displayMode === 'fullscreen';
 
   useEffect(() => {
     const readMode = (): PwaDisplayMode =>
@@ -92,7 +91,7 @@ export function usePWAInstall() {
       document.documentElement.classList.toggle('pwa-installed', installed);
       document.documentElement.classList.toggle(
         'pwa-fullscreen',
-        native || next === 'fullscreen' || next === 'standalone',
+        native || next === 'fullscreen',
       );
     };
 

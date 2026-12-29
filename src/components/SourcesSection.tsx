@@ -16,6 +16,7 @@ import {
   formatSourcePublisherName,
   getSourceFaviconUrl,
 } from '../utils/skills.ts';
+import { Tooltip } from './Tooltip.tsx';
 
 export interface SourceFaviconProps {
   url: string;
@@ -121,11 +122,11 @@ export const CompactSourcesIndicator: React.FC<CompactSourcesIndicatorProps> = (
         onClick={onClick}
         aria-label="Searching verified web sources"
         title="Searching verified sources…"
-        className={`jv-hover jv-focus inline-flex h-7 items-center gap-1.5 rounded-lg border-0 bg-transparent px-2 text-[12px] font-medium transition-colors ${className}`}
+        className={`jv-frosted-pill jv-press jv-focus inline-flex min-h-[34px] items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-all md:h-7 md:min-h-0 md:px-2.5 ${className}`}
         style={{ color: 'var(--text-muted)' }}
       >
         <span className="flex items-center gap-1" aria-hidden="true">
-          <Globe size={13} className="animate-spin opacity-70" />
+          <Globe size={13} className="animate-spin opacity-75" />
         </span>
         <span className="text-[12px]">Searching sources…</span>
       </button>
@@ -137,40 +138,41 @@ export const CompactSourcesIndicator: React.FC<CompactSourcesIndicatorProps> = (
   const countLabel = `${cleanSources.length} ${cleanSources.length === 1 ? 'source' : 'sources'}`;
 
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label={`View ${cleanSources.length} sources and references`}
-      title={`Click to view ${countLabel}`}
-      data-testid="compact-sources-indicator"
-      className={`jv-hover jv-focus group inline-flex h-7 items-center gap-2 rounded-lg border-0 bg-transparent px-2 text-[12px] font-medium transition-colors cursor-pointer ${className}`}
-      style={{ color: 'var(--text-muted)' }}
-    >
-      {/* 3-4 Overlapping Circular Website Favicons with subtle borders */}
-      <span className="flex items-center -space-x-1.5" aria-hidden="true">
-        {iconSources.map((src, i) => (
-          <span
-            key={`${src.url}_${i}`}
-            className="relative flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border border-white shadow-2xs overflow-hidden transition-transform group-hover:scale-105 dark:border-[#20150E]"
-            style={{
-              backgroundColor: 'var(--bg-card-solid)',
-              zIndex: 10 - i,
-            }}
-          >
-            <SourceFavicon
-              url={src.url}
-              explicitFavicon={src.faviconUrl}
-              publisher={formatSourcePublisherName(src.url, src.domain)}
-              size="xs"
-            />
-          </span>
-        ))}
-      </span>
+    <Tooltip content={`Open ${countLabel} & citations`} side="top">
+      <button
+        type="button"
+        onClick={onClick}
+        aria-label={`View ${cleanSources.length} sources and references`}
+        data-testid="compact-sources-indicator"
+        className={`jv-frosted-pill jv-press jv-focus group inline-flex min-h-[36px] items-center gap-2 rounded-full border px-3 text-[12px] font-semibold transition-all active:scale-[0.97] hover:brightness-[1.03] cursor-pointer md:h-7 md:min-h-0 md:px-2.5 ${className}`}
+        style={{ color: 'var(--text-secondary)' }}
+      >
+        {/* 3-4 Overlapping Circular Website Favicons with subtle borders */}
+        <span className="flex items-center -space-x-1.5" aria-hidden="true">
+          {iconSources.map((src, i) => (
+            <span
+              key={`${src.url}_${i}`}
+              className="relative flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border border-white/90 shadow-2xs overflow-hidden transition-transform group-hover:scale-105 dark:border-[#241812]"
+              style={{
+                backgroundColor: 'var(--bg-card-solid)',
+                zIndex: 10 - i,
+              }}
+            >
+              <SourceFavicon
+                url={src.url}
+                explicitFavicon={src.faviconUrl}
+                publisher={formatSourcePublisherName(src.url, src.domain)}
+                size="xs"
+              />
+            </span>
+          ))}
+        </span>
 
-      <span className="text-[12px] font-medium group-hover:text-[var(--text-primary)] transition-colors">
-        {countLabel}
-      </span>
-    </button>
+        <span className="text-[12px] font-semibold group-hover:text-[var(--text-primary)] transition-colors">
+          {countLabel}
+        </span>
+      </button>
+    </Tooltip>
   );
 };
 
@@ -204,20 +206,15 @@ export const ExpandableSourceCard: React.FC<ExpandableSourceCardProps> = ({
       id={`source-card-${index}`}
       data-highlighted={highlighted}
       data-expanded={expanded}
-      className={`jv-focus group flex flex-col rounded-xl border text-left transition-all duration-200 ${
-        highlighted ? 'ring-2 ring-[var(--accent)] shadow-md' : 'shadow-xs hover:border-[var(--border-main)]'
+      className={`jv-focus group flex flex-col rounded-2xl border text-left transition-all duration-200 ${
+        highlighted
+          ? 'jv-frosted-card-active ring-2 ring-[var(--accent)]'
+          : expanded
+            ? 'jv-frosted-card-active'
+            : 'jv-frosted-card hover:border-[var(--border-main)]'
       }`}
       style={{
-        backgroundColor: highlighted
-          ? 'var(--bg-active-soft)'
-          : expanded
-            ? 'var(--bg-card-solid)'
-            : 'var(--bg-card)',
-        borderColor: highlighted
-          ? 'var(--accent)'
-          : expanded
-            ? 'var(--border-main)'
-            : 'var(--border-card)',
+        borderColor: highlighted ? 'var(--accent)' : undefined,
       }}
     >
       {/* Collapsed Card Row (always visible, clicking toggles expansion) */}
@@ -226,7 +223,7 @@ export const ExpandableSourceCard: React.FC<ExpandableSourceCardProps> = ({
         onClick={onToggleExpand}
         aria-expanded={expanded}
         aria-controls={`source-details-${index}`}
-        className="flex w-full min-w-0 items-start gap-2.5 p-3 text-left border-0 bg-transparent cursor-pointer rounded-xl"
+        className="flex min-h-[52px] w-full min-w-0 items-start gap-2.5 rounded-2xl border-0 bg-transparent p-3.5 text-left transition-transform duration-150 active:scale-[0.985] cursor-pointer"
       >
         {/* Favicon Icon */}
         <div className="pt-0.5">
@@ -291,48 +288,54 @@ export const ExpandableSourceCard: React.FC<ExpandableSourceCardProps> = ({
         </span>
       </button>
 
-      {/* Expanded Details Section */}
-      {expanded && (
-        <div
-          id={`source-details-${index}`}
-          className="border-t px-3 pt-2.5 pb-3 space-y-2.5 text-[12px] fade-up"
-          style={{ borderColor: 'var(--border-soft)' }}
-        >
-          {source.snippet && (
-            <p
-              className="m-0 text-[12px] leading-relaxed"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              {source.snippet}
-            </p>
-          )}
+      {/* Expanded Details Section with smooth CSS grid accordion */}
+      <div
+        className="jv-accordion"
+        data-open={expanded ? 'true' : 'false'}
+        aria-hidden={!expanded}
+      >
+        <div className="jv-accordion-inner">
+          <div
+            id={`source-details-${index}`}
+            className="border-t px-3 pt-2.5 pb-3 space-y-2.5 text-[12px]"
+            style={{ borderColor: 'var(--border-soft)' }}
+          >
+            {source.snippet && (
+              <p
+                className="m-0 text-[12px] leading-relaxed"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                {source.snippet}
+              </p>
+            )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <span
-              className="inline-flex min-w-0 max-w-[260px] truncate text-[11px] font-mono"
-              style={{ color: 'var(--text-faint)' }}
-              title={source.url}
-            >
-              {source.url.replace(/^https?:\/\/(www\.)?/, '')}
-            </span>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <span
+                className="inline-flex min-w-0 max-w-[260px] truncate text-[11px] font-mono"
+                style={{ color: 'var(--text-faint)' }}
+                title={source.url}
+              >
+                {source.url.replace(/^https?:\/\/(www\.)?/, '')}
+              </span>
 
-            <a
-              href={source.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="jv-press inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11.5px] font-semibold text-no-underline transition-colors"
-              style={{
-                backgroundColor: 'var(--bg-subtle)',
-                borderColor: 'var(--border-soft)',
-                color: 'var(--accent-strong)',
-              }}
-            >
-              <span>Open original article</span>
-              <ExternalLink size={12} strokeWidth={2} />
-            </a>
+              <Tooltip content={`Open ${publisher} in a new tab`} side="top">
+                <a
+                  href={source.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="jv-frosted-pill jv-press inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-3 py-1 text-[11.5px] font-semibold no-underline transition-transform active:scale-[0.97]"
+                  style={{
+                    color: 'var(--accent-strong)',
+                  }}
+                >
+                  <span>Open original article</span>
+                  <ExternalLink size={12} strokeWidth={2} />
+                </a>
+              </Tooltip>
+            </div>
           </div>
         </div>
-      )}
+      </div>
     </div>
   );
 };
@@ -341,17 +344,19 @@ export interface SourcesListProps {
   sources: MessageSource[];
   loading?: boolean;
   highlightedIndex?: number | null;
+  activeDomainFilter?: string | null;
   className?: string;
   onOpenSourceUrl?: (url: string) => void;
 }
 
 /**
- * Standardized Sources List with search filter, expand-all toggle, and responsive cards.
+ * Standardized Sources List with frosted search filter, expand-all toggle, and responsive cards.
  */
 export const SourcesList: React.FC<SourcesListProps> = ({
   sources = [],
   loading = false,
   highlightedIndex = null,
+  activeDomainFilter = null,
   className = '',
 }) => {
   const cleanSources = useMemo(() => dedupeSources(sources), [sources]);
@@ -371,16 +376,22 @@ export const SourcesList: React.FC<SourcesListProps> = ({
   }, [highlightedIndex, cleanSources.length]);
 
   const filteredSources = useMemo(() => {
-    if (!filterQuery.trim()) return cleanSources;
-    const q = filterQuery.toLowerCase();
     return cleanSources.filter((s) => {
-      const pub = formatSourcePublisherName(s.url, s.domain).toLowerCase();
+      const pub = formatSourcePublisherName(s.url, s.domain);
+      if (activeDomainFilter && pub !== activeDomainFilter) return false;
+      if (!filterQuery.trim()) return true;
+      const q = filterQuery.toLowerCase();
       const title = (s.title || '').toLowerCase();
       const snippet = (s.snippet || '').toLowerCase();
       const domain = (s.domain || '').toLowerCase();
-      return pub.includes(q) || title.includes(q) || snippet.includes(q) || domain.includes(q);
+      return (
+        pub.toLowerCase().includes(q) ||
+        title.includes(q) ||
+        snippet.includes(q) ||
+        domain.includes(q)
+      );
     });
-  }, [cleanSources, filterQuery]);
+  }, [cleanSources, filterQuery, activeDomainFilter]);
 
   const allExpanded =
     filteredSources.length > 0 && filteredSources.every((_, i) => expandedMap[i + 1]);
@@ -448,24 +459,18 @@ export const SourcesList: React.FC<SourcesListProps> = ({
 
   return (
     <div className={`space-y-3 ${className}`}>
-      {/* Controls row: Search filter & Expand all */}
+      {/* Controls row: Frosted Search filter & Expand all */}
       <div className="flex items-center justify-between gap-2">
         {cleanSources.length > 3 ? (
-          <div
-            className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px]"
-            style={{
-              backgroundColor: 'var(--bg-input)',
-              borderColor: 'var(--border-soft)',
-            }}
-          >
-            <Search size={13} className="shrink-0 opacity-55" />
+          <div className="jv-frosted-input flex min-h-[38px] min-w-0 flex-1 items-center gap-2 rounded-full border px-3 py-1 text-[12.5px]">
+            <Search size={13.5} className="shrink-0 opacity-60" />
             <input
               type="text"
               value={filterQuery}
               onChange={(e) => setFilterQuery(e.target.value)}
               placeholder="Filter sources…"
               aria-label="Filter sources"
-              className="w-full min-w-0 border-0 bg-transparent text-[12px] outline-none placeholder:opacity-60"
+              className="w-full min-w-0 border-0 bg-transparent text-[13px] outline-none placeholder:opacity-60"
               style={{ color: 'var(--text-primary)' }}
             />
             {filterQuery && (
@@ -473,10 +478,10 @@ export const SourcesList: React.FC<SourcesListProps> = ({
                 type="button"
                 onClick={() => setFilterQuery('')}
                 aria-label="Clear filter"
-                className="shrink-0 border-0 bg-transparent p-0 opacity-60 hover:opacity-100"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-0 bg-transparent p-0 opacity-65 hover:opacity-100"
                 style={{ color: 'inherit' }}
               >
-                <X size={12} />
+                <X size={13} />
               </button>
             )}
           </div>
@@ -489,7 +494,7 @@ export const SourcesList: React.FC<SourcesListProps> = ({
         <button
           type="button"
           onClick={toggleAll}
-          className="jv-hover jv-focus shrink-0 rounded-md border-0 bg-transparent px-2 py-1 text-[11px] font-medium transition-colors"
+          className="jv-frosted-pill jv-press jv-focus shrink-0 rounded-full border px-2.5 py-1.5 text-[11px] font-semibold transition-transform active:scale-[0.96]"
           style={{ color: 'var(--accent-strong)' }}
         >
           {allExpanded ? 'Collapse all' : 'Expand all'}
@@ -548,11 +553,24 @@ export const MobileSourcesBottomSheet: React.FC<MobileSourcesBottomSheetProps> =
   const sheetPanelRef = useRef<HTMLDivElement>(null);
   const backdropRef = useRef<HTMLDivElement>(null);
   const dragStartYRef = useRef<number | null>(null);
+  const dragStartTimeRef = useRef<number>(0);
   const dragCurrentYRef = useRef<number>(0);
   const dragMovedRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const openedAtRef = useRef(0);
+  const [selectedDomain, setSelectedDomain] = useState<string | null>(null);
   const cleanSources = useMemo(() => dedupeSources(sources), [sources]);
+
+  const uniqueDomains = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const s of cleanSources) {
+      const pub = formatSourcePublisherName(s.url, s.domain);
+      counts.set(pub, (counts.get(pub) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 8);
+  }, [cleanSources]);
 
   useEffect(() => {
     if (open) {
@@ -560,6 +578,7 @@ export const MobileSourcesBottomSheet: React.FC<MobileSourcesBottomSheetProps> =
       dragStartYRef.current = null;
       dragCurrentYRef.current = 0;
       dragMovedRef.current = false;
+      setSelectedDomain(null);
       if (sheetPanelRef.current) {
         sheetPanelRef.current.style.transform = '';
         sheetPanelRef.current.style.transition = '';
@@ -597,6 +616,7 @@ export const MobileSourcesBottomSheet: React.FC<MobileSourcesBottomSheetProps> =
     const scroller = scrollRef.current;
     if (!fromHandle && scroller && scroller.scrollTop > 2) return;
     dragStartYRef.current = clientY;
+    dragStartTimeRef.current = performance.now();
     dragCurrentYRef.current = 0;
     dragMovedRef.current = false;
     if (sheetPanelRef.current) sheetPanelRef.current.style.transition = 'none';
@@ -620,12 +640,22 @@ export const MobileSourcesBottomSheet: React.FC<MobileSourcesBottomSheetProps> =
 
   const endDrag = () => {
     const finalDy = dragCurrentYRef.current;
+    const elapsedMs = Math.max(16, performance.now() - dragStartTimeRef.current);
+    const velocity = finalDy / elapsedMs;
     dragStartYRef.current = null;
     dragCurrentYRef.current = 0;
     const panel = sheetPanelRef.current;
     const backdrop = backdropRef.current;
     const reduced = prefersReducedMotion();
-    if (finalDy > 68) {
+    const shouldClose = finalDy > 68 || (finalDy > 34 && velocity > 0.45);
+    if (shouldClose) {
+      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+        try {
+          navigator.vibrate(10);
+        } catch {
+          // Ignore unsupported haptics
+        }
+      }
       if (panel && !reduced) {
         panel.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
         panel.style.transform = 'translate3d(0, 100%, 0)';
@@ -651,6 +681,7 @@ export const MobileSourcesBottomSheet: React.FC<MobileSourcesBottomSheetProps> =
   };
 
   const countLabel = `${cleanSources.length} ${cleanSources.length === 1 ? 'source' : 'sources'}`;
+  const domainsLabel = `${uniqueDomains.length} ${uniqueDomains.length === 1 ? 'site' : 'sites'}`;
 
   return (
     <FloatingPortal>
@@ -660,7 +691,7 @@ export const MobileSourcesBottomSheet: React.FC<MobileSourcesBottomSheetProps> =
         aria-modal="true"
         aria-label={title}
         data-testid="mobile-sources-bottom-sheet"
-        className="fixed inset-0 z-[140] flex items-end justify-center bg-black/40 px-2 pt-10 pb-[calc(10px+env(safe-area-inset-bottom))] backdrop-blur-[3px] jv-backdrop-fade-in"
+        className="fixed inset-0 z-[140] flex items-end justify-center bg-black/38 px-2 pt-10 pb-[calc(10px+env(safe-area-inset-bottom))] backdrop-blur-[6px] jv-backdrop-fade-in"
         onClick={() => {
           if (Date.now() - openedAtRef.current < 240) return;
           onClose();
@@ -672,7 +703,7 @@ export const MobileSourcesBottomSheet: React.FC<MobileSourcesBottomSheetProps> =
           onClick={(e) => e.stopPropagation()}
           onTouchStart={(e) => {
             const target = e.target as HTMLElement | null;
-            if (target?.closest('input, textarea')) return;
+            if (target?.closest('input, textarea, [data-domain-strip="true"]')) return;
             const t = e.touches[0];
             if (t) startDrag(t.clientY, Boolean(target?.closest('[data-sheet-handle="true"]')));
           }}
@@ -685,45 +716,47 @@ export const MobileSourcesBottomSheet: React.FC<MobileSourcesBottomSheetProps> =
           onTouchCancel={endDrag}
           className="w-full max-w-[540px] will-change-transform"
         >
-          {/* Inner styled panel */}
+          {/* Inner frosted glass panel */}
           <div
-            className="liquid-sheet-in flex max-h-[85vh] w-full flex-col rounded-t-[28px] border-t px-4 pt-2.5 pb-4 shadow-2xl"
+            className="jv-frosted-sheet liquid-sheet-in flex max-h-[84dvh] w-full flex-col rounded-[28px] border px-4 pt-2 pb-4"
             style={{
-              backgroundColor: 'var(--bg-card-solid)',
-              borderColor: 'var(--border-card)',
               color: 'var(--text-primary)',
             }}
           >
-            {/* Small drag handle at the top */}
+            {/* Touch drag handle */}
             <div
               data-sheet-handle="true"
-              className="mx-auto my-1.5 h-1.5 w-11 shrink-0 rounded-full cursor-grab active:cursor-grabbing opacity-35 hover:opacity-75 transition-opacity"
-              style={{ backgroundColor: 'var(--text-faint)' }}
+              className="flex shrink-0 cursor-grab justify-center py-2 active:cursor-grabbing touch-none"
               aria-hidden="true"
-            />
+            >
+              <div
+                className="h-1.5 w-11 rounded-full opacity-45"
+                style={{ backgroundColor: 'var(--text-faint)' }}
+              />
+            </div>
 
-            {/* Header: Title + Dynamic Count + Close Button */}
-            <div className="flex shrink-0 items-center justify-between border-b pb-3 pt-1">
-              <div className="flex min-w-0 items-center gap-2">
+            {/* Header: Title + Summary Counts + Close Button */}
+            <div
+              className="flex shrink-0 items-center justify-between border-b pb-3 pt-0.5"
+              style={{ borderColor: 'var(--border-soft)' }}
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
                 <span
-                  className="flex h-7 w-7 items-center justify-center rounded-lg"
-                  style={{
-                    backgroundColor: 'var(--bg-subtle)',
-                    color: 'var(--accent-strong)',
-                  }}
+                  className="jv-frosted-pill flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl border"
+                  style={{ color: 'var(--accent-strong)' }}
                   aria-hidden="true"
                 >
-                  <Globe size={15} strokeWidth={2.1} />
+                  <Sparkles size={16} strokeWidth={2.1} />
                 </span>
-                <div>
-                  <h3 className="m-0 text-[15px] font-bold leading-tight tracking-[-0.01em]">
+                <div className="min-w-0">
+                  <h3 className="m-0 truncate text-[15.5px] font-bold leading-tight tracking-[-0.015em]">
                     {title}
                   </h3>
                   <div
-                    className="text-[11.5px] font-medium"
+                    className="mt-0.5 text-[11.5px] font-medium"
                     style={{ color: 'var(--text-muted)' }}
                   >
-                    {loading ? 'Searching verified sources…' : countLabel}
+                    {loading ? 'Searching verified sources…' : `${countLabel} across ${domainsLabel}`}
                   </div>
                 </div>
               </div>
@@ -732,22 +765,67 @@ export const MobileSourcesBottomSheet: React.FC<MobileSourcesBottomSheetProps> =
                 type="button"
                 onClick={onClose}
                 aria-label="Close sources sheet"
-                className="jv-hover jv-focus flex h-8 w-8 items-center justify-center rounded-full border-0 bg-transparent opacity-70 hover:opacity-100"
-                style={{ color: 'var(--text-muted)' }}
+                className="jv-frosted-pill jv-press jv-focus flex h-9 w-9 shrink-0 items-center justify-center rounded-full border transition-transform active:scale-95"
+                style={{ color: 'var(--text-secondary)' }}
               >
-                <X size={18} />
+                <X size={17} />
               </button>
             </div>
+
+            {/* Mobile Summary Strip: Quick Domain Filter Pills */}
+            {!loading && uniqueDomains.length > 1 && (
+              <div
+                data-domain-strip="true"
+                className="flex shrink-0 items-center gap-1.5 overflow-x-auto py-2.5 pr-5 no-scrollbar touch-pan-x"
+                style={{
+                  borderBottom: '1px solid var(--border-soft)',
+                  maskImage: 'linear-gradient(to right, black 88%, transparent 100%)',
+                  WebkitMaskImage: 'linear-gradient(to right, black 88%, transparent 100%)',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setSelectedDomain(null)}
+                  className="jv-press shrink-0 rounded-full border px-3 py-1.5 text-[11.5px] font-semibold transition-all active:scale-95"
+                  style={{
+                    backgroundColor: !selectedDomain ? 'var(--accent)' : 'rgba(255,255,255,0.12)',
+                    borderColor: !selectedDomain ? 'var(--accent)' : 'var(--border-soft)',
+                    color: !selectedDomain ? '#FFFFFF' : 'var(--text-secondary)',
+                  }}
+                >
+                  All ({cleanSources.length})
+                </button>
+                {uniqueDomains.map(([domain, count]) => {
+                  const active = selectedDomain === domain;
+                  return (
+                    <button
+                      key={domain}
+                      type="button"
+                      onClick={() => setSelectedDomain(active ? null : domain)}
+                      className="jv-press shrink-0 rounded-full border px-3 py-1.5 text-[11.5px] font-semibold transition-all active:scale-95"
+                      style={{
+                        backgroundColor: active ? 'var(--accent)' : 'rgba(255,255,255,0.08)',
+                        borderColor: active ? 'var(--accent)' : 'var(--border-soft)',
+                        color: active ? '#FFFFFF' : 'var(--text-secondary)',
+                      }}
+                    >
+                      {domain} · {count}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {/* Scrollable list area */}
             <div
               ref={scrollRef}
-              className="min-h-0 flex-1 overflow-y-auto pt-3 pb-1 overscroll-contain"
+              className="min-h-0 flex-1 overflow-y-auto pt-3 pb-1 overscroll-contain touch-pan-y"
             >
               <SourcesList
                 sources={cleanSources}
                 loading={loading}
                 highlightedIndex={highlightedIndex}
+                activeDomainFilter={selectedDomain}
               />
             </div>
           </div>

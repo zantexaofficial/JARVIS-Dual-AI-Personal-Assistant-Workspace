@@ -1,12 +1,22 @@
-import React, { useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  autoUpdate,
+  flip,
+  FloatingPortal,
+  offset,
+  shift,
+  useFloating,
+} from '@floating-ui/react';
+import { ArrowUpRight, Check, Copy, ExternalLink, Globe } from 'lucide-react';
 import { parseInlineMarkdown, parseMarkdownBlocks } from '../utils/markdown.ts';
 import { detectLanguage, tokenizeLine, type SyntaxToken } from '../utils/syntax.ts';
 import {
   formatSourceDate,
   formatSourcePublisherName,
+  getSourceFaviconUrl,
   parseTextWithCitations,
 } from '../utils/skills.ts';
+import { hasDesktopFinePointer } from '../utils/tooltip.ts';
 import type { MessageSource } from '../types.ts';
 
 function tokenColorVar(kind: SyntaxToken['kind']): string {
@@ -99,6 +109,263 @@ const CodeBlock: React.FC<{ language: string; code: string }> = ({ language, cod
   );
 };
 
+const CitationBadge: React.FC<{
+  index: number;
+  source: MessageSource;
+  onCitationClick?: (sourceNumber: number, source: MessageSource) => void;
+}> = ({ index, source, onCitationClick }) => {
+  const [open, setOpen] = useState(false);
+  const [imgFailed, setImgFailed] = useState(false);
+  const [finePointer, setFinePointer] = useState<boolean>(() => hasDesktopFinePointer());
+  const openTimerRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const lastTouchAtRef = useRef(0);
+
+  const publisher = formatSourcePublisherName(source.url, source.domain);
+  const pubDate = formatSourceDate(source.publishedDate);
+  const titleText = source.title?.trim() || publisher;
+  const faviconUrl = getSourceFaviconUrl(source.url, source.faviconUrl);
+  const displayUrl = source.url.replace(/^https?:\/\/(www\.)?/, '');
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [faviconUrl]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(hover: hover) and (pointer: fine)');
+    const update = () => setFinePointer(Boolean(mq.matches));
+    update();
+    mq.addEventListener?.('change', update);
+    return () => mq.removeEventListener?.('change', update);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const markTouch = () => {
+      lastTouchAtRef.current = Date.now();
+      setOpen(false);
+    };
+    window.addEventListener('touchstart', markTouch, { passive: true, capture: true });
+    return () => window.removeEventListener('touchstart', markTouch, { capture: true });
+  }, []);
+
+  const clearTimers = useCallback(() => {
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearTimers(), [clearTimers]);
+
+  const { refs, floatingStyles, isPositioned } = useFloating({
+    open,
+    placement: 'top',
+    strategy: 'fixed',
+    whileElementsMounted: autoUpdate,
+    middleware: [
+      offset(8),
+      flip({ padding: 12, fallbackPlacements: ['bottom', 'top-start', 'bottom-start'] }),
+      shift({ padding: 12 }),
+    ],
+  });
+
+  const scheduleOpen = (delayMs: number) => {
+    if (!finePointer || Date.now() - lastTouchAtRef.current < 1200) return;
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    if (open) return;
+    if (openTimerRef.current !== null) window.clearTimeout(openTimerRef.current);
+    openTimerRef.current = window.setTimeout(() => {
+      openTimerRef.current = null;
+      if (Date.now() - lastTouchAtRef.current >= 1200) setOpen(true);
+    }, delayMs);
+  };
+
+  const scheduleClose = () => {
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setOpen(false);
+    }, 130);
+  };
+
+  const handleOpenSource = () => {
+    setOpen(false);
+    if (onCitationClick) {
+      onCitationClick(index, source);
+    } else {
+      window.open(source.url, '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  return (
+    <>
+      <button
+        ref={refs.setReference}
+        type="button"
+        data-testid={`citation-badge-${index}`}
+        aria-label={`View source ${index}: ${publisher} — ${titleText}`}
+        aria-expanded={open ? true : undefined}
+        onPointerEnter={(e) => {
+          if (e.pointerType === 'touch') {
+            lastTouchAtRef.current = Date.now();
+            return;
+          }
+          scheduleOpen(140);
+        }}
+        onPointerLeave={scheduleClose}
+        onFocus={(e) => {
+          if (e.currentTarget.matches?.(':focus-visible')) {
+            scheduleOpen(60);
+          }
+        }}
+        onBlur={scheduleClose}
+        onClick={handleOpenSource}
+        className="jv-press jv-focus mx-0.5 inline-flex h-[18px] min-w-[20px] -translate-y-[1px] cursor-pointer items-center justify-center rounded-md border px-1 align-middle font-mono text-[10.5px] leading-none font-semibold transition-all hover:scale-105"
+        style={{
+          backgroundColor: open ? 'var(--accent)' : 'var(--bg-active-soft)',
+          borderColor: open ? 'var(--accent)' : 'var(--border-composer)',
+          color: open ? '#FFFFFF' : 'var(--accent-strong)',
+        }}
+      >
+        {index}
+      </button>
+
+      {open && typeof document !== 'undefined' && (
+        <FloatingPortal>
+          <div
+            ref={refs.setFloating}
+            data-testid="citation-hover-popover"
+            role="tooltip"
+            style={{
+              ...floatingStyles,
+              zIndex: 999,
+              visibility: isPositioned ? 'visible' : 'hidden',
+            }}
+            onPointerEnter={() => {
+              if (closeTimerRef.current !== null) {
+                window.clearTimeout(closeTimerRef.current);
+                closeTimerRef.current = null;
+              }
+            }}
+            onPointerLeave={scheduleClose}
+            className="hidden w-[296px] max-w-[calc(100vw-24px)] sm:block"
+          >
+            <div
+              className="jv-frosted-sheet jv-citation-pop overflow-hidden rounded-2xl border p-3 text-left"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              <div className="flex items-center gap-2">
+                <span
+                  className="flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-md border"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    borderColor: 'var(--border-soft)',
+                  }}
+                >
+                  {faviconUrl && !imgFailed ? (
+                    <img
+                      src={faviconUrl}
+                      alt=""
+                      width={14}
+                      height={14}
+                      referrerPolicy="no-referrer"
+                      onError={() => setImgFailed(true)}
+                      className="h-3.5 w-3.5 object-contain"
+                    />
+                  ) : (
+                    <Globe size={11} style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
+                  )}
+                </span>
+                <span
+                  className="min-w-0 truncate text-[11.5px] font-semibold"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  {publisher}
+                </span>
+                {pubDate && (
+                  <span className="shrink-0 text-[10.5px]" style={{ color: 'var(--text-faint)' }}>
+                    · {pubDate}
+                  </span>
+                )}
+                <span
+                  className="ml-auto shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold"
+                  style={{
+                    backgroundColor: 'var(--bg-active-soft)',
+                    color: 'var(--accent-strong)',
+                  }}
+                >
+                  [{index}]
+                </span>
+              </div>
+
+              <div
+                className="mt-2 line-clamp-2 text-[12.5px] leading-[1.35] font-bold"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {titleText}
+              </div>
+
+              {source.snippet && (
+                <p
+                  className="m-0 mt-1.5 line-clamp-3 text-[11.5px] leading-[1.45]"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  {source.snippet}
+                </p>
+              )}
+
+              <div
+                className="mt-2.5 flex items-center justify-between gap-2 border-t pt-2"
+                style={{ borderColor: 'var(--border-soft)' }}
+              >
+                <span
+                  className="min-w-0 flex-1 truncate font-mono text-[10.5px]"
+                  style={{ color: 'var(--text-faint)' }}
+                >
+                  {displayUrl}
+                </span>
+                <a
+                  href={source.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setOpen(false)}
+                  className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold no-underline transition-opacity hover:opacity-80"
+                  style={{ color: 'var(--accent-strong)' }}
+                >
+                  <span>Open</span>
+                  <ExternalLink size={11} aria-hidden="true" />
+                </a>
+                <button
+                  type="button"
+                  onClick={handleOpenSource}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-full border-0 bg-transparent p-0 text-[11px] font-semibold transition-opacity hover:opacity-80"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  <span>Details</span>
+                  <ArrowUpRight size={11} aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </FloatingPortal>
+      )}
+    </>
+  );
+};
+
 function renderTextWithCitations(
   text: string,
   keyPrefix: string,
@@ -116,33 +383,13 @@ function renderTextWithCitations(
     const source = sources[seg.index - 1];
     if (!source) return <React.Fragment key={`${keyPrefix}-c-${segIdx}`}>{seg.label}</React.Fragment>;
 
-    const publisher = formatSourcePublisherName(source.url, source.domain);
-    const pubDate = formatSourceDate(source.publishedDate);
-    const titleText = source.title?.trim() || publisher;
-    const tooltip = `${publisher}${pubDate ? ` · ${pubDate}` : ''} — ${titleText}`;
-
     return (
-      <button
+      <CitationBadge
         key={`${keyPrefix}-c-${segIdx}`}
-        type="button"
-        title={tooltip}
-        aria-label={`View source ${seg.index}: ${publisher} — ${titleText}`}
-        onClick={() => {
-          if (onCitationClick) {
-            onCitationClick(seg.index, source);
-          } else {
-            window.open(source.url, '_blank', 'noopener,noreferrer');
-          }
-        }}
-        className="jv-press jv-focus mx-0.5 inline-flex h-[18px] min-w-[20px] -translate-y-[1px] items-center justify-center rounded-md border px-1 align-middle font-mono text-[10.5px] leading-none font-semibold transition-colors"
-        style={{
-          backgroundColor: 'var(--bg-active-soft)',
-          borderColor: 'var(--border-composer)',
-          color: 'var(--accent-strong)',
-        }}
-      >
-        {seg.index}
-      </button>
+        index={seg.index}
+        source={source}
+        onCitationClick={onCitationClick}
+      />
     );
   });
 }

@@ -257,6 +257,11 @@ export async function createInteractionWithFallback(params: {
       : textFallbackOrder;
 
   const hasTools = Array.isArray(params.tools) && params.tools.length > 0;
+  const hasGoogleSearchTool =
+    hasTools &&
+    params.tools!.some(
+      (t) => Boolean(t && typeof t === 'object' && (t as { type?: unknown }).type === 'google_search'),
+    );
   const now = Date.now();
   const candidates: Array<{ key: string; keyIdx: number; model: string; useTools: boolean }> = [];
 
@@ -310,7 +315,7 @@ export async function createInteractionWithFallback(params: {
   let attempts = 0;
   const isVercel = Boolean(process.env.VERCEL);
   const maxAttempts = isTts ? Math.min(candidates.length, 8) : 8;
-  const perAttemptTimeoutMs = isTts ? 18000 : isVercel ? 12000 : 14000;
+  const perAttemptTimeoutMs = isTts ? 18000 : isVercel ? 12000 : 22000;
   let skipRemainingTools = false;
   const skippedRateLimitedPairs = new Set<string>();
 
@@ -370,31 +375,35 @@ export async function createInteractionWithFallback(params: {
       const keyFp = keyFingerprint(cand.key);
       const fpKey = `${keyFp}:${cand.model}`;
       const isQuotaErr = isQuotaOrRateLimitError(err);
-      const isExpectedToolFallback = cand.useTools && isToolOrQuotaError(err);
+      const usesGoogleSearchTool = Boolean(cand.useTools && hasGoogleSearchTool);
+      const isExpectedToolFallback = usesGoogleSearchTool && isToolOrQuotaError(err);
+      const errMsg = err instanceof Error ? err.message : String(err ?? '');
+      const isPermissionOrUnsupported = /403|PERMISSION_DENIED|not supported|unknown tool|invalid tool/i.test(errMsg);
 
-      if (isQuotaErr) {
-        skippedRateLimitedPairs.add(fpKey);
-        if (cooldownMs > 0) {
+      if (usesGoogleSearchTool && isToolOrQuotaError(err)) {
+        // Google Search grounding has its own quota/availability separate from the model itself:
+        // cool down only the search tool for this key so the same healthy model can retry without it.
+        skipRemainingTools = true;
+        const disableMs = isPermissionOrUnsupported
+          ? Math.max(cooldownMs, 10 * 60 * 1000)
+          : isQuotaErr
+            ? Math.max(cooldownMs, 5 * 60 * 1000)
+            : Math.max(cooldownMs, 60_000);
+        toolsDisabledUntil.set(keyFp, Date.now() + disableMs);
+        toolsDisabledUntil.set(fpKey, Date.now() + disableMs);
+      } else {
+        if (isQuotaErr) {
+          skippedRateLimitedPairs.add(fpKey);
+          if (cooldownMs > 0) {
+            pairCooldownUntil.set(fpKey, Date.now() + cooldownMs);
+          }
+        } else if (cooldownMs > 0 && !cand.useTools) {
           pairCooldownUntil.set(fpKey, Date.now() + cooldownMs);
         }
-      }
-
-      if (cand.useTools) {
-        if (isToolOrQuotaError(err)) {
-          const msg = err instanceof Error ? err.message : String(err ?? '');
-          const isPermissionOrUnsupported = /403|PERMISSION_DENIED|not supported|unknown tool|invalid tool/i.test(msg);
-          if (isPermissionOrUnsupported) {
-            skipRemainingTools = true;
-            const disableMs = Math.max(cooldownMs, 10 * 60 * 1000);
-            toolsDisabledUntil.set(keyFp, Date.now() + disableMs);
-            toolsDisabledUntil.set(fpKey, Date.now() + disableMs);
-          } else {
-            // Transient timeout/503/429: cool down only briefly (60s) so search recovers quickly.
-            toolsDisabledUntil.set(fpKey, Date.now() + Math.max(cooldownMs, 60_000));
-          }
+        if (cand.useTools && isPermissionOrUnsupported) {
+          skipRemainingTools = true;
+          toolsDisabledUntil.set(fpKey, Date.now() + Math.max(cooldownMs, 10 * 60 * 1000));
         }
-      } else if (cooldownMs > 0) {
-        pairCooldownUntil.set(fpKey, Date.now() + cooldownMs);
       }
 
       const hasRemainingCandidate = candidates
@@ -415,7 +424,7 @@ export async function createInteractionWithFallback(params: {
         );
       } else if (hasRemainingCandidate) {
         console.info(
-          `[GeminiMultiKey] Attempt #${attempts} (key #${cand.keyIdx + 1}, model ${cand.model}${cand.useTools ? ' +tools' : ''}) failed; trying next fallback.`,
+          `[GeminiMultiKey] Attempt #${attempts} (key #${cand.keyIdx + 1}, model ${cand.model}${cand.useTools ? ' +tools' : ''}) unavailable (${extractReadableError(err)}); switching to next fallback.`,
         );
       } else {
         console.warn(
@@ -2724,6 +2733,142 @@ app.post('/api/workspace/memory-command', async (req, res) => {
     const errorText = extractReadableError(err);
     console.error('[api/workspace/memory-command] error:', err);
     res.status(502).json({ error: errorText, ops: [], reply: '' });
+  }
+});
+
+// Dynamic AI-generated living welcome greetings & concise contextual quick buttons
+app.post('/api/workspace/welcome', async (req, res) => {
+  if (getApiKeys().length === 0) {
+    res.status(503).json({ error: 'Server AI credentials are not configured yet.', greetings: [], starters: [] });
+    return;
+  }
+
+  const body = req.body ?? {};
+  const assistantId = safeAssistantId(body.assistantId);
+  const customNames = safeCustomNames(body);
+  const assistantName = resolveAssistantDisplayName(assistantId, customNames);
+  const addressMeAs = typeof body.addressMeAs === 'string' ? body.addressMeAs.trim().slice(0, 48) : '';
+  const localTime = typeof body.localTime === 'string' ? body.localTime.trim().slice(0, 80) : new Date().toISOString();
+  const season = typeof body.season === 'string' ? body.season.trim().slice(0, 24) : '';
+  const yearPhase = typeof body.yearPhase === 'string' ? body.yearPhase.trim().slice(0, 24) : 'regular';
+  const winterEnabled = Boolean(body.winterEnabled);
+  const openTasks = Array.isArray(body.openTasks)
+    ? body.openTasks.slice(0, 8).map((t: unknown) => String(t).trim().slice(0, 90)).filter(Boolean)
+    : [];
+  const completedTasksCount = Math.max(0, Math.min(999, Number(body.completedTasksCount) || 0));
+  const projects = Array.isArray(body.projects)
+    ? body.projects.slice(0, 6).map((p: unknown) => String(p).trim().slice(0, 80)).filter(Boolean)
+    : [];
+  const recentChats = Array.isArray(body.recentChats)
+    ? body.recentChats.slice(0, 8).map((c: unknown) => String(c).trim().slice(0, 70)).filter(Boolean)
+    : [];
+  const memories = Array.isArray(body.memories)
+    ? body.memories.slice(0, 10).map((m: unknown) => String(m).trim().slice(0, 90)).filter(Boolean)
+    : [];
+  const excludeHeadlines = Array.isArray(body.excludeHeadlines)
+    ? body.excludeHeadlines.slice(0, 16).map((h: unknown) => String(h).trim().slice(0, 60)).filter(Boolean)
+    : [];
+
+  const ALLOWED_ICONS = [
+    'sunrise', 'sun', 'sunset', 'moon', 'sparkles', 'calendar', 'flame',
+    'code', 'compass', 'target', 'lightbulb', 'coffee', 'snowflake',
+    'trending', 'brain', 'check-square',
+  ];
+
+  const systemInstruction = [
+    `You craft ultra-concise, living home-screen welcomes and smart quick-action cards for ${assistantName}.`,
+    'Analyze the user’s real local date/time, season/year phase, open tasks, projects, recent chats, and saved memories.',
+    'Generate:',
+    '1. "greetings": EXACTLY 6 varied, natural, warm-but-sharp greeting slides that rotate automatically.',
+    '   - "headline": 2 to 5 words MAX (under 34 chars). No exclamation spam, no cringe buzzwords. If user name is empty, NEVER say "there".',
+    '   - "subtitle": 1 crisp line (under 74 chars). Adapt across time, weekday/weekend, month, year-end/new-year, open tasks, projects, mood, and fresh ideas.',
+    '   - "contextLabel": short pill label (2 to 4 words MAX, under 26 chars, e.g. "Closing 2026", "Active Project", "Midday Focus").',
+    '   - "iconKey": one valid icon key from the schema enum.',
+    '   - NEVER repeat any headline listed in avoid_headlines.',
+    '2. "starters": EXACTLY 8 diverse, ready-to-click quick action buttons (we rotate 4 at a time cleanly).',
+    '   - "label": 2 to 3 words MAX (under 20 chars) so the card stays crisp and never overflows the UI.',
+    '   - "prompt": concrete, helpful prompt tailored to the user’s real projects, tasks, memories, chats, or timely trends (use /research for live trends/news, /plan for roadmaps, /code for coding, /brainstorm for ideas when helpful).',
+    '   - "iconKey": matching icon key from the enum.',
+    '   - "badge": optional single word (under 10 chars, e.g. "Project", "Task", "Live", "Idea", "Trend"). Leave empty string on half the cards for calm visual balance.',
+    'If projects/tasks/chats are empty, lean on timely seasonal/date goals, fresh ideas, and universal high-value trends — NEVER invent fake project or task names.',
+    'Keep everything strictly in crisp English matching the app chrome.',
+  ].join('\n');
+
+  const inputPayload = JSON.stringify({
+    localTime,
+    season,
+    yearPhase,
+    winterEnabled,
+    userName: addressMeAs || null,
+    openTasks,
+    completedTasksCount,
+    projects,
+    recentChats,
+    memories,
+    avoid_headlines: excludeHeadlines,
+  });
+
+  try {
+    const interaction: any = await createInteractionWithFallback({
+      model: 'gemini-helium',
+      input: inputPayload,
+      system_instruction: systemInstruction,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            greetings: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  headline: { type: 'string' },
+                  subtitle: { type: 'string' },
+                  contextLabel: { type: 'string' },
+                  iconKey: { type: 'string', enum: ALLOWED_ICONS },
+                },
+                required: ['headline', 'subtitle', 'contextLabel', 'iconKey'],
+              },
+            },
+            starters: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  label: { type: 'string' },
+                  prompt: { type: 'string' },
+                  iconKey: { type: 'string', enum: ALLOWED_ICONS },
+                  badge: { type: 'string' },
+                },
+                required: ['label', 'prompt', 'iconKey'],
+              },
+            },
+          },
+          required: ['greetings', 'starters'],
+        },
+      },
+      store: false,
+    });
+
+    const rawText = (interaction.output_text || '{}').trim();
+    const cleanedJson = rawText.replace(/^```(?:json)?\n?/i, '').replace(/\n?```$/i, '').trim();
+    let parsed: { greetings?: unknown[]; starters?: unknown[] } = {};
+    try {
+      parsed = JSON.parse(cleanedJson) as { greetings?: unknown[]; starters?: unknown[] };
+    } catch {
+      parsed = { greetings: [], starters: [] };
+    }
+
+    res.json({
+      greetings: Array.isArray(parsed.greetings) ? parsed.greetings.slice(0, 8) : [],
+      starters: Array.isArray(parsed.starters) ? parsed.starters.slice(0, 8) : [],
+      generatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.info('[api/workspace/welcome] fallback used:', extractReadableError(err));
+    res.status(502).json({ error: extractReadableError(err), greetings: [], starters: [] });
   }
 });
 

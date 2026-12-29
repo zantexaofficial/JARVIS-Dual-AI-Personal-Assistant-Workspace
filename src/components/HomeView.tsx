@@ -11,20 +11,25 @@ import {
   Calendar,
   Camera,
   Check,
+  CheckSquare,
   Code2,
+  Coffee,
+  Compass,
   Copy,
   Download,
   Eye,
+  Flame,
   Folder,
   Globe,
   Image as ImageIcon,
   Lightbulb,
   Link2,
-  Mail,
   Mic,
   MicOff,
+  Moon,
   PanelRightClose,
   Paperclip,
+  Pencil,
   Plus,
   RefreshCw,
   Repeat,
@@ -32,7 +37,12 @@ import {
   Snowflake,
   Sparkles,
   Square,
+  Sun,
+  Sunrise,
+  Sunset,
+  Target,
   Trash2,
+  TrendingUp,
   Video,
   Volume2,
   Wand2,
@@ -57,7 +67,6 @@ import { apiUrl } from '../utils/appRelease.ts';
 import {
   ASSISTANT_PROFILES,
   formatAssistantLabel,
-  getGreetingByHour,
   getVoiceForAssistant,
   resolveAssistantDisplayName,
 } from '../utils/assistant.ts';
@@ -99,6 +108,8 @@ import {
 import {
   AUTO_SCROLL_BOTTOM_THRESHOLD_PX,
   isWithinBottomThreshold,
+  LONG_PRESS_DURATION_MS,
+  shouldCancelLongPress,
 } from '../utils/navigation.ts';
 import {
   uploadDataUrlToCloudStorage,
@@ -123,7 +134,7 @@ import {
 import { ConfirmModal } from './ConfirmModal.tsx';
 import { FloatingMenu, type FloatingMenuItem } from './FloatingMenu.tsx';
 import { resolveEffectiveTheme } from '../utils/settings.ts';
-import { parseSlashTrigger, resolveSnowGreeting } from '../utils/winterSnow.ts';
+import { parseSlashTrigger } from '../utils/winterSnow.ts';
 import {
   dedupeSources,
   extractPlanChecklistItems,
@@ -132,6 +143,13 @@ import {
   type SkillDefinition,
   type SkillId,
 } from '../utils/skills.ts';
+import {
+  buildDynamicWelcomeState,
+  sanitizeAiWelcomePayload,
+  type DynamicGreetingSlide,
+  type DynamicStarterCard,
+  type WelcomeIconKey,
+} from '../utils/dynamicWelcome.ts';
 import type { DrawerDragTargets } from '../utils/navigation.ts';
 import { WinterSnowOverlay, type WinterSnowHandle } from './WinterSnowOverlay.tsx';
 import { HologramCanvas } from './HologramCanvas.tsx';
@@ -175,6 +193,7 @@ interface HomeViewProps {
     attachments?: ChatAttachment[],
     skillId?: string,
   ) => void;
+  onEditMessage?: (msgId: string, newText: string) => void;
   onStopGeneration: () => void;
   onRegenerateLast: () => void;
   onRetryWithFallback: (failedMsgId?: string) => void;
@@ -202,31 +221,51 @@ interface HomeViewProps {
 
 type RightTab = 'ctx' | 'tasks' | 'sources' | 'skills' | 'files' | 'memory';
 
-const PROMPT_ITEMS: Array<{
-  label: string;
-  prompt: string;
-  icon: React.FC<{ size?: number; className?: string }>;
-}> = [
-  {
-    label: 'Plan my day',
-    prompt: 'Help me plan a focused, balanced schedule for the rest of today with clear priorities.',
-    icon: Calendar,
-  },
-  {
-    label: 'Explain a topic',
-    prompt: 'Explain how WebSockets differ from standard HTTP requests in plain, practical terms.',
-    icon: BookOpen,
-  },
-  {
-    label: 'Draft a message',
-    prompt: 'Draft a crisp, professional project status update message for my client.',
-    icon: Mail,
-  },
-  {
-    label: 'Brainstorm ideas',
-    prompt: 'Brainstorm 5 practical feature ideas for a web or mobile project I want to build.',
-    icon: Lightbulb,
-  },
+function renderWelcomeIcon(key: WelcomeIconKey, size = 14) {
+  switch (key) {
+    case 'sunrise':
+      return <Sunrise size={size} aria-hidden="true" />;
+    case 'sun':
+      return <Sun size={size} aria-hidden="true" />;
+    case 'sunset':
+      return <Sunset size={size} aria-hidden="true" />;
+    case 'moon':
+      return <Moon size={size} aria-hidden="true" />;
+    case 'calendar':
+      return <Calendar size={size} aria-hidden="true" />;
+    case 'flame':
+      return <Flame size={size} aria-hidden="true" />;
+    case 'code':
+      return <Code2 size={size} aria-hidden="true" />;
+    case 'compass':
+      return <Compass size={size} aria-hidden="true" />;
+    case 'target':
+      return <Target size={size} aria-hidden="true" />;
+    case 'lightbulb':
+      return <Lightbulb size={size} aria-hidden="true" />;
+    case 'coffee':
+      return <Coffee size={size} aria-hidden="true" />;
+    case 'snowflake':
+      return <Snowflake size={size} aria-hidden="true" />;
+    case 'trending':
+      return <TrendingUp size={size} aria-hidden="true" />;
+    case 'brain':
+      return <Brain size={size} aria-hidden="true" />;
+    case 'check-square':
+      return <CheckSquare size={size} aria-hidden="true" />;
+    case 'sparkles':
+    default:
+      return <Sparkles size={size} aria-hidden="true" />;
+  }
+}
+
+type SlashCategoryFilter = 'all' | 'tool' | 'workflow' | 'seasonal';
+
+const SLASH_CATEGORY_TABS: Array<{ id: SlashCategoryFilter; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'tool', label: 'Tools' },
+  { id: 'workflow', label: 'Workflow' },
+  { id: 'seasonal', label: 'Winter' },
 ];
 
 function attachmentToPreview(att: ChatAttachment, subtitle?: string): PreviewModalTarget {
@@ -466,6 +505,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onAddMemory,
   onDeleteMemory,
   onSendMessage,
+  onEditMessage,
   onStopGeneration,
   onRegenerateLast,
   onRetryWithFallback,
@@ -515,6 +555,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
     highlightedIndex?: number | null;
   }>({ open: false, sources: [] });
   const [selectedSourcesMsgId, setSelectedSourcesMsgId] = useState<string | null>(null);
+  const [editingUserMsgId, setEditingUserMsgId] = useState<string | null>(null);
+  const [editingUserDraft, setEditingUserDraft] = useState('');
+  const [holdingUserMsgId, setHoldingUserMsgId] = useState<string | null>(null);
+  const [userActionSheet, setUserActionSheet] = useState<{
+    id: string;
+    text: string;
+  } | null>(null);
+  const userLongPressTimerRef = useRef<number | null>(null);
+  const userLongPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const photoInputId = useId();
   const cameraInputId = useId();
@@ -629,6 +679,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [inChatVisionOpen, setInChatVisionOpen] = useState(false);
   const [liveTypeOpen, setLiveTypeOpen] = useState(false);
   const [liveTypeDraft, setLiveTypeDraft] = useState('');
+  const [welcomeSlideIdx, setWelcomeSlideIdx] = useState(0);
+  const [starterPageIdx, setStarterPageIdx] = useState(0);
+  const [welcomeClockMs, setWelcomeClockMs] = useState(() => Date.now());
+  const [aiGreetings, setAiGreetings] = useState<DynamicGreetingSlide[]>([]);
+  const [aiStarters, setAiStarters] = useState<DynamicStarterCard[]>([]);
+  const [welcomeRefreshNonce, setWelcomeRefreshNonce] = useState(0);
+  const seenHeadlinesRef = useRef<string[]>([]);
+  const welcomeFetchingRef = useRef(false);
+  const lastWelcomeFetchAtRef = useRef(0);
+  const [slashCategory, setSlashCategory] = useState<SlashCategoryFilter>('all');
 
   const activeConv = activeConversationId
     ? conversations.find((c) => c.id === activeConversationId)
@@ -639,14 +699,274 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const jarvisLabel = formatAssistantLabel('jarvis', settings);
   const haniaLabel = formatAssistantLabel('hania', settings);
   const bothAccess = settings.ai.assistantAccess === 'both';
-  const greetingHint =
-    activeAssistant === 'hania'
-      ? `Speak or write freely — ${activeDisplayName} shares your full memory and context.`
-      : `Ask anything, or hand ${activeDisplayName} a task and watch it work.`;
   const hasMessages = (activeConv?.messages.length ?? 0) > 0;
   const hasDraft = draft.trim().length > 0;
   const hasReady = hasDraft || attachedImages.length > 0 || attachedFiles.length > 0;
   const inputActive = composerFocused || hasDraft || dictating || plusMenuOpen || inChatLiveOpen;
+
+  // Keep clock fresh every minute so day/time/year-end greetings stay live
+  useEffect(() => {
+    const id = window.setInterval(() => setWelcomeClockMs(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const welcomeTaskSummary = useMemo(() => {
+    const allTasks = collectTasksAcrossChats(conversations);
+    const openTexts: string[] = [];
+    let open = 0;
+    let done = 0;
+    for (const item of allTasks) {
+      if (item.task.done) done += 1;
+      else {
+        open += 1;
+        if (openTexts.length < 8 && item.task.text?.trim()) {
+          openTexts.push(item.task.text.trim());
+        }
+      }
+    }
+    return { open, done, openTexts };
+  }, [conversations]);
+
+  const recentConvTitles = useMemo(
+    () =>
+      conversations
+        .slice(0, 12)
+        .map((c) => c.title || '')
+        .filter((t) => t.trim().length > 0),
+    [conversations],
+  );
+
+  const recentProjectNames = useMemo(
+    () =>
+      projects
+        .slice(0, 6)
+        .map((p) => (p.description?.trim() ? `${p.name} — ${p.description.trim().slice(0, 48)}` : p.name))
+        .filter((t) => t.trim().length > 0),
+    [projects],
+  );
+
+  const memoryTexts = useMemo(
+    () => memories.slice(0, 20).map((m) => m.content || '').filter(Boolean),
+    [memories],
+  );
+
+  const welcomeState = useMemo(
+    () =>
+      buildDynamicWelcomeState({
+        now: new Date(welcomeClockMs),
+        addressMeAs: settings.general.addressMeAs,
+        assistantId: activeAssistant,
+        assistantName: activeDisplayName,
+        openTasksCount: welcomeTaskSummary.open,
+        completedTasksCount: welcomeTaskSummary.done,
+        recentConvTitles,
+        recentProjects: recentProjectNames,
+        memoryTexts,
+        mood: 'auto',
+        winterEnabled,
+      }),
+    [
+      welcomeClockMs,
+      settings.general.addressMeAs,
+      activeAssistant,
+      activeDisplayName,
+      welcomeTaskSummary.open,
+      welcomeTaskSummary.done,
+      recentConvTitles,
+      recentProjectNames,
+      memoryTexts,
+      winterEnabled,
+    ],
+  );
+
+  // Merge AI-generated living greetings & quick cards seamlessly with instant smart fallbacks
+  const liveGreetings = aiGreetings.length > 0 ? aiGreetings : welcomeState.greetings;
+  const safeWelcomeSlideIdx =
+    liveGreetings.length > 0 ? welcomeSlideIdx % liveGreetings.length : 0;
+  const activeGreeting = liveGreetings[safeWelcomeSlideIdx] ?? welcomeState.greetings[0];
+
+  const liveStartersPool = aiStarters.length >= 4 ? aiStarters : welcomeState.starters;
+  const starterPageCount = Math.max(1, Math.ceil(liveStartersPool.length / 4));
+  const safeStarterPage = starterPageIdx % starterPageCount;
+  const visibleStarters = liveStartersPool.slice(safeStarterPage * 4, safeStarterPage * 4 + 4);
+  const activeStarters =
+    visibleStarters.length === 4 ? visibleStarters : liveStartersPool.slice(0, 4);
+
+  const welcomeContextSignature = useMemo(
+    () =>
+      [
+        activeAssistant,
+        settings.general.addressMeAs.trim(),
+        winterEnabled ? 'w' : 'n',
+        welcomeState.timeBand,
+        welcomeState.yearPhase,
+        welcomeTaskSummary.open,
+        welcomeTaskSummary.done,
+        recentProjectNames.slice(0, 3).join('|'),
+        recentConvTitles.slice(0, 3).join('|'),
+      ].join('::'),
+    [
+      activeAssistant,
+      settings.general.addressMeAs,
+      winterEnabled,
+      welcomeState.timeBand,
+      welcomeState.yearPhase,
+      welcomeTaskSummary.open,
+      welcomeTaskSummary.done,
+      recentProjectNames,
+      recentConvTitles,
+    ],
+  );
+
+  // Automatically fetch fresh endless AI greetings & dynamic quick cards in the background
+  useEffect(() => {
+    if (hasMessages || inChatLiveOpen) return;
+    const nowMs = Date.now();
+    // Respect short cooldown on automatic re-fetches unless explicitly cycling past end of batch
+    if (
+      welcomeRefreshNonce === 0 &&
+      aiGreetings.length > 0 &&
+      nowMs - lastWelcomeFetchAtRef.current < 120_000
+    ) {
+      return;
+    }
+    if (welcomeFetchingRef.current) return;
+
+    let cancelled = false;
+    welcomeFetchingRef.current = true;
+    lastWelcomeFetchAtRef.current = nowMs;
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch(apiUrl('/api/workspace/welcome'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            assistantId: activeAssistant,
+            jarvisName: settings.ai.jarvisName,
+            haniaName: settings.ai.haniaName,
+            addressMeAs: settings.general.addressMeAs,
+            localTime: new Date().toLocaleString('en-US', {
+              weekday: 'long',
+              year: 'numeric',
+              month: 'long',
+              day: 'numeric',
+              hour: 'numeric',
+              minute: '2-digit',
+            }),
+            season: welcomeState.seasonLabel,
+            yearPhase: welcomeState.yearPhase,
+            winterEnabled,
+            openTasks: welcomeTaskSummary.openTexts,
+            completedTasksCount: welcomeTaskSummary.done,
+            projects: recentProjectNames,
+            recentChats: recentConvTitles.slice(0, 8),
+            memories: memoryTexts.slice(0, 10),
+            excludeHeadlines: seenHeadlinesRef.current.slice(-14),
+          }),
+        });
+        if (!res.ok || cancelled) return;
+        const json = (await res.json()) as unknown;
+        const sanitized = sanitizeAiWelcomePayload(json, Date.now());
+        if (!sanitized || cancelled) return;
+        if (sanitized.greetings.length > 0) {
+          seenHeadlinesRef.current = [
+            ...seenHeadlinesRef.current,
+            ...sanitized.greetings.map((g) => g.headline),
+          ].slice(-18);
+          setAiGreetings(sanitized.greetings);
+          setWelcomeSlideIdx(0);
+        }
+        if (sanitized.starters.length >= 4) {
+          setAiStarters(sanitized.starters);
+          setStarterPageIdx(0);
+        }
+      } catch {
+        // Silent fallback keeps instant local dynamic welcome smooth
+      } finally {
+        welcomeFetchingRef.current = false;
+      }
+    }, welcomeRefreshNonce === 0 ? 350 : 50);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      controller.abort();
+      welcomeFetchingRef.current = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasMessages, inChatLiveOpen, welcomeContextSignature, welcomeRefreshNonce]);
+
+  // Automatically rotate greetings smoothly (no buttons needed) and request a fresh AI batch at end
+  useEffect(() => {
+    if (
+      hasMessages ||
+      inChatLiveOpen ||
+      hasDraft ||
+      dictating ||
+      isStreaming ||
+      composerFocused ||
+      liveGreetings.length <= 1
+    ) {
+      return;
+    }
+    const reduced =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    if (reduced) return;
+    const timer = window.setInterval(() => {
+      setWelcomeSlideIdx((i) => {
+        const next = (i + 1) % liveGreetings.length;
+        if (next === 0 && aiGreetings.length > 0) {
+          setWelcomeRefreshNonce((n) => n + 1);
+        }
+        return next;
+      });
+    }, 9_500);
+    return () => window.clearInterval(timer);
+  }, [
+    hasMessages,
+    inChatLiveOpen,
+    hasDraft,
+    dictating,
+    isStreaming,
+    composerFocused,
+    liveGreetings.length,
+    aiGreetings.length,
+  ]);
+
+  // Automatically cycle the 4 quick action cards seamlessly across AI-generated batches
+  useEffect(() => {
+    if (
+      hasMessages ||
+      inChatLiveOpen ||
+      hasDraft ||
+      dictating ||
+      isStreaming ||
+      composerFocused ||
+      starterPageCount <= 1
+    ) {
+      return;
+    }
+    const reduced =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    if (reduced) return;
+    const timer = window.setInterval(() => {
+      setStarterPageIdx((p) => (p + 1) % starterPageCount);
+    }, 34_000);
+    return () => window.clearInterval(timer);
+  }, [
+    hasMessages,
+    inChatLiveOpen,
+    hasDraft,
+    dictating,
+    isStreaming,
+    composerFocused,
+    starterPageCount,
+  ]);
 
   const inChatLive = useLiveVoiceSession({
     activeAssistant,
@@ -716,16 +1036,23 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const activeSkill = getSkillDefinition(activeSkillId);
   const slashQuery = parseSlashTrigger(draft);
-  const matchedSlashSkills = useMemo(
+  const allMatchedSlashSkills = useMemo(
     () => (slashQuery !== null ? filterSkillDefinitions(slashQuery) : []),
     [slashQuery],
   );
+  const matchedSlashSkills = useMemo(() => {
+    if (slashCategory === 'all') return allMatchedSlashSkills;
+    return allMatchedSlashSkills.filter((skill) => skill.category === slashCategory);
+  }, [allMatchedSlashSkills, slashCategory]);
   const slashMenuOpen =
-    slashQuery !== null && !slashDismissed && (matchedSlashSkills.length > 0 || isNarrowSheet);
+    slashQuery !== null && !slashDismissed && (allMatchedSlashSkills.length > 0 || isNarrowSheet);
 
   useEffect(() => {
     setSlashDismissed(false);
     setSlashIndex(0);
+    if (slashQuery && slashQuery.trim().length > 0) {
+      setSlashCategory('all');
+    }
   }, [slashQuery]);
 
   const lastSlashApplyAtRef = useRef(0);
@@ -1311,6 +1638,49 @@ export const HomeView: React.FC<HomeViewProps> = ({
     }
   };
 
+  const clearUserLongPress = () => {
+    if (userLongPressTimerRef.current !== null) {
+      window.clearTimeout(userLongPressTimerRef.current);
+      userLongPressTimerRef.current = null;
+    }
+    userLongPressStartRef.current = null;
+    setHoldingUserMsgId(null);
+  };
+
+  const handleCopyRawText = async (id: string, text: string) => {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1500);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
+
+  const startEditingUserMsg = (id: string, text: string) => {
+    setUserActionSheet(null);
+    setEditingUserMsgId(id);
+    setEditingUserDraft(text);
+    window.requestAnimationFrame(() => {
+      const el = editTextareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  };
+
+  const commitEditingUserMsg = () => {
+    if (!editingUserMsgId || !onEditMessage) return;
+    const trimmed = editingUserDraft.trim();
+    if (!trimmed) return;
+    const targetId = editingUserMsgId;
+    setEditingUserMsgId(null);
+    setEditingUserDraft('');
+    onEditMessage(targetId, trimmed);
+  };
+
   const handleSpeak = async (msg: ChatMessage) => {
     if (speakingId === msg.id) {
       audioRef.current?.pause();
@@ -1686,16 +2056,58 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     </div>
                   )}
 
-                  {/* Winter Seasonal Greeting (Claude-style starburst above serif headline on mobile & desktop) */}
-                  {winterEnabled ? (
-                    <div className="flex flex-col items-center">
+                  {/* Living Dynamic AI Welcome — ultra-clean, concise, zero clutter */}
+                  <div className="flex w-full min-w-0 max-w-full flex-col items-center px-2">
+                    <div className="mb-2 flex items-center gap-2">
+                      <Tooltip content="Next live greeting" side="top">
+                        <button
+                          type="button"
+                          data-testid="welcome-context-pill"
+                          onClick={() => {
+                            const next = (safeWelcomeSlideIdx + 1) % liveGreetings.length;
+                            setWelcomeSlideIdx(next);
+                            if (next === 0) setWelcomeRefreshNonce((n) => n + 1);
+                          }}
+                          className="jv-frosted-pill jv-press jv-focus inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold tracking-wide transition-all hover:brightness-[1.04] active:scale-[0.97] cursor-pointer"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          <span style={{ color: profile.accentStrongHex }} className="inline-flex">
+                            {renderWelcomeIcon(activeGreeting.iconKey, 12.5)}
+                          </span>
+                          <span className="max-w-[220px] truncate">{activeGreeting.contextLabel}</span>
+                          {liveGreetings.length > 1 && (
+                            <span
+                              className="ml-0.5 flex items-center gap-0.5"
+                              aria-hidden="true"
+                            >
+                              {liveGreetings.slice(0, 6).map((g, gi) => (
+                                <span
+                                  key={g.id}
+                                  className="h-1 rounded-full transition-all duration-300"
+                                  style={{
+                                    width: gi === safeWelcomeSlideIdx % 6 ? '10px' : '4px',
+                                    backgroundColor:
+                                      gi === safeWelcomeSlideIdx % 6
+                                        ? profile.accentHex
+                                        : 'var(--text-faint)',
+                                    opacity: gi === safeWelcomeSlideIdx % 6 ? 1 : 0.4,
+                                  }}
+                                />
+                              ))}
+                            </span>
+                          )}
+                        </button>
+                      </Tooltip>
+                    </div>
+
+                    {winterEnabled && (
                       <svg
-                        width="30"
-                        height="30"
+                        width="28"
+                        height="28"
                         viewBox="0 0 28 28"
                         fill="none"
                         aria-hidden="true"
-                        className="mb-2 shrink-0 md:h-7 md:w-7"
+                        className="mb-1.5 shrink-0 md:h-7 md:w-7"
                       >
                         {Array.from({ length: 12 }).map((_, rayIdx) => (
                           <rect
@@ -1710,53 +2122,68 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           />
                         ))}
                       </svg>
+                    )}
+
+                    <div
+                      key={activeGreeting.id}
+                      className="jv-welcome-swap flex flex-col items-center"
+                    >
                       <h1
-                        data-testid="desktop-winter-greeting"
-                        className="font-serif-display text-center text-[28px] leading-[1.14] font-medium tracking-[-0.02em] sm:text-[32px] lg:text-[38px]"
+                        data-testid={winterEnabled ? 'desktop-winter-greeting' : 'dynamic-welcome-headline'}
+                        className="font-serif-display jv-welcome-title text-center text-[27px] leading-[1.14] font-medium tracking-[-0.02em] sm:text-[32px] lg:text-[38px]"
                       >
-                        {resolveSnowGreeting(settings.general.addressMeAs)}
+                        {activeGreeting.headline}
                       </h1>
+                      <p
+                        className="mt-1.5 max-w-[460px] text-center text-[13px] leading-relaxed font-normal sm:text-[14px]"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        {activeGreeting.subtitle}
+                      </p>
                     </div>
-                  ) : (
-                    <h1 className="font-serif-display jv-welcome-title text-center text-[29px] leading-[1.14] font-medium tracking-[-0.02em] sm:text-[36px]">
-                      {getGreetingByHour(new Date().getHours(), settings.general.addressMeAs)}
-                    </h1>
-                  )}
+                  </div>
 
-                  <p
-                    className="mt-1 max-w-[440px] text-center text-[13px] leading-relaxed font-normal sm:mt-1.5 sm:text-[14px]"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    {greetingHint}
-                  </p>
-
-                  {/* Mobile quick starter cards stay cleanly above composer */}
-                  <div className="mt-3.5 grid w-full max-w-[640px] grid-cols-2 gap-2 md:hidden">
-                    {PROMPT_ITEMS.map(({ label, prompt, icon: Icon }, idx) => (
+                  {/* Mobile AI-generated dynamic quick action cards (concise, auto-rotating) */}
+                  <div className="mt-4 grid w-full max-w-[640px] grid-cols-2 gap-2 md:hidden">
+                    {activeStarters.map((item, idx) => (
                       <button
-                        key={label}
+                        key={`${item.id}-${safeStarterPage}`}
                         type="button"
-                        onClick={() => handleSubmit(prompt)}
-                        className="jv-card-lift fade-up jv-focus flex flex-col items-start gap-2.5 rounded-[18px] border px-3.5 py-3 text-left"
+                        data-testid="welcome-starter-card"
+                        onClick={() => handleSubmit(item.prompt)}
+                        className="jv-card-lift jv-welcome-swap jv-focus flex flex-col items-start gap-2 rounded-[18px] border px-3.5 py-2.5 text-left"
                         style={{
-                          animationDelay: `${idx * 55}ms`,
+                          animationDelay: `${idx * 45}ms`,
                           backgroundColor: 'var(--bg-card)',
                           borderColor: 'var(--border-card)',
                           color: 'var(--text-secondary)',
                         }}
                       >
-                        <span
-                          className="flex h-7.5 w-7.5 items-center justify-center rounded-xl border"
-                          style={{
-                            background: 'linear-gradient(135deg, var(--bg-active-soft), var(--bg-subtle))',
-                            borderColor: 'var(--border-soft)',
-                            color: profile.accentStrongHex,
-                          }}
-                        >
-                          <Icon size={14} />
-                        </span>
-                        <span className="text-[12.5px] leading-snug font-semibold">
-                          {label}
+                        <div className="flex w-full items-center justify-between gap-2">
+                          <span
+                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border"
+                            style={{
+                              background: 'linear-gradient(135deg, var(--bg-active-soft), var(--bg-subtle))',
+                              borderColor: 'var(--border-soft)',
+                              color: profile.accentStrongHex,
+                            }}
+                          >
+                            {renderWelcomeIcon(item.iconKey, 13.5)}
+                          </span>
+                          {item.badge && (
+                            <span
+                              className="shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold"
+                              style={{
+                                backgroundColor: 'var(--bg-active-soft)',
+                                color: profile.accentStrongHex,
+                              }}
+                            >
+                              {item.badge}
+                            </span>
+                          )}
+                        </div>
+                        <span className="w-full truncate text-[12.5px] leading-snug font-semibold">
+                          {item.label}
                         </span>
                       </button>
                     ))}
@@ -1839,22 +2266,153 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           </div>
                         )}
 
-                        {/* User prompt text sits in its own clean bubble */}
-                        {displayText && (
-                          <div
-                            className="max-w-[84%] rounded-[20px] rounded-br-md border px-4 py-2.5 sm:max-w-[74%]"
-                            style={{
-                              backgroundColor: 'var(--bg-active)',
-                              borderColor: 'var(--border-card)',
-                              color: 'var(--text-primary)',
-                              boxShadow: 'var(--shadow-bubble)',
-                            }}
-                          >
-                            <p className="m-0 whitespace-pre-wrap text-[15px] leading-[1.58] font-normal">
-                              {displayText}
-                            </p>
-                          </div>
-                        )}
+                        {/* User prompt text sits in its own clean bubble with desktop hover + mobile hold Copy/Edit */}
+                        {displayText &&
+                          (editingUserMsgId === msg.id ? (
+                            <div
+                              data-testid="user-message-editor"
+                              className="jv-frosted-card-active w-full max-w-[92%] rounded-[22px] border p-3 sm:max-w-[78%]"
+                            >
+                              <textarea
+                                ref={editTextareaRef}
+                                value={editingUserDraft}
+                                onChange={(e) => setEditingUserDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    setEditingUserMsgId(null);
+                                    setEditingUserDraft('');
+                                  } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                                    e.preventDefault();
+                                    commitEditingUserMsg();
+                                  }
+                                }}
+                                rows={Math.min(6, Math.max(2, editingUserDraft.split('\n').length))}
+                                aria-label="Edit message"
+                                className="w-full resize-none border-0 bg-transparent text-[14.5px] leading-[1.55] outline-none"
+                                style={{ color: 'var(--text-primary)' }}
+                              />
+                              <div className="mt-2 flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingUserMsgId(null);
+                                    setEditingUserDraft('');
+                                  }}
+                                  className="jv-frosted-pill jv-press min-h-[34px] rounded-full border px-3.5 text-[12px] font-semibold"
+                                  style={{ color: 'var(--text-secondary)' }}
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={commitEditingUserMsg}
+                                  disabled={!editingUserDraft.trim() || isStreaming}
+                                  data-testid="user-message-edit-save"
+                                  className="jv-press min-h-[34px] rounded-full border-0 px-4 text-[12px] font-semibold text-white transition-opacity disabled:opacity-45"
+                                  style={{ backgroundColor: profile.accentHex }}
+                                >
+                                  Save &amp; resend
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div
+                              data-testid="user-message-row"
+                              className="group/user flex w-full items-end justify-end gap-2"
+                            >
+                              {/* Desktop hover / focus-within Copy & Edit buttons */}
+                              <div
+                                data-testid="user-message-desktop-actions"
+                                className="hidden shrink-0 items-center gap-1.5 opacity-0 transition-all duration-150 pointer-events-none md:flex group-hover/user:opacity-100 group-hover/user:pointer-events-auto group-focus-within/user:opacity-100 group-focus-within/user:pointer-events-auto"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyRawText(msg.id, displayText)}
+                                  aria-label={copiedId === msg.id ? 'Copied message' : 'Copy message'}
+                                  title={copiedId === msg.id ? 'Copied' : 'Copy'}
+                                  data-testid="user-msg-copy-btn"
+                                  className="jv-frosted-pill jv-press jv-focus flex h-8 w-8 items-center justify-center rounded-full border transition-transform hover:scale-105"
+                                  style={{
+                                    color:
+                                      copiedId === msg.id
+                                        ? 'var(--status-ok-text, #2f9e6b)'
+                                        : 'var(--text-secondary)',
+                                  }}
+                                >
+                                  {copiedId === msg.id ? <Check size={13.5} /> : <Copy size={13.5} />}
+                                </button>
+                                {onEditMessage && !isStreaming && (
+                                  <button
+                                    type="button"
+                                    onClick={() => startEditingUserMsg(msg.id, displayText)}
+                                    aria-label="Edit message"
+                                    title="Edit"
+                                    data-testid="user-msg-edit-btn"
+                                    className="jv-frosted-pill jv-press jv-focus flex h-8 w-8 items-center justify-center rounded-full border transition-transform hover:scale-105"
+                                    style={{ color: 'var(--text-secondary)' }}
+                                  >
+                                    <Pencil size={13} />
+                                  </button>
+                                )}
+                              </div>
+
+                              {/* User prompt bubble — supports mobile long-press (hold) for frosted Copy/Edit sheet */}
+                              <div
+                                data-testid="user-message-bubble"
+                                onTouchStart={(e) => {
+                                  const t = e.touches[0];
+                                  if (!t) return;
+                                  clearUserLongPress();
+                                  userLongPressStartRef.current = { x: t.clientX, y: t.clientY };
+                                  setHoldingUserMsgId(msg.id);
+                                  userLongPressTimerRef.current = window.setTimeout(() => {
+                                    userLongPressTimerRef.current = null;
+                                    userLongPressStartRef.current = null;
+                                    setHoldingUserMsgId(null);
+                                    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+                                      try {
+                                        navigator.vibrate(14);
+                                      } catch {
+                                        // Ignore unsupported haptics
+                                      }
+                                    }
+                                    setUserActionSheet({ id: msg.id, text: displayText });
+                                  }, LONG_PRESS_DURATION_MS);
+                                }}
+                                onTouchMove={(e) => {
+                                  const start = userLongPressStartRef.current;
+                                  const t = e.touches[0];
+                                  if (!start || !t) return;
+                                  if (shouldCancelLongPress(start, { x: t.clientX, y: t.clientY })) {
+                                    clearUserLongPress();
+                                  }
+                                }}
+                                onTouchEnd={clearUserLongPress}
+                                onTouchCancel={clearUserLongPress}
+                                onContextMenu={(e) => {
+                                  if (isMobileTouch || isNarrowSheet) {
+                                    e.preventDefault();
+                                    clearUserLongPress();
+                                    setUserActionSheet({ id: msg.id, text: displayText });
+                                  }
+                                }}
+                                className={`jv-user-bubble-touch max-w-[84%] rounded-[20px] rounded-br-md border px-4 py-2.5 transition-transform duration-150 sm:max-w-[74%] ${
+                                  holdingUserMsgId === msg.id ? 'scale-[0.97]' : ''
+                                }`}
+                                style={{
+                                  backgroundColor: 'var(--bg-active)',
+                                  borderColor: 'var(--border-card)',
+                                  color: 'var(--text-primary)',
+                                  boxShadow: 'var(--shadow-bubble)',
+                                }}
+                              >
+                                <p className="m-0 whitespace-pre-wrap text-[15px] leading-[1.58] font-normal">
+                                  {displayText}
+                                </p>
+                              </div>
+                            </div>
+                          ))}
                       </div>
                     );
                   }
@@ -2843,7 +3401,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </div>
               )}
 
-              {/* Reusable @floating-ui/react "/" Slash Skills Menu (bottom sheet <640px) */}
+              {/* Reusable @floating-ui/react "/" Frosted Skills & Actions Menu (bottom sheet <640px) */}
               <FloatingMenu
                 menuId="composer-slash-menu"
                 open={slashMenuOpen}
@@ -2851,72 +3409,154 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 anchorEl={composerEl}
                 returnFocusEl={textareaEl}
                 placement={hasMessages ? 'top-start' : 'bottom-start'}
-                width={360}
-                maxHeight={340}
-                ariaLabel="Slash skills"
+                width={396}
+                maxHeight={455}
+                frosted
+                ariaLabel="Skills & Actions"
                 sheetTitle="Skills & Actions"
                 sheetSubtitle={
-                  slashQuery ? `Filtering by "/${slashQuery}"` : 'Select a skill to attach to your prompt'
+                  slashQuery
+                    ? `Matching "/${slashQuery}" · ${matchedSlashSkills.length} found`
+                    : `${matchedSlashSkills.length} commands ready to launch`
                 }
                 sheetHeaderExtra={
-                  <div
-                    className="flex items-center gap-2 rounded-xl border px-3 py-2"
-                    style={{
-                      backgroundColor: 'var(--bg-input)',
-                      borderColor: 'var(--border-input)',
-                      color: 'var(--text-primary)',
-                    }}
-                  >
-                    <Search size={15} className="shrink-0 opacity-60" />
-                    <input
-                      type="text"
-                      inputMode="search"
-                      enterKeyHint="search"
-                      aria-label="Filter slash skills"
-                      placeholder="Filter skills (e.g. research, code, plan)…"
-                      value={slashQuery ?? ''}
-                      onChange={(e) => {
-                        const next = e.target.value.replace(/^\/+/, '');
-                        setSlashDismissed(false);
-                        setSlashIndex(0);
-                        setDraft(`/${next}`);
-                      }}
-                      className="w-full min-w-0 border-0 bg-transparent text-[14px] outline-none placeholder:opacity-55"
-                      style={{ color: 'var(--text-primary)' }}
-                    />
-                    {slashQuery && (
-                      <button
-                        type="button"
-                        onClick={() => {
+                  <div className="space-y-2">
+                    <div className="jv-frosted-input flex items-center gap-2 rounded-full border px-3 py-2">
+                      <Search size={15} className="shrink-0 opacity-60" />
+                      <input
+                        type="text"
+                        inputMode="search"
+                        enterKeyHint="search"
+                        aria-label="Filter slash skills"
+                        placeholder="Search commands (e.g. research, code, plan)…"
+                        value={slashQuery ?? ''}
+                        onChange={(e) => {
+                          const next = e.target.value.replace(/^\/+/, '');
+                          setSlashDismissed(false);
                           setSlashIndex(0);
-                          setDraft('/');
+                          setDraft(`/${next}`);
                         }}
-                        aria-label="Clear skill filter"
-                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-0"
-                        style={{
-                          backgroundColor: 'var(--bg-subtle)',
-                          color: 'var(--text-muted)',
-                        }}
-                      >
-                        <X size={12} />
-                      </button>
-                    )}
+                        className="w-full min-w-0 border-0 bg-transparent text-[14px] outline-none placeholder:opacity-55"
+                        style={{ color: 'var(--text-primary)' }}
+                      />
+                      {slashQuery && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSlashIndex(0);
+                            setDraft('/');
+                          }}
+                          aria-label="Clear skill filter"
+                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-0"
+                          style={{
+                            backgroundColor: 'var(--bg-subtle)',
+                            color: 'var(--text-muted)',
+                          }}
+                        >
+                          <X size={12} />
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+                      {SLASH_CATEGORY_TABS.map((tab) => {
+                        const active = slashCategory === tab.id;
+                        const count =
+                          tab.id === 'all'
+                            ? allMatchedSlashSkills.length
+                            : allMatchedSlashSkills.filter((s) => s.category === tab.id).length;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => {
+                              setSlashCategory(tab.id);
+                              setSlashIndex(0);
+                            }}
+                            className="jv-press shrink-0 rounded-full border px-3 py-1 text-[11.5px] font-semibold transition-all active:scale-[0.96]"
+                            style={{
+                              backgroundColor: active ? profile.accentHex : 'var(--bg-subtle)',
+                              borderColor: active ? profile.accentHex : 'var(--border-soft)',
+                              color: active ? '#FFFFFF' : 'var(--text-secondary)',
+                            }}
+                          >
+                            {tab.label} · {count}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 }
                 emptyMessage={
-                  slashQuery ? `No skills match "/${slashQuery}"` : 'No skills available'
+                  slashQuery
+                    ? `No commands match "/${slashQuery}"`
+                    : `No ${slashCategory} commands available`
                 }
                 testId="slash-skills-menu"
                 preserveExternalFocus
                 activeIndex={slashIndex}
                 onActiveIndexChange={setSlashIndex}
                 header={
+                  <div className="hidden border-b px-2 pt-1 pb-2 sm:block" style={{ borderColor: 'var(--border-soft)' }}>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="flex h-6 w-6 items-center justify-center rounded-lg border"
+                          style={{
+                            backgroundColor: 'var(--bg-active-soft)',
+                            borderColor: 'var(--border-composer)',
+                            color: profile.accentStrongHex,
+                          }}
+                          aria-hidden="true"
+                        >
+                          <Sparkles size={12.5} />
+                        </span>
+                        <span className="text-[12.5px] font-bold" style={{ color: 'var(--text-primary)' }}>
+                          Skills &amp; Actions
+                        </span>
+                      </div>
+                      <span
+                        className="rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold"
+                        style={{
+                          backgroundColor: 'var(--bg-subtle)',
+                          color: 'var(--text-muted)',
+                        }}
+                      >
+                        {matchedSlashSkills.length} ready
+                      </span>
+                    </div>
+                    <div className="mt-2 flex items-center gap-1">
+                      {SLASH_CATEGORY_TABS.map((tab) => {
+                        const active = slashCategory === tab.id;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              setSlashCategory(tab.id);
+                              setSlashIndex(0);
+                            }}
+                            className="jv-press cursor-pointer rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold transition-all"
+                            style={{
+                              backgroundColor: active ? profile.accentHex : 'transparent',
+                              borderColor: active ? profile.accentHex : 'var(--border-soft)',
+                              color: active ? '#FFFFFF' : 'var(--text-secondary)',
+                            }}
+                          >
+                            {tab.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                }
+                sheetFooter={
                   <div
-                    className="hidden items-center justify-between px-2.5 py-1 text-[11px] font-semibold tracking-wide uppercase sm:flex"
-                    style={{ color: 'var(--text-faint)' }}
+                    className="hidden items-center justify-between border-t px-2 pt-1.5 pb-0.5 text-[10.5px] font-medium sm:flex"
+                    style={{ borderColor: 'var(--border-soft)', color: 'var(--text-faint)' }}
                   >
-                    <span>Skills &amp; Actions</span>
-                    <span>Arrow keys · Enter</span>
+                    <span>↑↓ Navigate · ↵ Apply · Esc Close</span>
+                    <span className="font-mono">/{slashQuery || ''}</span>
                   </div>
                 }
                 items={matchedSlashSkills.map((skill, idx) => {
@@ -2934,11 +3574,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
                               : skill.command === 'blizzard'
                                 ? Wind
                                 : Snowflake;
+                  const modeHint = skill.mode === 'instant' ? 'Instant' : '↵';
                   return {
                     id: skill.id,
                     label: `/${skill.command} — ${skill.label}`,
                     description: skill.description,
-                    badge: skill.comingSoon ? 'Coming soon' : skill.badge,
+                    badge: skill.comingSoon ? 'Soon' : skill.badge,
+                    shortcut: modeHint,
                     icon: <SkillIcon size={15} />,
                     role: 'option',
                     disabled: Boolean(skill.comingSoon),
@@ -3003,12 +3645,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     if (slashMenuOpen) {
                       if (e.key === 'ArrowDown') {
                         e.preventDefault();
-                        setSlashIndex((i) => (i + 1) % matchedSlashSkills.length);
+                        if (matchedSlashSkills.length > 0) {
+                          setSlashIndex((i) => (i + 1) % matchedSlashSkills.length);
+                        }
                         return;
                       }
                       if (e.key === 'ArrowUp') {
                         e.preventDefault();
-                        setSlashIndex((i) => (i - 1 + matchedSlashSkills.length) % matchedSlashSkills.length);
+                        if (matchedSlashSkills.length > 0) {
+                          setSlashIndex((i) => (i - 1 + matchedSlashSkills.length) % matchedSlashSkills.length);
+                        }
                         return;
                       }
                       if (e.key === 'Enter' || e.key === 'Tab') {
@@ -3192,18 +3838,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
           )}
         </div>
 
-        {/* Desktop New-Chat Quick Starter Prompts & Vertical Centering Spacer */}
+        {/* Desktop New-Chat AI-Generated Dynamic Quick Action Cards */}
         {!hasMessages && !inChatLiveOpen && (
-          <div className="jv-welcome-cards-wrap relative z-[12] hidden w-full max-w-[720px] shrink-0 flex-col items-center px-6 md:mb-auto md:flex">
+          <div className="jv-welcome-cards-wrap relative z-[12] hidden w-full max-w-[740px] shrink-0 flex-col items-center px-6 md:mb-auto md:flex">
             <div className="grid w-full grid-cols-2 gap-2.5 sm:grid-cols-4">
-              {PROMPT_ITEMS.map(({ label, prompt, icon: Icon }, idx) => (
+              {activeStarters.map((item, idx) => (
                 <button
-                  key={label}
+                  key={`${item.id}-${safeStarterPage}`}
                   type="button"
-                  onClick={() => handleSubmit(prompt)}
-                  className="jv-card-lift jv-welcome-card fade-up jv-focus flex rounded-[18px] border text-left"
+                  data-testid="welcome-starter-card"
+                  onClick={() => handleSubmit(item.prompt)}
+                  className="jv-card-lift jv-welcome-card jv-welcome-swap jv-focus flex rounded-[18px] border text-left"
                   style={{
-                    animationDelay: `${idx * 55}ms`,
+                    animationDelay: `${idx * 45}ms`,
                     backgroundColor: 'var(--bg-card)',
                     borderColor: 'var(--border-card)',
                     color: 'var(--text-secondary)',
@@ -3217,10 +3864,23 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       color: profile.accentStrongHex,
                     }}
                   >
-                    <Icon size={14} />
+                    {renderWelcomeIcon(item.iconKey, 14)}
                   </span>
-                  <span className="min-w-0 text-[12.5px] leading-snug font-semibold">
-                    {label}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[12.5px] leading-snug font-semibold">
+                      {item.label}
+                    </span>
+                    {item.badge && (
+                      <span
+                        className="mt-0.5 inline-block rounded-full px-1.5 py-[1px] text-[9.5px] font-semibold"
+                        style={{
+                          backgroundColor: 'var(--bg-active-soft)',
+                          color: profile.accentStrongHex,
+                        }}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
                   </span>
                 </button>
               ))}
@@ -4633,6 +5293,80 @@ export const HomeView: React.FC<HomeViewProps> = ({
         loading={isStreaming && mobileSourcesSheet.sources.length === 0}
         highlightedIndex={mobileSourcesSheet.highlightedIndex}
       />
+
+      {/* Mobile Hold Frosted Glass Action Sheet for User Messages (Copy / Edit) */}
+      {userActionSheet &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Message options"
+            data-testid="user-message-action-sheet"
+            className="fixed inset-0 z-[150] flex items-end justify-center bg-black/38 px-3 pt-10 pb-[calc(14px+env(safe-area-inset-bottom))] backdrop-blur-[6px] jv-backdrop-fade-in"
+            onClick={() => setUserActionSheet(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="jv-frosted-sheet jv-action-sheet-up w-full max-w-[420px] overflow-hidden rounded-[26px] border p-3.5"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              <div
+                className="mb-3 rounded-2xl border px-3.5 py-2.5 text-[13px] leading-snug line-clamp-3"
+                style={{
+                  borderColor: 'var(--border-soft)',
+                  backgroundColor: 'rgba(255,255,255,0.08)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                {userActionSheet.text}
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <button
+                  type="button"
+                  data-testid="user-sheet-copy-btn"
+                  onClick={async () => {
+                    await handleCopyRawText(userActionSheet.id, userActionSheet.text);
+                    window.setTimeout(() => setUserActionSheet(null), 260);
+                  }}
+                  className="jv-frosted-card jv-press flex min-h-[48px] w-full items-center justify-between rounded-2xl border px-4 text-[14.5px] font-semibold transition-transform active:scale-[0.98]"
+                  style={{
+                    color:
+                      copiedId === userActionSheet.id
+                        ? 'var(--status-ok-text, #2f9e6b)'
+                        : 'var(--text-primary)',
+                  }}
+                >
+                  <span>{copiedId === userActionSheet.id ? 'Copied!' : 'Copy message'}</span>
+                  {copiedId === userActionSheet.id ? <Check size={17} /> : <Copy size={17} />}
+                </button>
+
+                {onEditMessage && !isStreaming && (
+                  <button
+                    type="button"
+                    data-testid="user-sheet-edit-btn"
+                    onClick={() => startEditingUserMsg(userActionSheet.id, userActionSheet.text)}
+                    className="jv-frosted-card jv-press flex min-h-[48px] w-full items-center justify-between rounded-2xl border px-4 text-[14.5px] font-semibold transition-transform active:scale-[0.98]"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    <span>Edit &amp; resend</span>
+                    <Pencil size={16} />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setUserActionSheet(null)}
+                  className="jv-press mt-1 min-h-[44px] w-full rounded-2xl border-0 bg-transparent text-[13.5px] font-semibold transition-colors"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 };
