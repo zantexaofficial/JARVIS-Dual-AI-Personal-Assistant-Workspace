@@ -52,6 +52,48 @@ export const JarvisLogoMark: React.FC<JarvisLogoMarkProps> = ({
   );
 };
 
+export type ChatOrbMode = 'breathe' | 'orbit' | 'pulse' | 'static';
+
+interface ChatOrbAvatarProps {
+  assistant?: AssistantId;
+  mode?: ChatOrbMode;
+  size?: number;
+  className?: string;
+}
+
+/**
+ * Animated transparent frosted-glass dual-orb avatar for chat messages.
+ * Both orbs stay visible (left amber = Jarvis, right rose = Hania) with the
+ * speaking assistant brought subtly forward.
+ */
+export const ChatOrbAvatar: React.FC<ChatOrbAvatarProps> = ({
+  assistant = 'jarvis',
+  mode = 'breathe',
+  size = 28,
+  className = '',
+}) => {
+  const isHania = assistant === 'hania';
+  const height = Math.round(size * 0.66);
+  const label = isHania
+    ? 'Hania (rose orb) · Jarvis (amber orb)'
+    : 'Jarvis (amber orb) · Hania (rose orb)';
+
+  return (
+    <span
+      className={`jv-chat-orb jv-chat-orb--${isHania ? 'hania' : 'jarvis'} ${
+        mode !== 'static' ? `jv-chat-orb--${mode}` : ''
+      } ${className}`}
+      style={{ width: size, height }}
+      title={label}
+      aria-hidden="true"
+    >
+      <span className="jv-chat-orb-circle jv-chat-orb-jarvis" />
+      <span className="jv-chat-orb-circle jv-chat-orb-hania" />
+      <span className="jv-chat-orb-sync" />
+    </span>
+  );
+};
+
 export const MiniOrbDot: React.FC<{ assistant?: AssistantId; size?: number }> = ({
   assistant = 'jarvis',
   size = 24,

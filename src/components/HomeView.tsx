@@ -51,6 +51,7 @@ import {
   X,
 } from 'lucide-react';
 import { ActivityTimeline } from './ActivityTimeline.tsx';
+import { ChatOrbAvatar } from './JarvisLogo.tsx';
 import type {
   AppSettings,
   AssistantId,
@@ -2579,16 +2580,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   return (
                     <article key={msg.id} className="jv-msg-enter-assistant group flex flex-col">
                       <div className="mb-1.5 flex items-center gap-2">
-                        <span
-                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white"
-                          style={{
-                            background: `linear-gradient(135deg, ${msgProfile.accentHex}, ${msgProfile.accentStrongHex})`,
-                            boxShadow: '0 2px 8px rgba(120,50,20,0.22)',
-                          }}
-                          aria-hidden="true"
-                        >
-                          {msgDisplayName.charAt(0)}
-                        </span>
+                        <ChatOrbAvatar
+                          assistant={msgAssistantId}
+                          mode={
+                            msg.status === 'streaming'
+                              ? msg.via === 'voice'
+                                ? 'pulse'
+                                : 'orbit'
+                              : isLastAssistant
+                                ? 'breathe'
+                                : 'static'
+                          }
+                          size={28}
+                        />
                         <span
                           className="text-[13px] font-bold"
                           style={{ color: 'var(--text-primary)' }}
@@ -2605,7 +2609,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         )}
                       </div>
 
-                      <div className="min-w-0 pl-8" style={{ color: 'var(--text-primary)' }}>
+                      <div className="min-w-0 pl-9" style={{ color: 'var(--text-primary)' }}>
                         {(msg.activityEvents && msg.activityEvents.length > 0) ||
                         (msg.status === 'streaming' && !msg.content) ? (
                           <ActivityTimeline
