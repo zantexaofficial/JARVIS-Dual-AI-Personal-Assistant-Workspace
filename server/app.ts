@@ -1338,7 +1338,9 @@ app.post('/api/chat', async (req, res) => {
     }
 
     if (name === 'list_memories') {
-      const r = await listMemoriesRest(verifiedUser.idToken, verifiedUser.uid);
+      const r = await listMemoriesRest(verifiedUser.idToken, verifiedUser.uid, {
+        emailVerified: verifiedUser.emailVerified,
+      });
       const endedAt = new Date().toISOString();
       console.info(`[AI-TIMELINE] list_memories HTTP ${r.status} | ok=${r.ok} | count=${r.memories.length}`);
       if (!r.ok) {
@@ -1384,7 +1386,9 @@ app.post('/api/chat', async (req, res) => {
 
     if (name === 'read_memory') {
       const query = typeof args.topic === 'string' ? args.topic : '';
-      const r = await readMemoryRest(verifiedUser.idToken, verifiedUser.uid, query);
+      const r = await readMemoryRest(verifiedUser.idToken, verifiedUser.uid, query, {
+        emailVerified: verifiedUser.emailVerified,
+      });
       const endedAt = new Date().toISOString();
       console.info(`[AI-TIMELINE] read_memory("${query}") HTTP ${r.status} | ok=${r.ok} | found=${Boolean(r.memory)}`);
       if (!r.ok) {
@@ -1453,12 +1457,17 @@ app.post('/api/chat', async (req, res) => {
         args.category === 'fact'
           ? args.category
           : 'fact';
-      const r = await saveMemoryRest(verifiedUser.idToken, verifiedUser.uid, {
-        topic,
-        content,
-        category,
-        assistantId,
-      });
+      const r = await saveMemoryRest(
+        verifiedUser.idToken,
+        verifiedUser.uid,
+        {
+          topic,
+          content,
+          category,
+          assistantId,
+        },
+        { emailVerified: verifiedUser.emailVerified },
+      );
       const endedAt = new Date().toISOString();
       console.info(
         `[AI-TIMELINE] save_memory("${topic}") HTTP ${r.status} | ok=${r.ok} | action=${r.action} | id=${r.memory?.id || 'none'}`,
@@ -1502,7 +1511,10 @@ app.post('/api/chat', async (req, res) => {
 
     if (name === 'delete_memory') {
       const topic = typeof args.topic === 'string' ? args.topic : '';
-      const r = await deleteMemoryRest(verifiedUser.idToken, verifiedUser.uid, topic);
+      const r = await deleteMemoryRest(verifiedUser.idToken, verifiedUser.uid, topic, {
+        emailVerified: verifiedUser.emailVerified,
+        fallbackMemories: memories,
+      });
       const endedAt = new Date().toISOString();
       console.info(
         `[AI-TIMELINE] delete_memory("${topic}") HTTP ${r.status} | ok=${r.ok} | deletedId=${r.deletedId || 'none'}`,

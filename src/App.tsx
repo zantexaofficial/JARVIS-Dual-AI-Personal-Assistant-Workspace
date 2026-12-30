@@ -1886,6 +1886,8 @@ export default function App() {
             text?: string;
             error?: string;
             active?: boolean;
+            action?: string;
+            id?: string;
             html?: string;
             event?: AiActivityEvent;
             sources?: Array<{
@@ -1944,7 +1946,15 @@ export default function App() {
               ),
             }));
           } else if (payload.type === 'memory_sync') {
-            // Firestore real-time listener auto-updates memories saved/deleted by server tool loop
+            if (payload.action === 'deleted' && typeof payload.id === 'string' && payload.id) {
+              const deletedId = payload.id;
+              remoteMemoryIdsRef.current.delete(deletedId);
+              lastSyncedMemSigRef.current.delete(deletedId);
+              setStore((prev) => ({
+                ...prev,
+                memories: prev.memories.filter((m) => m.id !== deletedId),
+              }));
+            }
           } else if (payload.type === 'search_status') {
             const isActive = payload.active === true;
             const searchNotice = !isActive && payload.error ? payload.error : undefined;

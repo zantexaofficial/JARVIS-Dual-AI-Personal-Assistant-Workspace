@@ -82,10 +82,17 @@ export async function verifyFirebaseIdToken(
   }
 }
 
-function getMemoriesBaseUrl(uid: string): string | null {
+const VALID_DOC_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+function getUserDocUrl(uid: string): string | null {
   const cfg = loadFirebaseConfig();
   if (!cfg) return null;
-  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(cfg.firestoreDatabaseId)}/documents/users/${encodeURIComponent(uid)}/memories`;
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(cfg.firestoreDatabaseId)}/documents/users/${encodeURIComponent(uid)}`;
+}
+
+function getMemoriesBaseUrl(uid: string): string | null {
+  const userUrl = getUserDocUrl(uid);
+  return userUrl ? `${userUrl}/memories` : null;
 }
 
 interface FirestoreRestValue {
@@ -101,6 +108,17 @@ interface FirestoreRestDoc {
   fields?: Record<string, FirestoreRestValue>;
   createTime?: string;
   updateTime?: string;
+}
+
+interface FirestoreRunQueryRow {
+  document?: FirestoreRestDoc;
+  readTime?: string;
+}
+
+export interface MemoryRestOptions {
+  emailVerified?: boolean;
+  fetchImpl?: typeof fetch;
+  fallbackMemories?: MemoryItem[];
 }
 
 function readStr(fields: Record<string, FirestoreRestValue> | undefined, key: string): string {
@@ -152,6 +170,73 @@ function fromRestDoc(doc: FirestoreRestDoc): MemoryItem | null {
   };
 }
 
+export function buildOwnerMemoriesRunQuery(uid: string, limit = 100) {
+  return {
+    structuredQuery: {
+      from: [{ collectionId: 'memories' }],
+      where: {
+        fieldFilter: {
+          field: { fieldPath: 'ownerId' },
+          op: 'EQUAL',
+          value: { stringValue: uid },
+        },
+      },
+      limit,
+    },
+  };
+}
+
+export function parseMemoryQueryRows(raw: unknown): MemoryItem[] {
+  const docs: FirestoreRestDoc[] = Array.isArray(raw)
+    ? (raw as FirestoreRunQueryRow[])
+        .map((row) => row?.document)
+        .filter((d): d is FirestoreRestDoc => Boolean(d))
+    : ((raw as { documents?: FirestoreRestDoc[] } | null)?.documents ?? []);
+
+  return docs
+    .map(fromRestDoc)
+    .filter((m): m is MemoryItem => Boolean(m))
+    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+}
+
+export function matchMemoriesByTopic(memories: MemoryItem[], topicOrQuery: string): MemoryItem[] {
+  const needle = topicOrQuery.trim().toLowerCase();
+  if (!needle) return memories.slice(0, 5);
+
+  const exactId = memories.find((m) => m.id.toLowerCase() === needle);
+  if (exactId) return [exactId];
+
+  const exactTitle = memories.find((m) => (m.title || '').trim().toLowerCase() === needle);
+  if (exactTitle) return [exactTitle];
+
+  const tokens = needle.split(/\s+/).filter((t) => t.length >= 2);
+  const allMatch = memories.filter((m) => {
+    const hay = `${m.title || ''} ${m.content} ${m.category}`.toLowerCase();
+    return hay.includes(needle) || (tokens.length > 0 && tokens.every((t) => hay.includes(t)));
+  });
+  if (allMatch.length > 0) return allMatch;
+
+  if (tokens.length > 0) {
+    return memories.filter((m) => {
+      const hay = `${m.title || ''} ${m.content}`.toLowerCase();
+      return tokens.some((t) => hay.includes(t));
+    });
+  }
+  return [];
+}
+
+function formatPermissionError(
+  action: 'list' | 'save' | 'delete',
+  status: number,
+  errText: string,
+  emailVerified?: boolean,
+): string {
+  if (status === 403 && emailVerified === false) {
+    return `Please verify your email address before trying to ${action} cloud memories.`;
+  }
+  return `Firestore ${action} failed (HTTP ${status}): ${errText.slice(0, 180)}`;
+}
+
 function makeMemoryId(topic: string): string {
   const slug = topic
     .toLowerCase()
@@ -169,15 +254,26 @@ export interface MemoryListResult {
   error?: string;
 }
 
-export async function listMemoriesRest(idToken: string, uid: string): Promise<MemoryListResult> {
-  const baseUrl = getMemoriesBaseUrl(uid);
-  if (!baseUrl) {
+export async function listMemoriesRest(
+  idToken: string,
+  uid: string,
+  options?: MemoryRestOptions,
+): Promise<MemoryListResult> {
+  const userDocUrl = getUserDocUrl(uid);
+  if (!userDocUrl) {
     return { ok: false, status: 500, memories: [], error: 'Firebase configuration missing on server.' };
   }
+  const doFetch = options?.fetchImpl ?? fetch;
   try {
-    const resp = await fetch(`${baseUrl}?pageSize=100`, {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${idToken}` },
+    // Use owner-scoped runQuery instead of unfiltered GET so strict rules checking
+    // `resource.data.ownerId == request.auth.uid` prove tenant ownership and succeed.
+    const resp = await doFetch(`${userDocUrl}:runQuery`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(buildOwnerMemoriesRunQuery(uid, 100)),
       signal: AbortSignal.timeout(10000),
     });
     if (!resp.ok) {
@@ -186,14 +282,11 @@ export async function listMemoriesRest(idToken: string, uid: string): Promise<Me
         ok: false,
         status: resp.status,
         memories: [],
-        error: `Firestore list failed (HTTP ${resp.status}): ${errText.slice(0, 180)}`,
+        error: formatPermissionError('list', resp.status, errText, options?.emailVerified),
       };
     }
-    const data = (await resp.json()) as { documents?: FirestoreRestDoc[] };
-    const memories = (data.documents ?? [])
-      .map(fromRestDoc)
-      .filter((m): m is MemoryItem => Boolean(m))
-      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+    const data = await resp.json();
+    const memories = parseMemoryQueryRows(data);
     return { ok: true, status: resp.status, memories };
   } catch (err) {
     return {
@@ -209,28 +302,13 @@ export async function readMemoryRest(
   idToken: string,
   uid: string,
   topicOrQuery: string,
+  options?: MemoryRestOptions,
 ): Promise<{ ok: boolean; status: number; memory: MemoryItem | null; matches: MemoryItem[]; error?: string }> {
-  const needle = topicOrQuery.trim().toLowerCase();
-  const listRes = await listMemoriesRest(idToken, uid);
+  const listRes = await listMemoriesRest(idToken, uid, options);
   if (!listRes.ok) {
     return { ok: false, status: listRes.status, memory: null, matches: [], error: listRes.error };
   }
-  if (!needle) {
-    return { ok: true, status: listRes.status, memory: listRes.memories[0] ?? null, matches: listRes.memories.slice(0, 5) };
-  }
-  const exactId = listRes.memories.find((m) => m.id.toLowerCase() === needle);
-  if (exactId) {
-    return { ok: true, status: listRes.status, memory: exactId, matches: [exactId] };
-  }
-  const exactTitle = listRes.memories.find((m) => (m.title || '').toLowerCase() === needle);
-  if (exactTitle) {
-    return { ok: true, status: listRes.status, memory: exactTitle, matches: [exactTitle] };
-  }
-  const tokens = needle.split(/\s+/).filter((t) => t.length >= 2);
-  const matches = listRes.memories.filter((m) => {
-    const hay = `${m.title || ''} ${m.content} ${m.category}`.toLowerCase();
-    return hay.includes(needle) || (tokens.length > 0 && tokens.every((t) => hay.includes(t)));
-  });
+  const matches = matchMemoriesByTopic(listRes.memories, topicOrQuery);
   return {
     ok: true,
     status: listRes.status,
@@ -249,6 +327,7 @@ export async function saveMemoryRest(
     scope?: MemoryScope;
     assistantId?: AssistantId;
   },
+  options?: MemoryRestOptions,
 ): Promise<{
   ok: boolean;
   status: number;
@@ -260,6 +339,7 @@ export async function saveMemoryRest(
   if (!baseUrl) {
     return { ok: false, status: 500, action: 'created', memory: null, error: 'Firebase configuration missing on server.' };
   }
+  const doFetch = options?.fetchImpl ?? fetch;
   const content = (input.content || '').trim().replace(/\s+/g, ' ').slice(0, 320);
   if (content.length < 3) {
     return { ok: false, status: 400, action: 'created', memory: null, error: 'Memory content is too short.' };
@@ -286,7 +366,7 @@ export async function saveMemoryRest(
   const section: MemorySection = inferMemorySection(category);
 
   // Check if an existing memory matches this topic so we update rather than duplicate
-  const listRes = await listMemoriesRest(idToken, uid);
+  const listRes = await listMemoriesRest(idToken, uid, options);
   const existing = listRes.ok
     ? listRes.memories.find(
         (m) =>
@@ -315,7 +395,7 @@ export async function saveMemoryRest(
   };
 
   try {
-    const resp = await fetch(`${baseUrl}/${encodeURIComponent(id)}`, {
+    const resp = await doFetch(`${baseUrl}/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       headers: {
         Authorization: `Bearer ${idToken}`,
@@ -331,7 +411,7 @@ export async function saveMemoryRest(
         status: resp.status,
         action,
         memory: null,
-        error: `Firestore save failed (HTTP ${resp.status}): ${errText.slice(0, 180)}`,
+        error: formatPermissionError('save', resp.status, errText, options?.emailVerified),
       };
     }
     const savedDoc = (await resp.json()) as FirestoreRestDoc;
@@ -363,22 +443,40 @@ export async function deleteMemoryRest(
   idToken: string,
   uid: string,
   topicOrId: string,
+  options?: MemoryRestOptions,
 ): Promise<{ ok: boolean; status: number; deletedId?: string; deletedTopic?: string; error?: string }> {
   const baseUrl = getMemoriesBaseUrl(uid);
   if (!baseUrl) {
     return { ok: false, status: 500, error: 'Firebase configuration missing on server.' };
   }
-  const readRes = await readMemoryRest(idToken, uid, topicOrId);
-  if (!readRes.ok) {
-    return { ok: false, status: readRes.status, error: readRes.error };
+  const doFetch = options?.fetchImpl ?? fetch;
+  const readRes = await readMemoryRest(idToken, uid, topicOrId, options);
+
+  let target: { id: string; title?: string } | null = readRes.ok ? readRes.memory : null;
+
+  // If the query returned 403 or missed a local/synced memory, try matching the authenticated
+  // client's known memory list (or a direct safe doc ID) and let Firestore enforce allow delete.
+  if (!target && options?.fallbackMemories && options.fallbackMemories.length > 0) {
+    const localMatch = matchMemoriesByTopic(options.fallbackMemories, topicOrId).find(
+      (m) => VALID_DOC_ID_RE.test(m.id) && !/^m_\d+$/.test(m.id),
+    );
+    if (localMatch) {
+      target = { id: localMatch.id, title: localMatch.title };
+    }
   }
-  if (!readRes.memory) {
+  if (!target && !readRes.ok && VALID_DOC_ID_RE.test(topicOrId.trim())) {
+    target = { id: topicOrId.trim(), title: topicOrId.trim() };
+  }
+
+  if (!target) {
+    if (!readRes.ok) {
+      return { ok: false, status: readRes.status, error: readRes.error };
+    }
     return { ok: false, status: 404, error: `No saved memory found matching "${topicOrId}".` };
   }
 
-  const target = readRes.memory;
   try {
-    const resp = await fetch(`${baseUrl}/${encodeURIComponent(target.id)}`, {
+    const resp = await doFetch(`${baseUrl}/${encodeURIComponent(target.id)}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${idToken}` },
       signal: AbortSignal.timeout(10000),
@@ -388,7 +486,7 @@ export async function deleteMemoryRest(
       return {
         ok: false,
         status: resp.status,
-        error: `Firestore delete failed (HTTP ${resp.status}): ${errText.slice(0, 180)}`,
+        error: formatPermissionError('delete', resp.status, errText, options?.emailVerified),
       };
     }
     return {
