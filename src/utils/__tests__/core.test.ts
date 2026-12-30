@@ -2191,7 +2191,7 @@ test('voicePreview sequences real Hania Kore and Jarvis Charon voices, caches au
   assert.equal(r2.audioBase64, 'UklGRCoalesced');
 });
 
-test('PWA manifest and display-mode helpers configure minimal-ui layout with standalone fallback', () => {
+test('PWA manifest and display-mode helpers configure standalone app layout without browser chrome', () => {
   const manifestPath = path.resolve(process.cwd(), 'public/manifest.json');
   const manifestRaw = fs.readFileSync(manifestPath, 'utf8');
   const manifest = JSON.parse(manifestRaw) as {
@@ -2203,8 +2203,8 @@ test('PWA manifest and display-mode helpers configure minimal-ui layout with sta
     icons?: Array<{ src: string; sizes: string; purpose?: string }>;
   };
 
-  assert.equal(manifest.display, 'minimal-ui');
-  assert.deepEqual(manifest.display_override, ['minimal-ui', 'standalone']);
+  assert.equal(manifest.display, 'standalone');
+  assert.deepEqual(manifest.display_override, ['standalone']);
   assert.ok((manifest.short_name || '').length <= 12);
   assert.equal(manifest.start_url, '/');
   assert.equal(manifest.scope, '/');
