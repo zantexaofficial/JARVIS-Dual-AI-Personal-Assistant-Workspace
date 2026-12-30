@@ -14,11 +14,11 @@ interface BrandViewProps {
 }
 
 const SWATCHES = [
-  { hex: '#F27A3D', name: 'Aura Orange' },
-  { hex: '#FFD79A', name: 'Soft Gold' },
-  { hex: '#F2A5A0', name: 'Warm Coral' },
-  { hex: '#D9531A', name: 'Deep Ember' },
-  { hex: '#2A1F17', name: 'Espresso Ink' },
+  { hex: '#F28540', name: 'Jarvis Amber' },
+  { hex: '#FFB088', name: 'Shared Sync' },
+  { hex: '#E45E8C', name: 'Hania Rose' },
+  { hex: '#D96226', name: 'Deep Ember' },
+  { hex: '#C43D6D', name: 'Deep Rose' },
 ];
 
 export const BrandView: React.FC<BrandViewProps> = ({
@@ -39,7 +39,7 @@ export const BrandView: React.FC<BrandViewProps> = ({
             {activeName} brand
           </h1>
           <span className="text-[14px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-            The Aura orb with a voice waveform: a calm glow that listens and speaks.
+            Transparent dual PNG mark — left amber orb ({jarvisName}) and right rose orb ({haniaName}) together everywhere.
           </span>
         </div>
 
@@ -54,10 +54,24 @@ export const BrandView: React.FC<BrandViewProps> = ({
           >
             <JarvisLogoMark size={220} variant="icon" assistant={activeAssistant} />
             <div className="text-center">
-              <div className="text-[14px] font-extrabold">App icon</div>
+              <div className="text-[14px] font-extrabold">Transparent dual logo</div>
               <div className="text-[12px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-                Dock, taskbar, browser favicon & launcher
+                Dock, taskbar, browser favicon &amp; PWA icon
               </div>
+            </div>
+            <div className="flex w-full items-center justify-center gap-3 border-t pt-3 text-[11.5px] font-bold" style={{ borderColor: 'var(--border-card)', color: 'var(--text-secondary)' }}>
+              <span className="flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: '#F28540' }} />
+                {jarvisName}
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: '#FFB088' }} />
+                Sync
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: '#E45E8C' }} />
+                {haniaName}
+              </span>
             </div>
             <div className="mt-1 flex gap-2">
               {isAssistantEnabled('jarvis', assistantAccess) && (
@@ -141,21 +155,21 @@ export const BrandView: React.FC<BrandViewProps> = ({
               <div className="flex items-center gap-4">
                 <JarvisLogoMark size={72} variant="mark" assistant={activeAssistant} />
                 <div>
-                  <div className="text-[42px] leading-none font-extrabold tracking-[-0.035em]">
-                    Jarvis
+                  <div className="text-[36px] leading-none font-extrabold tracking-[-0.035em]">
+                    {jarvisName} &amp; {haniaName}
                   </div>
                   <div
-                    className="mt-1 text-[11px] font-extrabold tracking-[0.22em]"
+                    className="mt-1.5 text-[11px] font-extrabold tracking-[0.22em]"
                     style={{ color: 'var(--accent-strong)' }}
                   >
-                    PERSONAL AI
+                    DUAL AI WORKSPACE
                   </div>
                 </div>
               </div>
               <div className="text-left sm:text-right">
                 <div className="text-[14px] font-extrabold">Horizontal lockup</div>
                 <div className="text-[12px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-                  Manrope ExtraBold, tight tracking
+                  Both orbs always paired together
                 </div>
               </div>
             </div>

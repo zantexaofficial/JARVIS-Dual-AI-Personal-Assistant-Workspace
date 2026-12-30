@@ -32,6 +32,7 @@ import {
 import type { AssistantId, Conversation, Project, ScreenId } from '../types.ts';
 import { groupConversationsByDate } from '../utils/memory.ts';
 import { formatAssistantLabel } from '../utils/assistant.ts';
+import { JarvisLogoMark } from './JarvisLogo.tsx';
 import {
   formatChatLocalTime,
   formatChatRelativeTime,
@@ -871,10 +872,12 @@ export const PrimarySidebar: React.FC<PrimarySidebarProps> = ({
                 onSelectScreen('home');
                 closeOnMobile();
               }}
-              className="jv-focus font-serif-display min-h-[44px] border-0 bg-transparent px-1 py-0 text-left text-[25px] leading-none font-medium tracking-[-0.02em] lg:min-h-0"
+              className="jv-focus font-serif-display flex min-h-[44px] items-center gap-2 border-0 bg-transparent px-1 py-0 text-left text-[24px] leading-none font-medium tracking-[-0.02em] lg:min-h-0"
               style={{ color: textMain }}
+              title="Left amber orb: Jarvis · Right rose orb: Hania"
             >
-              {formatAssistantLabel(activeAssistant, assistantNames)}
+              <JarvisLogoMark size={30} variant="mark" assistant={activeAssistant} decorative />
+              <span>{formatAssistantLabel(activeAssistant, assistantNames)}</span>
             </button>
 
             <Tooltip content="Collapse sidebar (Ctrl+B)" side="bottom">

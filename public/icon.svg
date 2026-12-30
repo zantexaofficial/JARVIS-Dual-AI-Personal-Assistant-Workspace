@@ -1,28 +1,53 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <radialGradient id="bgGlow" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#2B1606" />
-      <stop offset="70%" stop-color="#0D0704" />
-      <stop offset="100%" stop-color="#030202" />
+    <radialGradient id="jarvisAmberOrb" cx="32%" cy="32%" r="72%">
+      <stop offset="0%" stop-color="#FFCA94" stop-opacity="0.96" />
+      <stop offset="48%" stop-color="#F28540" stop-opacity="0.94" />
+      <stop offset="100%" stop-color="#D96226" stop-opacity="0.92" />
     </radialGradient>
-    <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#FFFFFF" />
-      <stop offset="35%" stop-color="#FFE199" />
-      <stop offset="70%" stop-color="#F59E0B" />
-      <stop offset="100%" stop-color="#F07B18" stop-opacity="0" />
+    <radialGradient id="haniaRoseOrb" cx="68%" cy="32%" r="72%">
+      <stop offset="0%" stop-color="#FFC2D5" stop-opacity="0.94" />
+      <stop offset="48%" stop-color="#E45E8C" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#C43D6D" stop-opacity="0.94" />
     </radialGradient>
-    <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#FFE39E" />
-      <stop offset="50%" stop-color="#F59E0B" />
-      <stop offset="100%" stop-color="#E05A14" />
-    </linearGradient>
+    <radialGradient id="sharedOverlapGlow" cx="50%" cy="50%" r="54%">
+      <stop offset="0%" stop-color="#FFD0AD" stop-opacity="0.96" />
+      <stop offset="68%" stop-color="#FFA07A" stop-opacity="0.82" />
+      <stop offset="100%" stop-color="#F2797D" stop-opacity="0.34" />
+    </radialGradient>
+    <clipPath id="jarvisOrbClip">
+      <circle cx="176" cy="256" r="156" />
+    </clipPath>
   </defs>
-  <rect width="512" height="512" rx="112" fill="url(#bgGlow)" />
-  <circle cx="256" cy="256" r="196" fill="url(#coreGlow)" opacity="0.26" />
-  <circle cx="256" cy="256" r="170" fill="none" stroke="url(#ringGrad)" stroke-width="6" stroke-dasharray="36 14 12 14" opacity="0.85" />
-  <circle cx="256" cy="256" r="136" fill="none" stroke="#FBBF24" stroke-width="3" opacity="0.65" />
-  <ellipse cx="256" cy="256" rx="158" ry="68" transform="rotate(-28 256 256)" fill="none" stroke="#FDE68A" stroke-width="4" opacity="0.72" />
-  <ellipse cx="256" cy="256" rx="158" ry="68" transform="rotate(28 256 256)" fill="none" stroke="#F59E0B" stroke-width="4" opacity="0.72" />
-  <circle cx="256" cy="256" r="72" fill="url(#coreGlow)" />
-  <circle cx="256" cy="256" r="34" fill="#FFFBEB" />
+  <!-- Left Orb: JARVIS (Warm Amber) -->
+  <circle
+    cx="176"
+    cy="256"
+    r="156"
+    fill="url(#jarvisAmberOrb)"
+    stroke="rgba(255,226,196,0.55)"
+    stroke-width="4"
+  />
+  <!-- Right Orb: HANIA (Luminous Rose) -->
+  <circle
+    cx="336"
+    cy="256"
+    r="156"
+    fill="url(#haniaRoseOrb)"
+    stroke="rgba(255,214,228,0.55)"
+    stroke-width="4"
+  />
+  <!-- Center Overlap: JARVIS & HANIA in sync -->
+  <g clip-path="url(#jarvisOrbClip)">
+    <circle cx="336" cy="256" r="156" fill="url(#sharedOverlapGlow)" />
+  </g>
+  <circle
+    cx="336"
+    cy="256"
+    r="156"
+    fill="none"
+    stroke="rgba(255,235,222,0.45)"
+    stroke-width="3"
+    clip-path="url(#jarvisOrbClip)"
+  />
 </svg>

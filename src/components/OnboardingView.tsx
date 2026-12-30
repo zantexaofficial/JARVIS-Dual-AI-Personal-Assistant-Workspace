@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { AlertCircle, ArrowRight, Check, Loader2, LogOut, Plus } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { AuraOrb } from './AuraOrb.tsx';
+import { JarvisLogoMark } from './JarvisLogo.tsx';
 
 interface OnboardingViewProps {
   user: User;
@@ -107,7 +107,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
       >
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <AuraOrb assistant="jarvis" size="sm" state="idle" />
+            <JarvisLogoMark size={44} variant="icon" assistant="jarvis" />
             <div>
               <div className="text-[12.5px] font-medium" style={{ color: 'var(--text-faint)' }}>
                 Signed in as {user.email}

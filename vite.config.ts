@@ -19,6 +19,11 @@ export default defineConfig(() => {
         includeAssets: [
           'manifest.json',
           'icon.svg',
+          'favicon.ico',
+          'favicon-32x32.png',
+          'favicon-64x64.png',
+          'brand-icon.png',
+          'brand-mark-orbs.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',

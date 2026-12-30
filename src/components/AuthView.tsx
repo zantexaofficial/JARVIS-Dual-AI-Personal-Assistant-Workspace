@@ -22,6 +22,7 @@ import {
 } from '../utils/voicePreview.ts';
 import { usePWAInstall } from '../utils/usePWAInstall.ts';
 import { isCapacitorNative } from '../utils/appRelease.ts';
+import { JarvisLogoMark } from './JarvisLogo.tsx';
 import {
   mapNativeGoogleError,
   signInWithNativeGoogle,
@@ -916,11 +917,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 setMobileMenuOpen(false);
               }}
               className="font-display font-bold tracking-widest text-xs sm:text-base flex items-center gap-2 sm:gap-2.5 shrink-0 text-white no-underline"
+              title="Left amber orb: Jarvis · Right rose orb: Hania"
             >
-              <span className="flex -space-x-1.5">
-                <span className="w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full bg-jarvis shadow-[0_0_10px_#FF8A3D]" />
-                <span className="w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full bg-hania shadow-[0_0_10px_#E05B88]" />
-              </span>
+              <JarvisLogoMark size={30} variant="mark" assistant="jarvis" decorative />
               <span className="whitespace-nowrap">JARVIS &amp; HANIA</span>
             </a>
 

@@ -6,6 +6,7 @@ import {
   resolveEffectiveApkUrl,
   type AppReleaseInfo,
 } from '../utils/appRelease.ts';
+import { JarvisLogoMark } from './JarvisLogo.tsx';
 
 interface AppDownloadModalProps {
   open: boolean;
@@ -74,13 +75,16 @@ export const AppDownloadModal: React.FC<AppDownloadModalProps> = ({
         }}
       >
         <div className="flex items-start justify-between gap-3 mb-4">
-          <div>
-            <h2 id="app-download-title" className="m-0 text-[18px] font-bold tracking-[-0.015em]">
-              Get JARVIS &amp; HANIA App
-            </h2>
-            <p className="m-0 mt-0.5 text-[13px]" style={{ color: textSub }}>
-              Current version v{displayVersion} · Direct install without app stores
-            </p>
+          <div className="flex items-center gap-3 min-w-0">
+            <JarvisLogoMark size={44} variant="icon" assistant="jarvis" />
+            <div className="min-w-0">
+              <h2 id="app-download-title" className="m-0 text-[18px] font-bold tracking-[-0.015em]">
+                Get JARVIS &amp; HANIA App
+              </h2>
+              <p className="m-0 mt-0.5 text-[13px]" style={{ color: textSub }}>
+                Current version v{displayVersion} · Direct install without app stores
+              </p>
+            </div>
           </div>
           <button
             type="button"
